@@ -1,9 +1,9 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.1.0) and is published on GitHub as an early preview.
+preview stage (0.1.1) and is published on GitHub as an early preview.
 
-## Unreleased
+## 0.1.1 - 2026-12-24 (early-preview editor and menu polish)
 
 ### Editor and menu polish
 
@@ -15,6 +15,7 @@ preview stage (0.1.0) and is published on GitHub as an early preview.
 - Interactive menu layout editor: drag Play/Scenes/Titles buttons and the
   Scenes Back button on the preview; positions stored under `[menu.layout]`.
 - Preview/layout refresh improvements and clearer autosave status.
+- Rebuilt Linux AppImage and Windows portable ZIP with updated docs and checksums.
 
 ## 0.1.0 - 2026-12-24 (initial early-preview baseline)
 
