@@ -1,0 +1,12 @@
+DejaVu Fonts
+============
+LaserLab embeds unmodified copies of DejaVu Sans and DejaVu Sans Bold for
+menu artwork and SRT-to-PGS subtitle rendering.
+
+DejaVu fonts are released under a free license based on the Bitstream Vera
+license. See DEJAVU-LICENSE.txt for the complete license text, including the
+Bitstream Vera, Arev, and AMSFonts notices.
+
+DejaVu is a trademark of Bitstream, Inc. LaserLab is an independent
+application and is not affiliated with or endorsed by the DejaVu project or
+Bitstream.

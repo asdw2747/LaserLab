@@ -1,0 +1,727 @@
+use anyhow::{Result, bail};
+
+use crate::m2ts::ClipScan;
+use crate::media::{AUDIO_PID, IG_PID, PG_PID, PMT_PID, VIDEO_PID};
+use crate::project::OutputResolution;
+use crate::util::{put_u16, put_u32};
+
+pub const VERSION: &[u8; 4] = b"0200";
+pub const CODING_H264: u8 = 0x1B;
+pub const CODING_LPCM: u8 = 0x80;
+pub const CODING_AC3: u8 = 0x81;
+pub const CODING_DTS: u8 = 0x82;
+pub const CODING_TRUEHD: u8 = 0x83;
+pub const CODING_EAC3: u8 = 0x84;
+pub const CODING_DTSHD: u8 = 0x85;
+pub const CODING_DTSHD_MA: u8 = 0x86;
+pub const CODING_PG: u8 = 0x90;
+pub const CODING_IG: u8 = 0x91;
+pub const TS_RATE: u32 = 48_000_000 / 8;
+
+#[derive(Debug, Clone)]
+pub struct AudioAttr {
+    pub coding: u8,
+    pub channels: u8,
+    pub lang: [u8; 3],
+    pub rate: u32,
+    pub bit_depth: Option<u8>,
+}
+
+impl AudioAttr {
+    pub fn new(coding: u8, channels: u8, lang: [u8; 3], rate: u32, bit_depth: Option<u8>) -> Self {
+        Self {
+            coding,
+            channels,
+            lang,
+            rate,
+            bit_depth,
+        }
+    }
+
+    pub fn ac3(channels: u8) -> Self {
+        Self::new(CODING_AC3, channels, *b"eng", 48_000, None)
+    }
+
+    pub fn ac3_lang(channels: u8, lang: [u8; 3]) -> Self {
+        Self::new(CODING_AC3, channels, lang, 48_000, None)
+    }
+
+    pub fn und_ac3(channels: u8) -> Self {
+        Self::new(CODING_AC3, channels, *b"und", 48_000, None)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoAttr {
+    pub video_format: u8,
+    pub frame_rate: u8,
+}
+
+impl VideoAttr {
+    pub fn from_fps(fps: (u32, u32)) -> Result<Self> {
+        Self::from_fps_resolution(fps, OutputResolution::P1080)
+    }
+
+    pub fn from_fps_resolution(fps: (u32, u32), resolution: OutputResolution) -> Result<Self> {
+        match resolution {
+            OutputResolution::P1080 => match fps {
+                (24000, 1001) => Ok(Self {
+                    video_format: 6,
+                    frame_rate: 1,
+                }),
+                (25, 1) => Ok(Self {
+                    video_format: 4,
+                    frame_rate: 3,
+                }),
+                (30000, 1001) => Ok(Self {
+                    video_format: 4,
+                    frame_rate: 4,
+                }),
+                (24, 1) => Ok(Self {
+                    video_format: 6,
+                    frame_rate: 2,
+                }),
+                _ => bail!(
+                    "unsupported frame rate {}/{}; v1 supports 24000/1001, 24/1, 25/1 and 30000/1001",
+                    fps.0,
+                    fps.1
+                ),
+            },
+            OutputResolution::P720 => match fps {
+                (24000, 1001) => Ok(Self {
+                    video_format: 5,
+                    frame_rate: 1,
+                }),
+                (24, 1) => Ok(Self {
+                    video_format: 5,
+                    frame_rate: 2,
+                }),
+                (25, 1) => Ok(Self {
+                    video_format: 5,
+                    frame_rate: 3,
+                }),
+                (30000, 1001) => Ok(Self {
+                    video_format: 5,
+                    frame_rate: 4,
+                }),
+                _ => bail!(
+                    "unsupported frame rate {}/{}; v1 supports 24000/1001, 24/1, 25/1 and 30000/1001",
+                    fps.0,
+                    fps.1
+                ),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayItem {
+    pub clip: String,
+    pub in_time: u32,
+    pub out_time: u32,
+    pub video: VideoAttr,
+    pub audio: Vec<AudioAttr>,
+    pub pg: Vec<[u8; 3]>,
+    pub ig: bool,
+    pub still_mode: u8,
+    pub still_time: u16,
+    pub uo: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Mark {
+    pub item: u16,
+    pub time: u32,
+}
+
+pub fn chapter_marks(chapters: &[f64], scan: &ClipScan) -> Vec<u32> {
+    let mut marks = vec![(scan.first_pts / 2) as u32];
+    let keys: Vec<u64> = scan.entries.iter().map(|e| e.pts).collect();
+    for t in chapters.iter().copied().filter(|t| *t > 0.0) {
+        let want = scan.first_pts + (t * 90_000.0).round() as u64;
+        if let Some(near) = keys
+            .iter()
+            .min_by_key(|k| (**k as i128 - want as i128).abs())
+        {
+            let value = (*near / 2) as u32;
+            if value > *marks.last().unwrap() {
+                marks.push(value);
+            }
+        }
+    }
+    marks
+}
+
+pub fn mpls(items: &[PlayItem], marks: &[Mark], uo: u64) -> Vec<u8> {
+    let mut app = Vec::new();
+    put_u32(&mut app, 14);
+    app.extend_from_slice(&[0, 1]);
+    put_u16(&mut app, 0);
+    app.extend_from_slice(&uo.to_be_bytes());
+    put_u16(&mut app, 0);
+
+    let mut body = Vec::new();
+    for item in items {
+        let mut stn = Vec::new();
+        put_u16(&mut stn, 0);
+        stn.extend_from_slice(&[
+            1,
+            item.audio.len() as u8,
+            item.pg.len() as u8,
+            if item.ig { 1 } else { 0 },
+            0,
+            0,
+            0,
+            0,
+        ]);
+        stn.extend_from_slice(&[0u8; 4]);
+        let entry = |pid: u16| {
+            let mut out = vec![1u8];
+            out.extend_from_slice(&pid.to_be_bytes());
+            out.extend_from_slice(&[0u8; 6]);
+            out
+        };
+        let video_entry = entry(VIDEO_PID);
+        stn.push(video_entry.len() as u8);
+        stn.extend_from_slice(&video_entry);
+        stn.push(5);
+        stn.extend_from_slice(&[
+            CODING_H264,
+            item.video.video_format << 4 | item.video.frame_rate,
+            0,
+            0,
+            0,
+        ]);
+        for (k, audio) in item.audio.iter().enumerate() {
+            let e = entry(AUDIO_PID + k as u16);
+            stn.push(e.len() as u8);
+            stn.extend_from_slice(&e);
+            stn.push(5);
+            stn.push(audio.coding);
+            stn.push(audio_format(audio));
+            stn.extend_from_slice(&audio.lang);
+        }
+        for (k, lang) in item.pg.iter().enumerate() {
+            let e = entry(PG_PID + k as u16);
+            stn.push(e.len() as u8);
+            stn.extend_from_slice(&e);
+            stn.push(5);
+            stn.push(CODING_PG);
+            stn.extend_from_slice(lang);
+            stn.push(0);
+        }
+        if item.ig {
+            let e = entry(IG_PID);
+            stn.push(e.len() as u8);
+            stn.extend_from_slice(&e);
+            stn.push(5);
+            stn.push(CODING_IG);
+            stn.extend_from_slice(b"und");
+            stn.push(0);
+        }
+        let mut item_data = Vec::new();
+        item_data.extend_from_slice(item.clip.as_bytes());
+        item_data.extend_from_slice(b"M2TS");
+        put_u16(&mut item_data, 1);
+        item_data.push(0);
+        put_u32(&mut item_data, item.in_time);
+        put_u32(&mut item_data, item.out_time);
+        item_data.extend_from_slice(&item.uo.to_be_bytes());
+        item_data.push(0);
+        item_data.push(item.still_mode);
+        put_u16(&mut item_data, item.still_time);
+        put_u16(&mut item_data, stn.len() as u16);
+        item_data.extend_from_slice(&stn);
+        put_u16(&mut body, item_data.len() as u16);
+        body.extend_from_slice(&item_data);
+    }
+    let mut playlist = Vec::new();
+    put_u16(&mut playlist, 0);
+    put_u16(&mut playlist, items.len() as u16);
+    put_u16(&mut playlist, 0);
+    playlist.extend_from_slice(&body);
+    let mut playlist_len = Vec::new();
+    put_u32(&mut playlist_len, playlist.len() as u32);
+    playlist_len.extend_from_slice(&playlist);
+
+    let mut mark_data = Vec::new();
+    put_u16(&mut mark_data, marks.len() as u16);
+    for mark in marks {
+        mark_data.push(0);
+        mark_data.push(1);
+        put_u16(&mut mark_data, mark.item);
+        put_u32(&mut mark_data, mark.time);
+        put_u16(&mut mark_data, 0xFFFF);
+        put_u32(&mut mark_data, 0);
+    }
+    let mut mark_len = Vec::new();
+    put_u32(&mut mark_len, mark_data.len() as u32);
+    mark_len.extend_from_slice(&mark_data);
+
+    let list_pos = 40 + app.len() as u32;
+    let mark_pos = list_pos + playlist_len.len() as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"MPLS");
+    out.extend_from_slice(VERSION);
+    put_u32(&mut out, list_pos);
+    put_u32(&mut out, mark_pos);
+    put_u32(&mut out, 0);
+    out.extend_from_slice(&[0u8; 20]);
+    out.extend_from_slice(&app);
+    out.extend_from_slice(&playlist_len);
+    out.extend_from_slice(&mark_len);
+    out
+}
+
+fn audio_format(audio: &AudioAttr) -> u8 {
+    presentation_type(audio.channels) << 4 | rate_code(audio.coding, audio.rate).unwrap_or(1)
+}
+
+pub fn presentation_type(channels: u8) -> u8 {
+    match channels {
+        0 | 1 => 1,
+        2 => 3,
+        _ => 6,
+    }
+}
+
+pub fn rate_code(coding: u8, rate: u32) -> Result<u8> {
+    if matches!(coding, CODING_DTSHD | CODING_DTSHD_MA) {
+        match rate {
+            48_000 => return Ok(1),
+            96_000 => return Ok(14),
+            192_000 => return Ok(12),
+            _ => {}
+        }
+    }
+    match rate {
+        48_000 => Ok(1),
+        96_000 => Ok(4),
+        192_000 => Ok(5),
+        _ => bail!("unsupported Blu-ray audio sample rate {rate} Hz"),
+    }
+}
+
+pub fn clpi(
+    scan: &ClipScan,
+    video: &VideoAttr,
+    audio: &[AudioAttr],
+    pg: &[[u8; 3]],
+    ig: bool,
+) -> Vec<u8> {
+    let ts_type = {
+        let mut v = vec![0x80];
+        v.extend_from_slice(b"HDMV");
+        v.extend_from_slice(&[0u8; 9]);
+        v.extend_from_slice(&[0u8; 16]);
+        v
+    };
+    let mut info = Vec::new();
+    put_u16(&mut info, 0);
+    info.push(1);
+    info.push(1);
+    put_u32(&mut info, 0);
+    put_u32(&mut info, TS_RATE);
+    put_u32(&mut info, scan.packets);
+    info.extend_from_slice(&[0u8; 128]);
+    put_u16(&mut info, ts_type.len() as u16);
+    info.extend_from_slice(&ts_type);
+    let mut info_len = Vec::new();
+    put_u32(&mut info_len, info.len() as u32);
+    info_len.extend_from_slice(&info);
+
+    let mut seq = Vec::new();
+    seq.push(0);
+    seq.push(1);
+    put_u32(&mut seq, 0);
+    seq.push(1);
+    seq.push(0);
+    put_u16(&mut seq, scan.pcr_pid);
+    put_u32(&mut seq, 0);
+    put_u32(&mut seq, (scan.first_pts / 2) as u32);
+    put_u32(&mut seq, (scan.end_pts / 2) as u32);
+    let mut seq_len = Vec::new();
+    put_u32(&mut seq_len, seq.len() as u32);
+    seq_len.extend_from_slice(&seq);
+
+    let isrc = [b'0'; 12];
+    let mut streams = Vec::new();
+    put_u16(&mut streams, VIDEO_PID);
+    let mut coding = vec![
+        CODING_H264,
+        video.video_format << 4 | video.frame_rate,
+        3 << 4,
+        0,
+        0,
+    ];
+    coding.extend_from_slice(&isrc);
+    coding.extend_from_slice(&[0u8; 4]);
+    streams.push(coding.len() as u8);
+    streams.extend_from_slice(&coding);
+    for (k, track) in audio.iter().enumerate() {
+        put_u16(&mut streams, AUDIO_PID + k as u16);
+        let mut coding = vec![track.coding, audio_format(track)];
+        coding.extend_from_slice(&track.lang);
+        coding.extend_from_slice(&isrc);
+        coding.extend_from_slice(&[0u8; 4]);
+        streams.push(coding.len() as u8);
+        streams.extend_from_slice(&coding);
+    }
+    for (k, lang) in pg.iter().enumerate() {
+        put_u16(&mut streams, PG_PID + k as u16);
+        let mut coding = vec![CODING_PG];
+        coding.extend_from_slice(lang);
+        coding.push(0);
+        coding.extend_from_slice(&isrc);
+        coding.extend_from_slice(&[0u8; 4]);
+        streams.push(coding.len() as u8);
+        streams.extend_from_slice(&coding);
+    }
+    if ig {
+        put_u16(&mut streams, IG_PID);
+        let mut coding = vec![CODING_IG];
+        coding.extend_from_slice(b"und");
+        coding.push(0);
+        coding.extend_from_slice(&isrc);
+        coding.extend_from_slice(&[0u8; 4]);
+        streams.push(coding.len() as u8);
+        streams.extend_from_slice(&coding);
+    }
+    let mut prog = Vec::new();
+    prog.push(0);
+    prog.push(1);
+    put_u32(&mut prog, 0);
+    put_u16(&mut prog, PMT_PID);
+    prog.push(1 + audio.len() as u8 + pg.len() as u8 + if ig { 1 } else { 0 });
+    prog.push(0);
+    prog.extend_from_slice(&streams);
+    let mut prog_len = Vec::new();
+    put_u32(&mut prog_len, prog.len() as u32);
+    prog_len.extend_from_slice(&prog);
+
+    let mut cpi = Vec::new();
+    put_u16(&mut cpi, 1);
+    cpi.extend_from_slice(&ep_map(scan));
+    let mut cpi_len = Vec::new();
+    put_u32(&mut cpi_len, cpi.len() as u32);
+    cpi_len.extend_from_slice(&cpi);
+
+    let parts = [info_len, seq_len, prog_len, cpi_len, {
+        let mut v = Vec::new();
+        put_u32(&mut v, 0);
+        v
+    }];
+    let mut offsets = Vec::new();
+    let mut body = Vec::new();
+    let mut pos = 40u32;
+    for part in parts {
+        offsets.push(pos);
+        let mut padded = part;
+        while padded.len() % 4 != 0 {
+            padded.push(0);
+        }
+        body.extend_from_slice(&padded);
+        pos += padded.len() as u32;
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"HDMV");
+    out.extend_from_slice(VERSION);
+    put_u32(&mut out, offsets[1]);
+    put_u32(&mut out, offsets[2]);
+    put_u32(&mut out, offsets[3]);
+    put_u32(&mut out, offsets[4]);
+    put_u32(&mut out, 0);
+    out.extend_from_slice(&[0u8; 12]);
+    out.extend_from_slice(&body);
+    out
+}
+
+fn ep_map(scan: &ClipScan) -> Vec<u8> {
+    let mut coarse = Vec::new();
+    let mut fine = Vec::new();
+    let mut last: Option<(u64, u32)> = None;
+    for (i, entry) in scan.entries.iter().enumerate() {
+        let key = (entry.pts >> 19, entry.spn & 0xFFFE_0000);
+        if last != Some(key) {
+            coarse.push((i as u32, (entry.pts >> 19) as u16 & 0x3FFF, entry.spn));
+            last = Some(key);
+        }
+        let end = if entry.size < 131_072 {
+            1
+        } else if entry.size < 262_144 {
+            2
+        } else if entry.size < 393_216 {
+            3
+        } else if entry.size < 589_824 {
+            4
+        } else if entry.size < 917_504 {
+            5
+        } else if entry.size < 1_310_720 {
+            6
+        } else {
+            7
+        };
+        let value = (end << 28) | (((entry.pts >> 9) & 0x7FF) << 17) as u32 | (entry.spn & 0x1FFFF);
+        fine.push(value);
+    }
+    let mut table = Vec::new();
+    for (ref_idx, cpts, cspn) in &coarse {
+        put_u32(&mut table, (ref_idx << 14) | *cpts as u32);
+        put_u32(&mut table, *cspn);
+    }
+    let fine_len = fine.len();
+    let mut one = Vec::new();
+    put_u32(&mut one, 4 + table.len() as u32);
+    one.extend_from_slice(&table);
+    for value in fine {
+        put_u32(&mut one, value);
+    }
+    let counts: u64 = (1u64 << 34) | ((coarse.len() as u64) << 18) | fine_len as u64;
+    let mut head = Vec::new();
+    head.push(0);
+    head.push(1);
+    put_u16(&mut head, VIDEO_PID);
+    head.extend_from_slice(&counts.to_be_bytes()[2..8]);
+    put_u32(&mut head, 2 + 2 + 6 + 4);
+    head.extend_from_slice(&one);
+    head
+}
+
+pub fn index_bdmv(
+    title_objects: &[u16],
+    first_play: u16,
+    top_menu: u16,
+    video: &VideoAttr,
+    interactive: &[usize],
+) -> Vec<u8> {
+    let mut app = Vec::new();
+    put_u32(&mut app, 34);
+    app.extend_from_slice(&[0, video.video_format << 4 | video.frame_rate]);
+    app.extend_from_slice(&[0u8; 32]);
+    let hdmv = |object: u16, playback_type: u16| {
+        let mut v = Vec::new();
+        put_u16(&mut v, playback_type << 14);
+        put_u16(&mut v, object);
+        put_u32(&mut v, 0);
+        v
+    };
+    let mut body = Vec::new();
+    put_u32(&mut body, 1 << 30);
+    body.extend_from_slice(&hdmv(first_play, 1));
+    put_u32(&mut body, 1 << 30);
+    body.extend_from_slice(&hdmv(top_menu, 1));
+    put_u16(&mut body, title_objects.len() as u16);
+    for (n, object) in title_objects.iter().enumerate() {
+        put_u32(&mut body, 1 << 30);
+        body.extend_from_slice(&hdmv(*object, if interactive.contains(&n) { 1 } else { 0 }));
+    }
+    let index_start = 40 + app.len() as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"INDX");
+    out.extend_from_slice(VERSION);
+    put_u32(&mut out, index_start);
+    put_u32(&mut out, 0);
+    out.extend_from_slice(&[0u8; 24]);
+    out.extend_from_slice(&app);
+    put_u32(&mut out, body.len() as u32);
+    out.extend_from_slice(&body);
+    out
+}
+
+pub fn movie_objects(objects: &[Vec<[u8; 12]>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, 0);
+    put_u16(&mut body, objects.len() as u16);
+    for cmds in objects {
+        put_u16(&mut body, 1 << 15);
+        put_u16(&mut body, cmds.len() as u16);
+        for cmd in cmds {
+            body.extend_from_slice(cmd);
+        }
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"MOBJ");
+    out.extend_from_slice(VERSION);
+    put_u32(&mut out, 0);
+    out.extend_from_slice(&[0u8; 28]);
+    put_u32(&mut out, body.len() as u32);
+    out.extend_from_slice(&body);
+    out
+}
+
+fn cmd(b0: u8, b1: u8, b2: u8, b3: u8, dst: u32, src: u32) -> [u8; 12] {
+    let mut out = [0u8; 12];
+    out[0] = b0;
+    out[1] = b1;
+    out[2] = b2;
+    out[3] = b3;
+    out[4..8].copy_from_slice(&dst.to_be_bytes());
+    out[8..12].copy_from_slice(&src.to_be_bytes());
+    out
+}
+
+pub fn play_pl(playlist: u16) -> [u8; 12] {
+    cmd(0x22, 0x80, 0, 0, playlist as u32, 0)
+}
+
+pub fn jump_title(title: u16) -> [u8; 12] {
+    cmd(0x21, 0x81, 0, 0, title as u32, 0)
+}
+
+pub fn jump_object(object: u16) -> [u8; 12] {
+    cmd(0x21, 0x80, 0, 0, object as u32, 0)
+}
+
+pub fn play_pl_mark(playlist: u16, mark: u16) -> [u8; 12] {
+    cmd(0x42, 0xC2, 0, 0, playlist as u32, mark as u32)
+}
+
+pub fn set_button(button: u16) -> [u8; 12] {
+    cmd(0x51, 0xC0, 0x03, 0, 0x8000_0000 | button as u32, 0)
+}
+
+pub fn set_streams(audio: Option<u8>, subtitle: Option<u8>) -> [u8; 12] {
+    let mut dst = 0u32;
+    if let Some(audio) = audio {
+        dst |= 0x8000_0000 | ((audio as u32) << 16);
+    }
+    if let Some(subtitle) = subtitle {
+        dst |= if subtitle == 0 {
+            0
+        } else {
+            0xC000 | subtitle as u32
+        };
+    }
+    cmd(0x51, 0xC0, 0x01, 0, dst, 0)
+}
+
+pub fn goto(pc: u16) -> [u8; 12] {
+    cmd(0x20, 0x81, 0, 0, pc as u32, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::m2ts::{ClipScan, Entry};
+
+    fn scan() -> ClipScan {
+        ClipScan {
+            packets: 100,
+            first_pts: 90_000,
+            end_pts: 270_000,
+            pcr_pid: VIDEO_PID,
+            entries: vec![
+                Entry {
+                    pts: 90_000,
+                    spn: 0,
+                    size: 1_000,
+                },
+                Entry {
+                    pts: 180_000,
+                    spn: 10,
+                    size: 1_000,
+                },
+                Entry {
+                    pts: 270_000,
+                    spn: 20,
+                    size: 1_000,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn chapter_marks_snap_to_key_frames() {
+        let marks = chapter_marks(&[0.0, 1.5, 2.0], &scan());
+        assert_eq!(marks, vec![45_000, 90_000, 135_000]);
+    }
+
+    #[test]
+    fn clpi_offsets_point_to_section_lengths() {
+        let data = clpi(
+            &scan(),
+            &VideoAttr {
+                video_format: 6,
+                frame_rate: 1,
+            },
+            &[AudioAttr::ac3(2)],
+            &[],
+            false,
+        );
+        assert_eq!(&data[0..4], b"HDMV");
+        assert_eq!(&data[4..8], VERSION);
+        let offsets: Vec<u32> = data[8..28]
+            .chunks_exact(4)
+            .map(|c| u32::from_be_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(offsets[0], 220);
+        assert_eq!(offsets[1], 248);
+        assert!(offsets[2] > offsets[1]);
+        assert!(offsets[3] > offsets[2]);
+        assert_eq!(u32::from_be_bytes(data[40..44].try_into().unwrap()), 176);
+    }
+
+    #[test]
+    fn mpls_has_expected_magic_and_playlist_offsets() {
+        let item = PlayItem {
+            clip: "00001".to_string(),
+            in_time: 45_000,
+            out_time: 135_000,
+            video: VideoAttr {
+                video_format: 6,
+                frame_rate: 1,
+            },
+            audio: vec![AudioAttr::ac3(2)],
+            pg: vec![],
+            ig: false,
+            still_mode: 0,
+            still_time: 0,
+            uo: 0,
+        };
+        let data = mpls(
+            &[item],
+            &[Mark {
+                item: 0,
+                time: 45_000,
+            }],
+            0,
+        );
+        assert_eq!(&data[0..4], b"MPLS");
+        let list = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
+        let mark = u32::from_be_bytes(data[12..16].try_into().unwrap()) as usize;
+        assert_eq!(list, 58);
+        assert!(mark > list);
+        assert_eq!(
+            u32::from_be_bytes(data[list..list + 4].try_into().unwrap()) as usize,
+            mark - list - 4
+        );
+        let mark_len = u32::from_be_bytes(data[mark..mark + 4].try_into().unwrap()) as usize;
+        assert_eq!(data.len(), mark + 4 + mark_len);
+    }
+
+    #[test]
+    fn audio_attributes_cover_common_codecs_and_channels() {
+        assert_eq!(presentation_type(1), 1);
+        assert_eq!(presentation_type(2), 3);
+        assert_eq!(presentation_type(6), 6);
+        assert_eq!(presentation_type(8), 6);
+        assert_eq!(rate_code(CODING_AC3, 48_000).unwrap(), 1);
+        assert_eq!(rate_code(CODING_LPCM, 96_000).unwrap(), 4);
+        assert_eq!(rate_code(CODING_LPCM, 192_000).unwrap(), 5);
+        assert_eq!(rate_code(CODING_DTSHD_MA, 96_000).unwrap(), 14);
+        assert_eq!(rate_code(CODING_DTSHD_MA, 192_000).unwrap(), 12);
+        assert!(rate_code(CODING_AC3, 44_100).is_err());
+    }
+
+    #[test]
+    fn video_attributes_depend_on_resolution() {
+        let hd = VideoAttr::from_fps_resolution((24000, 1001), OutputResolution::P1080).unwrap();
+        assert_eq!((hd.video_format, hd.frame_rate), (6, 1));
+        let hd25 = VideoAttr::from_fps_resolution((25, 1), OutputResolution::P1080).unwrap();
+        assert_eq!((hd25.video_format, hd25.frame_rate), (4, 3));
+        let sd = VideoAttr::from_fps_resolution((24000, 1001), OutputResolution::P720).unwrap();
+        assert_eq!((sd.video_format, sd.frame_rate), (5, 1));
+        let sd25 = VideoAttr::from_fps_resolution((25, 1), OutputResolution::P720).unwrap();
+        assert_eq!((sd25.video_format, sd25.frame_rate), (5, 3));
+    }
+}

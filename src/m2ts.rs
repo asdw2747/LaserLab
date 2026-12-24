@@ -1,0 +1,1637 @@
+use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use crate::hdmv::CODING_H264;
+use crate::progress::Reporter;
+use crate::util::crc32_mpeg;
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub pts: u64,
+    pub spn: u32,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipScan {
+    pub packets: u32,
+    pub first_pts: u64,
+    pub end_pts: u64,
+    pub pcr_pid: u16,
+    pub entries: Vec<Entry>,
+}
+
+pub fn scan(path: &Path, video_pid: u16) -> Result<ClipScan> {
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("could not open clip {}", path.display()))?;
+    let mut buf = vec![0u8; 192 * 8192];
+    let mut spn: u32 = 0;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut pts_all: Vec<u64> = Vec::new();
+    let mut pcr_pid = None;
+    let mut pending: Option<(u32, u64)> = None;
+    let mut pending_key = false;
+    let mut pending_rai = false;
+    let mut nal_zeros = 0usize;
+    let mut nal_expect_header = false;
+
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if n % 192 != 0 {
+            bail!(
+                "{} is not a BDAV stream (length is not 192 x n)",
+                path.display()
+            );
+        }
+        for off in (0..n).step_by(192) {
+            let p = off + 4;
+            if buf[p] != 0x47 {
+                bail!(
+                    "{}: lost sync at packet {}",
+                    path.display(),
+                    spn + (off / 192) as u32
+                );
+            }
+            let b1 = buf[p + 1];
+            let pid = ((b1 & 0x1F) as u16) << 8 | buf[p + 2] as u16;
+            let afc = (buf[p + 3] >> 4) & 3;
+            let mut q = p + 4;
+            let mut rai = false;
+            if afc & 2 != 0 {
+                if q >= p + 188 {
+                    continue;
+                }
+                let alen = buf[q] as usize;
+                if alen > 0 && q + 1 < p + 188 {
+                    rai = buf[q + 1] & 0x40 != 0;
+                    if buf[q + 1] & 0x10 != 0 {
+                        pcr_pid = Some(pid);
+                    }
+                }
+                q += 1 + alen;
+            }
+            if pid != video_pid || afc & 1 == 0 || q >= p + 188 {
+                continue;
+            }
+            let n_packet = spn + (off / 192) as u32;
+            if b1 & 0x40 != 0 {
+                // Finalize the previous video PES now that its full packet span is known.
+                if let Some((start, pts)) = pending.take() {
+                    if pending_key || pending_rai {
+                        entries.push(Entry {
+                            pts,
+                            spn: start,
+                            size: n_packet.saturating_sub(start) * 192,
+                        });
+                    }
+                }
+                pending_key = false;
+                pending_rai = false;
+                nal_zeros = 0;
+                nal_expect_header = false;
+                if q + 9 <= p + 188 && buf[q..q + 3] == [0, 0, 1] && buf[q + 7] & 0x80 != 0 {
+                    let hlen = buf[q + 8] as usize;
+                    let data_start = q + 9 + hlen;
+                    if data_start <= p + 188 {
+                        let pts = parse_pts(&buf, q + 9);
+                        pts_all.push(pts);
+                        pending = Some((n_packet, pts));
+                        pending_rai = rai;
+                        scan_h264_nals(
+                            &buf[data_start..p + 188],
+                            &mut nal_zeros,
+                            &mut nal_expect_header,
+                            &mut pending_key,
+                        );
+                    }
+                }
+            } else if pending.is_some() {
+                // A frame spans multiple TS packets; collect H.264 NAL info across them.
+                scan_h264_nals(
+                    &buf[q..p + 188],
+                    &mut nal_zeros,
+                    &mut nal_expect_header,
+                    &mut pending_key,
+                );
+            }
+        }
+        spn += (n / 192) as u32;
+    }
+    if let Some((start, pts)) = pending.take() {
+        if pending_key || pending_rai {
+            entries.push(Entry {
+                pts,
+                spn: start,
+                size: spn.saturating_sub(start) * 192,
+            });
+        }
+    }
+    if pts_all.is_empty() || entries.is_empty() {
+        bail!("{}: no pictures with key frames found", path.display());
+    }
+    pts_all.sort_unstable();
+    let step = if pts_all.len() > 1 {
+        pts_all[1] - pts_all[0]
+    } else {
+        3003
+    };
+    Ok(ClipScan {
+        packets: spn,
+        first_pts: pts_all[0],
+        end_pts: *pts_all.last().unwrap() + step,
+        pcr_pid: pcr_pid.unwrap_or(video_pid),
+        entries,
+    })
+}
+
+/// Track H.264 Annex B start codes and detect IDR slice NAL units (type 5).
+/// tsMuxer does not set the transport random-access indicator, so the scanner
+/// must inspect video NAL units to build the CLPI EP map.
+fn scan_h264_nals(bytes: &[u8], zeros: &mut usize, expect_header: &mut bool, key: &mut bool) {
+    for &byte in bytes {
+        if *expect_header {
+            *expect_header = false;
+            let nal_type = byte & 0x1F;
+            if nal_type == 5 && (byte & 0x60) != 0 {
+                *key = true;
+            }
+            *zeros = 0;
+        } else if byte == 0 {
+            *zeros = (*zeros + 1).min(4);
+        } else if byte == 1 && *zeros >= 2 {
+            *zeros = 0;
+            *expect_header = true;
+        } else {
+            *zeros = 0;
+        }
+    }
+}
+
+fn parse_pts(b: &[u8], i: usize) -> u64 {
+    (((b[i] as u64 >> 1) & 7) << 30)
+        | ((b[i + 1] as u64) << 22)
+        | (((b[i + 2] as u64) >> 1) << 15)
+        | ((b[i + 3] as u64) << 7)
+        | ((b[i + 4] as u64) >> 1)
+}
+
+pub fn stream_pids(path: &Path, pmt_pid: u16) -> Result<HashMap<u16, u8>> {
+    let mut file = std::fs::File::open(path)?;
+    let mut pkt = [0u8; 192];
+    while file.read_exact(&mut pkt).is_ok() {
+        let p = 4;
+        if ((pkt[p + 1] & 0x1F) as u16) << 8 | pkt[p + 2] as u16 != pmt_pid
+            || pkt[p + 1] & 0x40 == 0
+        {
+            continue;
+        }
+        let mut q = p + 4;
+        if pkt[p + 3] & 0x20 != 0 {
+            q += 1 + pkt[q] as usize;
+        }
+        q += 1 + pkt[q] as usize;
+        if q + 12 > 192 || pkt[q] != 0x02 {
+            continue;
+        }
+        let section_len = (((pkt[q + 1] & 0x0F) as usize) << 8) | pkt[q + 2] as usize;
+        let end = q + 3 + section_len - 4;
+        let e0 = q + 12 + (((pkt[q + 10] & 0x0F) as usize) << 8 | pkt[q + 11] as usize);
+        let mut e = e0;
+        let mut pids = HashMap::new();
+        while e + 5 <= end.min(192) {
+            let pid = (((pkt[e + 1] & 0x1F) as u16) << 8) | pkt[e + 2] as u16;
+            let es_len = (((pkt[e + 3] & 0x0F) as usize) << 8) | pkt[e + 4] as usize;
+            pids.insert(pid, pkt[e]);
+            e += 5 + es_len;
+        }
+        return Ok(pids);
+    }
+    bail!(
+        "{}: no program map table (PID {pmt_pid:#06x})",
+        path.display()
+    );
+}
+
+/// Rewrite the PCR values ffmpeg writes on a separate PCR PID. ffmpeg emits
+/// the PCR-only packets at the right places, but (observed with 192-byte
+/// m2ts mode) fills their 42-bit clock fields with non-monotonic garbage when
+/// the PCR PID differs from the video PID. Derive each PCR from the decode
+/// timestamp of the next video frame, with the same 0.7 s mux lead ffmpeg
+/// uses for its normal video-PID PCR.
+pub fn fix_separate_pcr(path: &Path, video_pid: u16, pcr_pid: u16) -> Result<()> {
+    // Match Blu-ray authoring/tsMuxer timing: PCR only ~30 ms ahead of PTS/DTS.
+    // FFmpeg's default 0.7 s mux lead makes high-bitrate DTS-HD MA arrive too
+    // far ahead of presentation time and overflows player audio buffers.
+    const PCR_LEAD: u64 = 2_700;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 192 * 8192];
+    let mut spn_base = 0u32;
+    let mut pcr_packets = Vec::<u32>::new();
+    let mut video_events = Vec::<(u32, u64)>::new();
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if n % 192 != 0 {
+            bail!(
+                "{} is not a BDAV stream (length is not 192 x n)",
+                path.display()
+            );
+        }
+        for off in (0..n).step_by(192) {
+            let p = off + 4;
+            if buf[p] != 0x47 {
+                bail!("{}: lost sync", path.display());
+            }
+            let b1 = buf[p + 1];
+            let pid = ((b1 & 0x1F) as u16) << 8 | buf[p + 2] as u16;
+            let afc = (buf[p + 3] >> 4) & 3;
+            let spn = spn_base + (off / 192) as u32;
+            let mut q = p + 4;
+            if afc & 2 != 0 {
+                let alen = buf[q] as usize;
+                if pid == pcr_pid && alen > 0 && q + 1 < p + 188 && buf[q + 1] & 0x10 != 0 {
+                    pcr_packets.push(spn);
+                }
+                q += 1 + alen;
+            }
+            if pid != video_pid || b1 & 0x40 == 0 || afc & 1 == 0 || q + 14 > p + 188 {
+                continue;
+            }
+            if buf[q..q + 3] != [0, 0, 1] {
+                continue;
+            }
+            let flags = buf[q + 7];
+            if flags & 0x80 == 0 {
+                continue;
+            }
+            let pts = parse_pts(&buf, q + 9);
+            let dts = if flags & 0x40 != 0 {
+                parse_pts(&buf, q + 14)
+            } else {
+                pts
+            };
+            video_events.push((spn, dts));
+        }
+        spn_base += (n / 192) as u32;
+    }
+    if pcr_packets.is_empty() || video_events.is_empty() {
+        bail!(
+            "{}: no separate PCR packets or video PES found",
+            path.display()
+        );
+    }
+    let last_dts = video_events.last().unwrap().1;
+    let mut values = Vec::with_capacity(pcr_packets.len());
+    let mut ei = 0usize;
+    let mut prev = 0u64;
+    for &spn in &pcr_packets {
+        while ei < video_events.len() && video_events[ei].0 <= spn {
+            ei += 1;
+        }
+        let t = if ei < video_events.len() {
+            video_events[ei].1
+        } else {
+            last_dts
+        };
+        let base = t.saturating_sub(PCR_LEAD).max(prev) & ((1u64 << 33) - 1);
+        prev = base;
+        values.push(base);
+    }
+
+    let len = std::fs::metadata(path)?.len();
+    if len % 192 != 0 {
+        bail!(
+            "{} is not a BDAV stream (length is not 192 x n)",
+            path.display()
+        );
+    }
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let chunk_size = (1usize << 22) / 192 * 192;
+    let mut buf = vec![0u8; chunk_size];
+    let mut pos = 0u64;
+    let mut pi = 0usize;
+    while pos < len {
+        let n = ((len - pos) as usize).min(chunk_size);
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut buf[..n])?;
+        let mut changed = false;
+        let base_spn = (pos / 192) as u32;
+        for off in (0..n).step_by(192) {
+            let spn = base_spn + (off / 192) as u32;
+            let p = off + 4;
+            if buf[p] != 0x47 {
+                continue;
+            }
+            let pid = ((buf[p + 1] & 0x1F) as u16) << 8 | buf[p + 2] as u16;
+            if pid != pcr_pid || (buf[p + 3] >> 4) & 2 == 0 {
+                continue;
+            }
+            let alen = buf[p + 4] as usize;
+            if alen == 0 || buf[p + 5] & 0x10 == 0 {
+                continue;
+            }
+            while pi < pcr_packets.len() && pcr_packets[pi] < spn {
+                pi += 1;
+            }
+            if pi >= pcr_packets.len() || pcr_packets[pi] != spn {
+                continue;
+            }
+            let base = values[pi];
+            buf[p + 6] = (base >> 25) as u8;
+            buf[p + 7] = (base >> 17) as u8;
+            buf[p + 8] = (base >> 9) as u8;
+            buf[p + 9] = (base >> 1) as u8;
+            buf[p + 10] = ((base & 1) as u8) << 7 | 0x7E;
+            buf[p + 11] = 0;
+            changed = true;
+            pi += 1;
+        }
+        if changed {
+            file.seek(SeekFrom::Start(pos))?;
+            file.write_all(&buf[..n])?;
+        }
+        pos += n as u64;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioRewriteKind {
+    /// DTS core and DTS-HD (core 0x71, extension 0x72).
+    Dts,
+    /// E-AC-3 (subtype 0x72).
+    Eac3,
+    /// TrueHD/MLP (subtype 0x72; AC-3 core 0x76 if present).
+    TrueHd,
+}
+
+/// Rewrite Blu-ray primary-audio PES packets with the framing players expect.
+///
+/// FFmpeg's mpegts muxer only emits the Blu-ray `0xFD` PES extension for
+/// AC-3. E-AC-3, DTS/DTS-HD, and TrueHD are muxed as ordinary private-stream
+/// `0xBD` PES packets. It also combines a DTS core frame with its EXSS
+/// extension in one PES, and buffers TrueHD frames together. Blu-ray players
+/// require separate PES packets with extended stream IDs:
+///   DTS core 0x71, DTS-HD EXSS 0x72, E-AC-3 0x72, TrueHD 0x72, AC-3 core 0x76.
+///
+/// Only the listed audio PIDs are repacketized; video, PCR, menus, PGS, and
+/// untouched audio PIDs are copied verbatim. The clip must be rescanned after
+/// this pass because packet positions change.
+pub fn rewrite_audio_pes(
+    path: &Path,
+    streams: &[(u16, AudioRewriteKind)],
+    reporter: &Reporter,
+    progress_base: f32,
+    progress_span: f32,
+) -> Result<()> {
+    if streams.is_empty() {
+        return Ok(());
+    }
+    let total_len = std::fs::metadata(path)?.len();
+    if total_len == 0 || total_len % 192 != 0 {
+        bail!(
+            "{} is not a BDAV stream (length is not 192 x n)",
+            path.display()
+        );
+    }
+    let tmp = temp_audio_path(path);
+    if tmp.exists() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    let result = (|| -> Result<()> {
+        let mut input = std::fs::File::open(path)
+            .with_context(|| format!("could not open audio clip {}", path.display()))?;
+        let out_file = std::fs::File::create(&tmp)
+            .with_context(|| format!("could not create {}", tmp.display()))?;
+        let mut out = BufWriter::with_capacity(1 << 20, out_file);
+        let mut states: Vec<PidRewrite> = streams
+            .iter()
+            .map(|(pid, kind)| PidRewrite {
+                pid: *pid,
+                kind: *kind,
+                pending: None,
+                next_cc: None,
+                next_pts: None,
+            })
+            .collect();
+        let chunk_size = 192 * 16384;
+        let mut buf = vec![0u8; chunk_size];
+        let mut pos = 0u64;
+        while pos < total_len {
+            reporter.check_cancel()?;
+            let n = ((total_len - pos) as usize).min(chunk_size);
+            input.read_exact(&mut buf[..n])?;
+            for off in (0..n).step_by(192) {
+                let p = off + 4;
+                if buf[p] != 0x47 {
+                    bail!(
+                        "{}: lost sync at packet {}",
+                        path.display(),
+                        pos / 192 + (off / 192) as u64
+                    );
+                }
+                let b1 = buf[p + 1];
+                let pid = ((b1 & 0x1F) as u16) << 8 | buf[p + 2] as u16;
+                let Some(state_idx) = states.iter().position(|s| s.pid == pid) else {
+                    out.write_all(&buf[off..off + 192])?;
+                    continue;
+                };
+                let state = &mut states[state_idx];
+                if state.next_cc.is_none() {
+                    state.next_cc = Some(buf[p + 3] & 0x0F);
+                }
+                let afc = (buf[p + 3] >> 4) & 3;
+                let mut q = p + 4;
+                if afc & 2 != 0 {
+                    if q >= p + 188 {
+                        bail!("{}: malformed adaptation field", path.display());
+                    }
+                    q += 1 + buf[q] as usize;
+                }
+                let payload: &[u8] = if afc & 1 != 0 && q < p + 188 {
+                    &buf[q..p + 188]
+                } else {
+                    &[]
+                };
+                let pusi = b1 & 0x40 != 0;
+                if pusi {
+                    if state.pending.is_some() {
+                        flush_pending(state, &mut out)?;
+                    }
+                    state.pending = Some(PendingPes {
+                        prefix: [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]],
+                        data: payload.to_vec(),
+                    });
+                } else if let Some(pending) = state.pending.as_mut() {
+                    pending.data.extend_from_slice(payload);
+                }
+                if let Some(pending) = &state.pending {
+                    if pending_complete(&pending.data, path)? {
+                        flush_pending(state, &mut out)?;
+                    }
+                }
+            }
+            pos += n as u64;
+            reporter.progress(
+                progress_base + progress_span * (pos as f32 / total_len as f32),
+                "Normalizing Blu-ray audio",
+            );
+        }
+        for state in &mut states {
+            flush_pending(state, &mut out)?;
+        }
+        out.flush()?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    std::fs::remove_file(path)
+        .with_context(|| format!("could not replace audio clip {}", path.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| {
+        format!(
+            "could not rename normalized audio clip {} to {}",
+            tmp.display(),
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn temp_audio_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".audiotmp");
+    PathBuf::from(os)
+}
+
+struct PendingPes {
+    prefix: [u8; 4],
+    data: Vec<u8>,
+}
+
+struct PidRewrite {
+    pid: u16,
+    kind: AudioRewriteKind,
+    pending: Option<PendingPes>,
+    next_cc: Option<u8>,
+    /// Expected PTS of the next audio payload, derived from parsed frame
+    /// durations rather than the container's (often 1 ms-quantized) timestamps.
+    next_pts: Option<u64>,
+}
+
+fn pending_complete(data: &[u8], path: &Path) -> Result<bool> {
+    if data.len() < 6 {
+        return Ok(false);
+    }
+    let plen = ((data[4] as usize) << 8) | data[5] as usize;
+    if plen == 0 {
+        return Ok(false);
+    }
+    let total = 6 + plen;
+    if data.len() > total {
+        bail!(
+            "{}: audio PES grew past its declared length ({total} bytes)",
+            path.display()
+        );
+    }
+    Ok(data.len() == total)
+}
+
+fn flush_pending(state: &mut PidRewrite, out: &mut impl Write) -> Result<()> {
+    let Some(pending) = state.pending.take() else {
+        return Ok(());
+    };
+    let data = pending.data;
+    if data.is_empty() {
+        return Ok(());
+    }
+    if data.len() < 9 || data[..3] != [0, 0, 1] {
+        bail!("audio PES on PID {:#06x} has a malformed header", state.pid);
+    }
+    if data[7] & 0x80 == 0 {
+        bail!("audio PES on PID {:#06x} does not carry a PTS", state.pid);
+    }
+    let hlen = data[8] as usize;
+    let payload_start = 9 + hlen;
+    if payload_start > data.len() {
+        bail!(
+            "audio PES on PID {:#06x} has an oversized header",
+            state.pid
+        );
+    }
+    let input_pts = parse_pts(&data, 9);
+    let payload = &data[payload_start..];
+    if payload.is_empty() {
+        return Ok(());
+    }
+    // Anchor to the container timestamp on the first payload and after a real
+    // gap/discontinuity, but otherwise use the exact sample clock derived from
+    // the audio frames. Container timestamps (especially Matroska's 1 ms
+    // timebase) jitter around the true DTS/DTS-HD frame duration.
+    const RESYNC_TICKS: u64 = 45_000; // 0.5 s
+    let base_pts = match state.next_pts {
+        Some(expected) if input_pts.abs_diff(expected) <= RESYNC_TICKS => expected,
+        _ => input_pts,
+    };
+    let (frames, end_pts) = split_audio_frames(state.kind, payload, base_pts)
+        .with_context(|| format!("could not parse audio PES on PID {:#06x}", state.pid))?;
+    state.next_pts = Some(end_pts);
+    let cc = state.next_cc.get_or_insert(0);
+    for frame in frames {
+        emit_bluray_audio_pes(
+            out,
+            state.pid,
+            cc,
+            pending.prefix,
+            frame.subtype,
+            frame.pts,
+            frame.data,
+        )?;
+    }
+    Ok(())
+}
+
+struct OutFrame<'a> {
+    subtype: u8,
+    pts: u64,
+    data: &'a [u8],
+}
+
+fn split_audio_frames<'a>(
+    kind: AudioRewriteKind,
+    payload: &'a [u8],
+    base_pts: u64,
+) -> Result<(Vec<OutFrame<'a>>, u64)> {
+    match kind {
+        AudioRewriteKind::Eac3 => split_eac3(payload, base_pts),
+        AudioRewriteKind::Dts => split_dts(payload, base_pts),
+        AudioRewriteKind::TrueHd => split_truehd(payload, base_pts),
+    }
+}
+
+fn split_eac3(payload: &[u8], base_pts: u64) -> Result<(Vec<OutFrame<'_>>, u64)> {
+    const SAMPLE_RATES: [u32; 3] = [48_000, 44_100, 32_000];
+    const BLOCKS: [u32; 4] = [1, 2, 3, 6];
+    let mut frames = Vec::new();
+    let mut pos = 0usize;
+    let mut pts = base_pts;
+    while pos < payload.len() {
+        let b = &payload[pos..];
+        if b.len() < 6 || b[0] != 0x0B || b[1] != 0x77 {
+            bail!("E-AC-3 sync word missing at offset {pos}");
+        }
+        let frmsiz = ((b[2] & 0x07) as usize) << 8 | b[3] as usize;
+        let len = (frmsiz + 1) * 2;
+        if b.len() < len {
+            bail!(
+                "E-AC-3 frame at offset {pos} needs {len} bytes, only {} available",
+                b.len()
+            );
+        }
+        let fscod = (b[4] >> 6) & 3;
+        if fscod == 3 {
+            bail!("E-AC-3 frame at offset {pos} has an invalid sample rate code");
+        }
+        let sample_rate = SAMPLE_RATES[fscod as usize];
+        let blocks = BLOCKS[((b[4] >> 4) & 3) as usize];
+        let bsid = b[5] >> 3;
+        let subtype = if bsid > 10 { 0x72 } else { 0x71 };
+        frames.push(OutFrame {
+            subtype,
+            pts,
+            data: &b[..len],
+        });
+        let duration = (blocks as u64 * 256 * 90_000 + sample_rate as u64 / 2) / sample_rate as u64;
+        pts = pts.saturating_add(duration);
+        pos += len;
+    }
+    Ok((frames, pts))
+}
+
+fn split_dts(payload: &[u8], base_pts: u64) -> Result<(Vec<OutFrame<'_>>, u64)> {
+    let mut frames = Vec::new();
+    let mut pos = 0usize;
+    let mut pts = base_pts;
+    while pos < payload.len() {
+        let b = &payload[pos..];
+        if b.len() >= 4 && b[..4] == [0x64, 0x58, 0x20, 0x25] {
+            // HD-only stream with no core frame on this PES.
+            let len = exss_frame_size(b)?;
+            if b.len() < len {
+                bail!(
+                    "DTS-HD EXSS frame at offset {pos} needs {len} bytes, only {} available",
+                    b.len()
+                );
+            }
+            frames.push(OutFrame {
+                subtype: 0x72,
+                pts,
+                data: &b[..len],
+            });
+            pts = pts.saturating_add(960);
+            pos += len;
+            continue;
+        }
+        let (core_len, duration) = dts_core_info(b)?;
+        if b.len() < core_len {
+            bail!(
+                "DTS core frame at offset {pos} needs {core_len} bytes, only {} available",
+                b.len()
+            );
+        }
+        let pair_pts = pts;
+        frames.push(OutFrame {
+            subtype: 0x71,
+            pts: pair_pts,
+            data: &b[..core_len],
+        });
+        pos += core_len;
+        while pos < payload.len() && payload[pos..].starts_with(&[0x64, 0x58, 0x20, 0x25]) {
+            let b = &payload[pos..];
+            let len = exss_frame_size(b)?;
+            if b.len() < len {
+                bail!(
+                    "DTS-HD EXSS frame at offset {pos} needs {len} bytes, only {} available",
+                    b.len()
+                );
+            }
+            frames.push(OutFrame {
+                subtype: 0x72,
+                pts: pair_pts,
+                data: &b[..len],
+            });
+            pos += len;
+        }
+        pts = pts.saturating_add(duration);
+    }
+    Ok((frames, pts))
+}
+
+fn dts_core_info(b: &[u8]) -> Result<(usize, u64)> {
+    const SAMPLE_RATES: [u32; 16] = [
+        0, 8_000, 16_000, 32_000, 0, 0, 11_025, 22_050, 44_100, 0, 0, 12_000, 24_000, 48_000,
+        96_000, 192_000,
+    ];
+    if b.len() < 12 {
+        bail!("DTS core header is truncated");
+    }
+    let mut hdr = [0u8; 12];
+    if b[..4] == [0x7F, 0xFE, 0x80, 0x01] {
+        hdr.copy_from_slice(&b[..12]);
+    } else if b[..4] == [0xFE, 0x7F, 0x01, 0x80] {
+        for i in 0..6 {
+            hdr[2 * i] = b[2 * i + 1];
+            hdr[2 * i + 1] = b[2 * i];
+        }
+    } else {
+        bail!("DTS core sync word missing");
+    }
+    let nblks = (hdr[4] as u32 & 1) << 6 | (hdr[5] as u32) >> 2;
+    let frame_size =
+        (((hdr[5] & 0x03) as usize) << 12 | (hdr[6] as usize) << 4 | (hdr[7] as usize) >> 4) + 1;
+    let rate_idx = ((hdr[8] >> 2) & 0x0F) as usize;
+    let sample_rate = SAMPLE_RATES[rate_idx];
+    if sample_rate == 0 {
+        bail!("DTS core frame has an unsupported sample rate");
+    }
+    if frame_size < 12 {
+        bail!("DTS core frame size {frame_size} is invalid");
+    }
+    let samples = (nblks + 1) * 32;
+    let duration = (samples as u64 * 90_000 + sample_rate as u64 / 2) / sample_rate as u64;
+    Ok((frame_size, duration))
+}
+
+fn exss_frame_size(b: &[u8]) -> Result<usize> {
+    if b.len() < 9 || b[..4] != [0x64, 0x58, 0x20, 0x25] {
+        bail!("DTS-HD EXSS sync word missing");
+    }
+    let mut br = BitReader::new(&b[5..]);
+    let _substream = br.read(2)?;
+    let blown = br.read(1)? != 0;
+    let header_size = if blown {
+        br.read(12)? as usize + 1
+    } else {
+        br.read(8)? as usize + 1
+    };
+    let frame_size = if blown {
+        br.read(20)? as usize + 1
+    } else {
+        br.read(16)? as usize + 1
+    };
+    if header_size > frame_size {
+        bail!("DTS-HD EXSS header size exceeds frame size");
+    }
+    if frame_size < 9 || frame_size > (1 << 24) {
+        bail!("DTS-HD EXSS frame size {frame_size} is invalid");
+    }
+    Ok(frame_size)
+}
+
+fn split_truehd(payload: &[u8], base_pts: u64) -> Result<(Vec<OutFrame<'_>>, u64)> {
+    let mut frames = Vec::new();
+    let mut pos = 0usize;
+    let mut pts = base_pts;
+    while pos < payload.len() {
+        let b = &payload[pos..];
+        if b.len() >= 2 && b[0] == 0x0B && b[1] == 0x77 {
+            bail!(
+                "TrueHD stream contains interleaved AC-3 core frames at offset {pos}; \
+                 provide the TrueHD extension stream without an interleaved core"
+            );
+        }
+        if b.len() < 2 {
+            bail!("TrueHD access-unit length is truncated at offset {pos}");
+        }
+        let len = ((((b[0] as usize) << 8) | b[1] as usize) & 0x0FFF) * 2;
+        if len < 4 {
+            bail!("TrueHD access unit at offset {pos} has invalid length {len}");
+        }
+        if b.len() < len {
+            bail!(
+                "TrueHD access unit at offset {pos} needs {len} bytes, only {} available",
+                b.len()
+            );
+        }
+        frames.push(OutFrame {
+            subtype: 0x72,
+            pts,
+            data: &b[..len],
+        });
+        // TrueHD access units are 40 samples at 48 kHz (80 at 96 kHz,
+        // 160 at 192 kHz), i.e. 75 ticks at 90 kHz for all supported rates.
+        pts = pts.saturating_add(75);
+        pos += len;
+    }
+    Ok((frames, pts))
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit: 0 }
+    }
+
+    fn read(&mut self, bits: usize) -> Result<u32> {
+        if bits > 24 || self.bit + bits > self.data.len() * 8 {
+            bail!("truncated bitstream header");
+        }
+        let mut value = 0u32;
+        for _ in 0..bits {
+            let byte = self.data[self.bit / 8];
+            let bit = (byte >> (7 - (self.bit % 8))) & 1;
+            value = (value << 1) | bit as u32;
+            self.bit += 1;
+        }
+        Ok(value)
+    }
+}
+
+fn write_pts(dst: &mut [u8], pts: u64) {
+    let p = pts & ((1u64 << 33) - 1);
+    dst[0] = 0x21 | ((((p >> 30) & 0x07) as u8) << 1);
+    dst[1] = (p >> 22) as u8;
+    dst[2] = 0x01 | ((((p >> 15) & 0x7F) as u8) << 1);
+    dst[3] = (p >> 7) as u8;
+    dst[4] = 0x01 | (((p & 0x7F) as u8) << 1);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_bluray_audio_pes(
+    out: &mut impl Write,
+    pid: u16,
+    cc: &mut u8,
+    prefix: [u8; 4],
+    subtype: u8,
+    pts: u64,
+    payload: &[u8],
+) -> Result<()> {
+    let mut header = [0u8; 17];
+    header[0] = 0;
+    header[1] = 0;
+    header[2] = 1;
+    header[3] = 0xFD;
+    let plen = payload.len() + 11;
+    let plen16 = if plen > 0xFFFF { 0 } else { plen as u16 };
+    header[4] = (plen16 >> 8) as u8;
+    header[5] = plen16 as u8;
+    header[6] = 0x84;
+    header[7] = 0x81;
+    header[8] = 8;
+    write_pts(&mut header[9..14], pts);
+    header[14] = 0x01;
+    header[15] = 0x81;
+    header[16] = subtype;
+
+    let total = header.len() + payload.len();
+    let mut offset = 0usize;
+    let mut first = true;
+    while offset < total {
+        let chunk = (total - offset).min(184);
+        let mut ts = [0xFFu8; 188];
+        ts[0] = 0x47;
+        let mut b1 = ((pid >> 8) as u8) & 0x1F;
+        if first {
+            b1 |= 0x40;
+        }
+        ts[1] = b1;
+        ts[2] = pid as u8;
+        let cur_cc = *cc;
+        *cc = (*cc + 1) & 0x0F;
+        let data_pos;
+        if chunk == 184 {
+            ts[3] = 0x10 | cur_cc;
+            data_pos = 4;
+        } else {
+            ts[3] = 0x30 | cur_cc;
+            let aflen = 183 - chunk;
+            ts[4] = aflen as u8;
+            if aflen > 0 {
+                ts[5] = 0x00;
+            }
+            data_pos = 5 + aflen;
+        }
+        copy_concat(
+            &header,
+            payload,
+            offset,
+            &mut ts[data_pos..data_pos + chunk],
+        );
+        out.write_all(&prefix)?;
+        out.write_all(&ts)?;
+        offset += chunk;
+        first = false;
+    }
+    Ok(())
+}
+
+fn copy_concat(header: &[u8], payload: &[u8], offset: usize, dst: &mut [u8]) {
+    let mut done = 0usize;
+    if offset < header.len() {
+        let n = (header.len() - offset).min(dst.len());
+        dst[..n].copy_from_slice(&header[offset..offset + n]);
+        done = n;
+    }
+    if done < dst.len() {
+        let poff = offset + done - header.len();
+        let need = dst.len() - done;
+        dst[done..].copy_from_slice(&payload[poff..poff + need]);
+    }
+}
+
+/// Replace the elementary-stream descriptors for the listed PIDs in every
+/// program map table. Used for the HDMV video registration descriptor, the
+/// LPCM registration/format descriptor, and TrueHD's `mlpa` descriptor.
+pub fn set_es_descriptors(path: &Path, pmt_pid: u16, updates: &[(u16, Vec<u8>)]) -> Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let len = file.metadata()?.len();
+    if len % 192 != 0 {
+        bail!(
+            "{} is not a BDAV stream (length is not 192 x n)",
+            path.display()
+        );
+    }
+    let chunk_size = (1usize << 22) / 192 * 192;
+    let mut buf = vec![0u8; chunk_size];
+    let mut pos = 0u64;
+    let mut patched = false;
+    while pos < len {
+        let n = ((len - pos) as usize).min(chunk_size);
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut buf[..n])?;
+        let mut changed = false;
+        for off in (0..n).step_by(192) {
+            let q = off + 4;
+            if buf[q] != 0x47 {
+                continue;
+            }
+            let b1 = buf[q + 1];
+            if b1 & 0x40 == 0 {
+                continue;
+            }
+            let pid = ((b1 & 0x1F) as u16) << 8 | buf[q + 2] as u16;
+            if pid != pmt_pid {
+                continue;
+            }
+            let afc = (buf[q + 3] >> 4) & 3;
+            let mut r = q + 4;
+            if afc & 2 != 0 {
+                if r >= q + 188 {
+                    continue;
+                }
+                r += 1 + buf[r] as usize;
+            }
+            if afc & 1 == 0 || r >= q + 188 {
+                continue;
+            }
+            let section_start = r + 1 + buf[r] as usize;
+            if section_start + 3 > q + 188 || buf[section_start] != 0x02 {
+                continue;
+            }
+            let section_len =
+                (((buf[section_start + 1] & 0x0F) as usize) << 8) | buf[section_start + 2] as usize;
+            let total = 3 + section_len;
+            if section_start + total > q + 188 {
+                bail!(
+                    "{}: PMT section spans more than one TS packet",
+                    path.display()
+                );
+            }
+            let section = &buf[section_start..section_start + total];
+            let Some(new_section) = replace_es_descriptors(section, updates) else {
+                continue;
+            };
+            if new_section.len() > 183 {
+                bail!("{}: PMT section is too large", path.display());
+            }
+            let cc = buf[q + 3] & 0x0F;
+            let pkt = &mut buf[q..q + 188];
+            pkt.fill(0xFF);
+            pkt[0] = 0x47;
+            pkt[1] = 0x40 | (pmt_pid >> 8) as u8;
+            pkt[2] = pmt_pid as u8;
+            pkt[3] = 0x10 | cc;
+            pkt[4] = 0;
+            pkt[5..5 + new_section.len()].copy_from_slice(&new_section);
+            changed = true;
+            patched = true;
+        }
+        if changed {
+            file.seek(SeekFrom::Start(pos))?;
+            file.write_all(&buf[..n])?;
+        }
+        pos += n as u64;
+    }
+    if !patched {
+        bail!(
+            "{}: could not patch PMT elementary descriptors",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Add the Blu-ray HDMV video registration descriptor to the video stream
+/// in every program map table. ffmpeg's mpegts muxer writes the program-level
+/// HDMV descriptor but leaves the video elementary-stream descriptor empty;
+/// Blu-ray players may rely on it (video format, frame rate, aspect ratio).
+pub fn set_video_descriptor(
+    path: &Path,
+    pmt_pid: u16,
+    video_pid: u16,
+    video_format: u8,
+    frame_rate: u8,
+) -> Result<()> {
+    let descriptor = vec![
+        0x05,
+        0x08,
+        b'H',
+        b'D',
+        b'M',
+        b'V',
+        0xFF,
+        CODING_H264,
+        video_format << 4 | frame_rate,
+        0x3F,
+    ];
+    set_es_descriptors(path, pmt_pid, &[(video_pid, descriptor)])
+}
+
+/// Remove all elementary-stream descriptors with the given tag from every
+/// program map table. Blu-ray carries audio language in MPLS/CLPI, not in PMT
+/// ES descriptor loops (tsMuxer omits ISO 639 descriptors there).
+pub fn strip_es_descriptor_tag(path: &Path, pmt_pid: u16, tag: u8) -> Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let len = file.metadata()?.len();
+    if len % 192 != 0 {
+        bail!(
+            "{} is not a BDAV stream (length is not 192 x n)",
+            path.display()
+        );
+    }
+    let chunk_size = (1usize << 22) / 192 * 192;
+    let mut buf = vec![0u8; chunk_size];
+    let mut pos = 0u64;
+    let mut patched = false;
+    while pos < len {
+        let n = ((len - pos) as usize).min(chunk_size);
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut buf[..n])?;
+        let mut changed = false;
+        for off in (0..n).step_by(192) {
+            let q = off + 4;
+            if buf[q] != 0x47 {
+                continue;
+            }
+            let b1 = buf[q + 1];
+            if b1 & 0x40 == 0 {
+                continue;
+            }
+            let pid = ((b1 & 0x1F) as u16) << 8 | buf[q + 2] as u16;
+            if pid != pmt_pid {
+                continue;
+            }
+            let afc = (buf[q + 3] >> 4) & 3;
+            let mut r = q + 4;
+            if afc & 2 != 0 {
+                if r >= q + 188 {
+                    continue;
+                }
+                r += 1 + buf[r] as usize;
+            }
+            if afc & 1 == 0 || r >= q + 188 {
+                continue;
+            }
+            let section_start = r + 1 + buf[r] as usize;
+            if section_start + 3 > q + 188 || buf[section_start] != 0x02 {
+                continue;
+            }
+            let section_len =
+                (((buf[section_start + 1] & 0x0F) as usize) << 8) | buf[section_start + 2] as usize;
+            let total = 3 + section_len;
+            if section_start + total > q + 188 {
+                bail!(
+                    "{}: PMT section spans more than one TS packet",
+                    path.display()
+                );
+            }
+            let section = &buf[section_start..section_start + total];
+            let Some(new_section) = strip_descriptor_from_section(section, tag) else {
+                continue;
+            };
+            if new_section.len() > 183 {
+                bail!("{}: PMT section is too large", path.display());
+            }
+            let cc = buf[q + 3] & 0x0F;
+            let pkt = &mut buf[q..q + 188];
+            pkt.fill(0xFF);
+            pkt[0] = 0x47;
+            pkt[1] = 0x40 | (pmt_pid >> 8) as u8;
+            pkt[2] = pmt_pid as u8;
+            pkt[3] = 0x10 | cc;
+            pkt[4] = 0;
+            pkt[5..5 + new_section.len()].copy_from_slice(&new_section);
+            changed = true;
+            patched = true;
+        }
+        if changed {
+            file.seek(SeekFrom::Start(pos))?;
+            file.write_all(&buf[..n])?;
+        }
+        pos += n as u64;
+    }
+    if !patched {
+        bail!(
+            "{}: could not find PMT to strip descriptor {tag:#04x}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn strip_descriptor_from_section(section: &[u8], tag: u8) -> Option<Vec<u8>> {
+    if section.len() < 16 || section[0] != 0x02 {
+        return None;
+    }
+    let program_info_len = (((section[10] & 0x0F) as usize) << 8) | section[11] as usize;
+    let es_start = 12 + program_info_len;
+    let es_end = section.len() - 4;
+    if es_start > es_end {
+        return None;
+    }
+    let mut out = Vec::with_capacity(section.len());
+    out.extend_from_slice(&section[..es_start]);
+    let mut e = es_start;
+    let mut removed = false;
+    while e + 5 <= es_end {
+        let stream_type = section[e];
+        let es_len = (((section[e + 3] & 0x0F) as usize) << 8) | section[e + 4] as usize;
+        let desc_end = e + 5 + es_len;
+        if desc_end > es_end {
+            return None;
+        }
+        let desc = &section[e + 5..desc_end];
+        let mut trimmed = Vec::with_capacity(desc.len());
+        let mut d = 0usize;
+        while d + 2 <= desc.len() {
+            let dtag = desc[d];
+            let dlen = desc[d + 1] as usize;
+            if d + 2 + dlen > desc.len() {
+                return None;
+            }
+            if dtag == tag {
+                removed = true;
+            } else {
+                trimmed.extend_from_slice(&desc[d..d + 2 + dlen]);
+            }
+            d += 2 + dlen;
+        }
+        if d != desc.len() {
+            return None;
+        }
+        out.push(stream_type);
+        out.extend_from_slice(&section[e + 1..e + 3]);
+        out.extend_from_slice(&[
+            0xF0 | ((trimmed.len() >> 8) & 0x0F) as u8,
+            trimmed.len() as u8,
+        ]);
+        out.extend_from_slice(&trimmed);
+        e = desc_end;
+    }
+    if e != es_end || !removed {
+        return None;
+    }
+    let new_len = out.len() + 4 - 3;
+    out[1] = (out[1] & 0xF0) | ((new_len >> 8) & 0x0F) as u8;
+    out[2] = new_len as u8;
+    let crc = crc32_mpeg(&out);
+    out.extend_from_slice(&crc.to_be_bytes());
+    Some(out)
+}
+
+fn replace_es_descriptors(section: &[u8], updates: &[(u16, Vec<u8>)]) -> Option<Vec<u8>> {
+    if section.len() < 16 || section[0] != 0x02 {
+        return None;
+    }
+    let program_info_len = (((section[10] & 0x0F) as usize) << 8) | section[11] as usize;
+    let es_start = 12 + program_info_len;
+    let es_end = section.len() - 4;
+    if es_start > es_end {
+        return None;
+    }
+    let mut matched = vec![false; updates.len()];
+    let mut out = Vec::with_capacity(section.len() + 24);
+    out.extend_from_slice(&section[..es_start]);
+    let mut e = es_start;
+    while e + 5 <= es_end {
+        let stream_type = section[e];
+        let pid = (((section[e + 1] & 0x1F) as u16) << 8) | section[e + 2] as u16;
+        let es_len = (((section[e + 3] & 0x0F) as usize) << 8) | section[e + 4] as usize;
+        let desc_end = e + 5 + es_len;
+        if desc_end > es_end {
+            return None;
+        }
+        let desc: &[u8] = if let Some((idx, (_, update))) =
+            updates.iter().enumerate().find(|(_, (p, _))| *p == pid)
+        {
+            matched[idx] = true;
+            update
+        } else {
+            &section[e + 5..desc_end]
+        };
+        out.push(stream_type);
+        out.extend_from_slice(&section[e + 1..e + 3]);
+        out.extend_from_slice(&[0xF0 | ((desc.len() >> 8) & 0x0F) as u8, desc.len() as u8]);
+        out.extend_from_slice(desc);
+        e = desc_end;
+    }
+    if matched.iter().any(|found| !found) || e != es_end {
+        return None;
+    }
+    let new_len = out.len() + 4 - 3;
+    out[1] = (out[1] & 0xF0) | ((new_len >> 8) & 0x0F) as u8;
+    out[2] = new_len as u8;
+    let crc = crc32_mpeg(&out);
+    out.extend_from_slice(&crc.to_be_bytes());
+    Some(out)
+}
+
+pub fn set_stream_types(path: &Path, types: &[(u16, u8)], pmt_pid: u16) -> Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let chunk_size = (1usize << 22) / 192 * 192;
+    let mut buf = vec![0u8; chunk_size];
+    let mut pos: u64 = 0;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let needle = [0x47, 0x40 | (pmt_pid >> 8) as u8, (pmt_pid & 0xFF) as u8];
+        let mut start = 0usize;
+        while start + 3 <= n {
+            let Some(rel) = buf[start..n].windows(3).position(|w| w == needle) else {
+                break;
+            };
+            let i = start + rel;
+            let pkt_start = i.saturating_sub(4);
+            if pkt_start % 192 == 0 && pkt_start + 192 <= n {
+                let mut pkt = buf[pkt_start..pkt_start + 192].to_vec();
+                if retype(&mut pkt, types) {
+                    file.seek(SeekFrom::Start(pos + pkt_start as u64))?;
+                    file.write_all(&pkt)?;
+                    file.seek(SeekFrom::Start(pos + n as u64))?;
+                }
+            }
+            start = i + 1;
+        }
+        pos += n as u64;
+    }
+    Ok(())
+}
+
+fn retype(pkt: &mut [u8], types: &[(u16, u8)]) -> bool {
+    let p = 4;
+    let mut q = p + 4;
+    if pkt[p + 3] & 0x20 != 0 {
+        q += 1 + pkt[q] as usize;
+    }
+    q += 1 + pkt[q] as usize;
+    if q + 12 > pkt.len() || pkt[q] != 0x02 {
+        return false;
+    }
+    let section_len = (((pkt[q + 1] & 0x0F) as usize) << 8) | pkt[q + 2] as usize;
+    let end = q + 3 + section_len - 4;
+    if end + 4 > pkt.len() {
+        return false;
+    }
+    let mut e = q + 12 + (((pkt[q + 10] & 0x0F) as usize) << 8 | pkt[q + 11] as usize);
+    let mut changed = false;
+    while e + 5 <= end {
+        let pid = (((pkt[e + 1] & 0x1F) as u16) << 8) | pkt[e + 2] as u16;
+        let es_len = (((pkt[e + 3] & 0x0F) as usize) << 8) | pkt[e + 4] as usize;
+        if let Some((_, ty)) = types.iter().find(|(p, _)| *p == pid) {
+            if pkt[e] != *ty {
+                pkt[e] = *ty;
+                changed = true;
+            }
+        }
+        e += 5 + es_len;
+    }
+    if changed {
+        let crc = crc32_mpeg(&pkt[q..end]);
+        pkt[end..end + 4].copy_from_slice(&crc.to_be_bytes());
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m2ts_packet(pid: u16, pusi: bool, afc: u8, body: &[u8]) -> [u8; 192] {
+        let mut pkt = [0xFFu8; 192];
+        pkt[..4].copy_from_slice(&[0, 0, 0, 0]);
+        pkt[4] = 0x47;
+        pkt[5] = (pid >> 8) as u8 | if pusi { 0x40 } else { 0 };
+        pkt[6] = pid as u8;
+        pkt[7] = afc << 4;
+        pkt[8..8 + body.len()].copy_from_slice(body);
+        pkt
+    }
+
+    #[test]
+    fn scan_reads_pcr_from_adaptation_only_packet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.m2ts");
+        let mut pcr = vec![0u8; 8];
+        pcr[0] = 183;
+        pcr[1] = 0x10;
+        let mut pes = vec![0x01, 0x40];
+        pes.extend_from_slice(&[0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5]);
+        let pts = 90_000u64;
+        pes.extend_from_slice(&[
+            0x21 | (((pts >> 30) & 7) << 1) as u8,
+            (pts >> 22) as u8,
+            0x01 | (((pts >> 15) & 0x7F) << 1) as u8,
+            (pts >> 7) as u8,
+            0x01 | ((pts & 0x7F) << 1) as u8,
+        ]);
+        let mut all = Vec::new();
+        all.extend_from_slice(&m2ts_packet(0x1001, false, 2, &pcr));
+        all.extend_from_slice(&m2ts_packet(VIDEO_PID_FOR_TEST, true, 3, &pes));
+        std::fs::write(&path, all).unwrap();
+
+        let scan = scan(&path, VIDEO_PID_FOR_TEST).unwrap();
+        assert_eq!(scan.pcr_pid, 0x1001);
+        assert_eq!(scan.first_pts, pts);
+        assert_eq!(scan.entries.len(), 1);
+    }
+
+    #[test]
+    fn fix_separate_pcr_uses_bluray_lead() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.m2ts");
+        let mut pcr = vec![0u8; 8];
+        pcr[0] = 183;
+        pcr[1] = 0x10;
+        let pts = 90_000u64;
+        let mut pes = vec![0x01, 0x40];
+        pes.extend_from_slice(&[0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5]);
+        let mut encoded = [0u8; 5];
+        write_pts(&mut encoded, pts);
+        pes.extend_from_slice(&encoded);
+        let mut all = Vec::new();
+        all.extend_from_slice(&m2ts_packet(0x1001, false, 2, &pcr));
+        all.extend_from_slice(&m2ts_packet(VIDEO_PID_FOR_TEST, true, 3, &pes));
+        std::fs::write(&path, all).unwrap();
+
+        fix_separate_pcr(&path, VIDEO_PID_FOR_TEST, 0x1001).unwrap();
+
+        let out = std::fs::read(&path).unwrap();
+        let x = &out[10..16];
+        let base = ((x[0] as u64) << 25)
+            | ((x[1] as u64) << 17)
+            | ((x[2] as u64) << 9)
+            | ((x[3] as u64) << 1)
+            | ((x[4] as u64) >> 7);
+        assert_eq!(base, pts - 2_700);
+    }
+
+    const VIDEO_PID_FOR_TEST: u16 = 0x1011;
+
+    fn sample_dts_core() -> Vec<u8> {
+        let mut core = vec![0u8; 2012];
+        core[..12].copy_from_slice(&[
+            0x7f, 0xfe, 0x80, 0x01, 0xfc, 0x3c, 0x7d, 0xb0, 0xb7, 0x00, 0x09, 0x3b,
+        ]);
+        core
+    }
+
+    fn sample_exss() -> Vec<u8> {
+        let mut exss = vec![0u8; 860];
+        exss[..9].copy_from_slice(&[0x64, 0x58, 0x20, 0x25, 0x00, 0x03, 0xe0, 0x6b, 0x78]);
+        exss
+    }
+
+    fn make_pes_packets(pid: u16, stream_id: u8, pts: u64, payload: &[u8]) -> Vec<u8> {
+        let mut pes = Vec::new();
+        pes.extend_from_slice(&[0, 0, 1, stream_id]);
+        let plen = payload.len() + 8;
+        pes.extend_from_slice(&(plen as u16).to_be_bytes());
+        pes.extend_from_slice(&[0x80, 0x80, 5]);
+        let mut p = [0u8; 5];
+        write_pts(&mut p, pts);
+        pes.extend_from_slice(&p);
+        pes.extend_from_slice(payload);
+        let mut out = Vec::new();
+        let mut off = 0usize;
+        let mut first = true;
+        let mut cc = 0u8;
+        while off < pes.len() {
+            let chunk = (pes.len() - off).min(184);
+            let mut pkt = [0xFFu8; 192];
+            pkt[4] = 0x47;
+            let mut b1 = ((pid >> 8) as u8) & 0x1F;
+            if first {
+                b1 |= 0x40;
+            }
+            pkt[5] = b1;
+            pkt[6] = pid as u8;
+            let data_pos;
+            if chunk == 184 {
+                pkt[7] = 0x10 | cc;
+                data_pos = 8;
+            } else {
+                pkt[7] = 0x30 | cc;
+                let aflen = 183 - chunk;
+                pkt[8] = aflen as u8;
+                if aflen > 0 {
+                    pkt[9] = 0x00;
+                }
+                data_pos = 9 + aflen;
+            }
+            pkt[data_pos..data_pos + chunk].copy_from_slice(&pes[off..off + chunk]);
+            out.extend_from_slice(&pkt);
+            cc = (cc + 1) & 0x0F;
+            off += chunk;
+            first = false;
+        }
+        out
+    }
+
+    fn collect_pes(stream: &[u8], pid: u16) -> Vec<(u64, Vec<u8>, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut cur: Option<(u64, Vec<u8>, Vec<u8>)> = None;
+        for off in (0..stream.len()).step_by(192) {
+            let p = off + 4;
+            let b1 = stream[p + 1];
+            let pkt_pid = ((b1 & 0x1F) as u16) << 8 | stream[p + 2] as u16;
+            if pkt_pid != pid {
+                continue;
+            }
+            let afc = (stream[p + 3] >> 4) & 3;
+            let mut q = p + 4;
+            if afc & 2 != 0 {
+                q += 1 + stream[q] as usize;
+            }
+            let payload = if afc & 1 != 0 && q < p + 188 {
+                &stream[q..p + 188]
+            } else {
+                &[][..]
+            };
+            if b1 & 0x40 != 0 {
+                if let Some(prev) = cur.take() {
+                    out.push(prev);
+                }
+                let hlen = payload[8] as usize;
+                let head = payload[..9 + hlen].to_vec();
+                let pts = parse_pts(payload, 9);
+                cur = Some((pts, head, payload[9 + hlen..].to_vec()));
+            } else if let Some((_, _, data)) = cur.as_mut() {
+                data.extend_from_slice(payload);
+            }
+        }
+        if let Some(prev) = cur.take() {
+            out.push(prev);
+        }
+        out
+    }
+
+    #[test]
+    fn write_pts_roundtrips() {
+        for pts in [0u64, 90_000, 126_090, 540_000_000, (1 << 33) - 1] {
+            let mut p = [0u8; 5];
+            write_pts(&mut p, pts);
+            assert_eq!(parse_pts(&p, 0), pts);
+        }
+    }
+
+    #[test]
+    fn splits_eac3_multi_frame_pes() {
+        let make = |fill: u8| {
+            let mut b = vec![fill; 8];
+            b[..6].copy_from_slice(&[0x0b, 0x77, 0x00, 0x03, 0x30, 0x80]);
+            b
+        };
+        let mut payload = make(1);
+        payload.extend_from_slice(&make(2));
+        let (frames, end_pts) =
+            split_audio_frames(AudioRewriteKind::Eac3, &payload, 1_000).unwrap();
+        assert_eq!(end_pts, 6_760);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].subtype, 0x72);
+        assert_eq!(frames[0].pts, 1_000);
+        assert_eq!(frames[1].pts, 3_880);
+        assert_eq!(frames[0].data, &make(1)[..]);
+        assert_eq!(frames[1].data, &make(2)[..]);
+    }
+
+    #[test]
+    fn splits_dts_hd_core_and_exss() {
+        let core = sample_dts_core();
+        let exss = sample_exss();
+        let mut payload = core.clone();
+        payload.extend_from_slice(&exss);
+        let (frames, end_pts) = split_audio_frames(AudioRewriteKind::Dts, &payload, 1_000).unwrap();
+        assert_eq!(end_pts, 1_960);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].subtype, 0x71);
+        assert_eq!(frames[1].subtype, 0x72);
+        assert_eq!(frames[0].pts, 1_000);
+        assert_eq!(frames[1].pts, 1_000);
+        assert_eq!(frames[0].data, &core[..]);
+        assert_eq!(frames[1].data, &exss[..]);
+    }
+
+    #[test]
+    fn splits_truehd_access_units() {
+        let mut au1 = vec![0u8; 10];
+        au1[..2].copy_from_slice(&[0x00, 0x05]);
+        let mut au2 = vec![0u8; 14];
+        au2[..2].copy_from_slice(&[0x00, 0x07]);
+        let mut payload = au1.clone();
+        payload.extend_from_slice(&au2);
+        let (frames, end_pts) =
+            split_audio_frames(AudioRewriteKind::TrueHd, &payload, 2_000).unwrap();
+        assert_eq!(end_pts, 2_150);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].subtype, 0x72);
+        assert_eq!(frames[0].pts, 2_000);
+        assert_eq!(frames[1].pts, 2_075);
+        assert_eq!(frames[0].data, &au1[..]);
+        assert_eq!(frames[1].data, &au2[..]);
+    }
+
+    #[test]
+    fn rewrite_audio_pes_emits_bluray_audio_framing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.m2ts");
+        let core = sample_dts_core();
+        let exss = sample_exss();
+        let mut payload = core.clone();
+        payload.extend_from_slice(&exss);
+
+        let mut input = Vec::new();
+        let marker = m2ts_packet(VIDEO_PID_FOR_TEST, true, 1, &[1, 2, 3, 4]);
+        input.extend_from_slice(&marker);
+        input.extend_from_slice(&make_pes_packets(0x1100, 0xBD, 12_345, &payload));
+        input.extend_from_slice(&marker);
+        std::fs::write(&path, &input).unwrap();
+
+        rewrite_audio_pes(
+            &path,
+            &[(0x1100, AudioRewriteKind::Dts)],
+            &Reporter::quiet(),
+            0.0,
+            1.0,
+        )
+        .unwrap();
+
+        let out = std::fs::read(&path).unwrap();
+        assert_eq!(out.len() % 192, 0);
+        assert_eq!(&out[..192], &marker);
+        assert_eq!(&out[out.len() - 192..], &marker);
+        let pes = collect_pes(&out, 0x1100);
+        assert_eq!(pes.len(), 2);
+        let (pts0, head0, data0) = &pes[0];
+        let (pts1, head1, data1) = &pes[1];
+        assert_eq!(*pts0, 12_345);
+        assert_eq!(*pts1, 12_345);
+        assert_eq!(head0[3], 0xFD);
+        assert_eq!(head0[6], 0x84);
+        assert_eq!(head0[7], 0x81);
+        assert_eq!(head0[8], 8);
+        assert_eq!(&head0[14..17], &[0x01, 0x81, 0x71]);
+        assert_eq!(&head1[14..17], &[0x01, 0x81, 0x72]);
+        assert_eq!(data0, &core[..]);
+        assert_eq!(data1, &exss[..]);
+    }
+
+    #[test]
+    fn rewrite_audio_pes_normalizes_jittered_dts_hd_pts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.m2ts");
+        let core = sample_dts_core();
+        let exss = sample_exss();
+        let mut payload = core.clone();
+        payload.extend_from_slice(&exss);
+
+        // Container timestamps quantized to 1 ms: 10, 11, 11 ms instead of
+        // the exact 10.667 ms (960 tick) DTS core frame duration.
+        let mut input = Vec::new();
+        for pts in [126_090u64, 126_990, 127_980] {
+            input.extend_from_slice(&make_pes_packets(0x1100, 0xBD, pts, &payload));
+        }
+        std::fs::write(&path, &input).unwrap();
+
+        rewrite_audio_pes(
+            &path,
+            &[(0x1100, AudioRewriteKind::Dts)],
+            &Reporter::quiet(),
+            0.0,
+            1.0,
+        )
+        .unwrap();
+
+        let out = std::fs::read(&path).unwrap();
+        let pes = collect_pes(&out, 0x1100);
+        assert_eq!(pes.len(), 6);
+        let pts: Vec<u64> = pes.iter().map(|(pts, _, _)| *pts).collect();
+        assert_eq!(pts, [126_090, 126_090, 127_050, 127_050, 128_010, 128_010]);
+    }
+}

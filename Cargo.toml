@@ -1,0 +1,35 @@
+[package]
+name = "laserlab"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Early-preview cross-platform HDMV Blu-ray authoring tool"
+build = "wbuild.rs"
+default-run = "laserlab"
+
+[lib]
+name = "laserlab"
+path = "src/lib.rs"
+
+[[bin]]
+name = "laserlab"
+path = "src/main.rs"
+
+[[bin]]
+name = "laserlab-gui"
+path = "src/bin/laserlab-gui.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "0.9"
+
+[build-dependencies]
+winresource = "0.1.34"

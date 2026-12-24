@@ -1,0 +1,11 @@
+tsMuxeR (tsmuxer)
+=================
+This portable package bundles tsMuxeR 2.7.0 (tsmuxer.exe) from:
+  https://github.com/justdan96/tsMuxer
+
+Copyright (c) tsMuxeR contributors.
+Licensed under the Apache License, Version 2.0; see TSMUXER-LICENSE.txt.
+
+tsMuxeR is used as the Blu-ray transport-stream (.m2ts) muxer for title
+clips. FFmpeg/FFprobe remain bundled for elementary-stream encoding and
+media probing; menu clips are authored with the Rust/FFmpeg pipeline.

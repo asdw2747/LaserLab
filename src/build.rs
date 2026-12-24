@@ -1,0 +1,1435 @@
+use anyhow::{Context, Result, bail};
+use image::RgbaImage;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::audio::{ResolvedAudio, resolve_audio_track};
+use crate::hdmv::{
+    AudioAttr, Mark, PlayItem, VideoAttr, chapter_marks, clpi, index_bdmv, jump_object, jump_title,
+    movie_objects, mpls, play_pl, play_pl_mark,
+};
+use crate::ig::{Button, ig_stream};
+use crate::imagegen::Canvas;
+use crate::m2ts::{ClipScan, scan, set_stream_types, stream_pids};
+use crate::media::{
+    IG_PID, MediaInfo, MenuEncode, MovieEncode, PMT_PID, VIDEO_PID, encode_menu, encode_movie,
+    probe, thumbnail,
+};
+use crate::pgs;
+use crate::progress::Reporter;
+use crate::project::{
+    AudioTrackConfig, MAX_AUDIO_TRACKS, MAX_SUBTITLE_TRACKS, MAX_TITLES, OutputResolution, Project,
+    TitleConfig, language_bytes,
+};
+use crate::template::{
+    self, MenuTheme, Rect, TitleListLayout, main_layout, paint_main_background,
+    paint_scenes_background, scenes_layout, title_list_layout,
+};
+use crate::util::{copy_file, ensure_dir, fmt_time, link_or_copy};
+
+pub struct BuildOptions {
+    pub keep_work: bool,
+    pub iso: bool,
+    pub no_menu: bool,
+    pub reporter: Reporter,
+}
+
+struct TitleRun {
+    audio_attrs: Vec<AudioAttr>,
+    pg_langs: Vec<[u8; 3]>,
+    movie_clip: PathBuf,
+    movie_scan: ClipScan,
+    movie_marks: Vec<u32>,
+}
+
+enum MenuButtonArt {
+    Text,
+    Scene(RgbaImage),
+}
+
+struct MenuButtonSpec {
+    id: String,
+    label: String,
+    rect: Rect,
+    art: MenuButtonArt,
+    commands: Vec<[u8; 12]>,
+    nav: [Option<usize>; 4],
+}
+
+struct MenuSpec {
+    playlist_id: u16,
+    background: Canvas,
+    buttons: Vec<MenuButtonSpec>,
+    default: usize,
+}
+
+struct EncodedMenu {
+    playlist_id: u16,
+    item: PlayItem,
+    scan: ClipScan,
+}
+
+pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
+    let reporter = &options.reporter;
+    reporter.check_cancel()?;
+    let tools = crate::util::check_tools();
+    if !tools.ok() {
+        bail!("{}", tools.issues.join("\n"));
+    }
+    let output = project.output.clone();
+    prepare_output(&output)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".building-")
+        .tempdir_in(&output)
+        .with_context(|| {
+            format!(
+                "could not create a build staging folder in {}",
+                output.display()
+            )
+        })?;
+    let work = output.join(".work");
+    if work.exists() {
+        std::fs::remove_dir_all(&work)?;
+    }
+    ensure_dir(&work)?;
+
+    reporter.log(format!("LaserLab: {}", project.name));
+    reporter.log(format!("  output: {}", output.display()));
+    reporter.progress(0.01, "Probing source videos");
+
+    if project.titles.is_empty() {
+        bail!("the project has no titles");
+    }
+    if project.titles.len() > MAX_TITLES {
+        bail!(
+            "this version supports at most {MAX_TITLES} titles; got {}",
+            project.titles.len()
+        );
+    }
+    let mut infos = Vec::with_capacity(project.titles.len());
+    for (i, title) in project.titles.iter().enumerate() {
+        if !title.video.is_file() {
+            bail!(
+                "title {} video does not exist: {}",
+                i + 1,
+                title.video.display()
+            );
+        }
+        let info = probe(&title.video)
+            .with_context(|| format!("could not probe title {} video", title.name))?;
+        reporter.log(format!(
+            "  title {}: {}x{} at {:.3} fps, {:.2}s{}",
+            title.name,
+            info.width,
+            info.height,
+            info.fps.0 as f64 / info.fps.1 as f64,
+            info.duration,
+            if info.has_audio {
+                ", audio"
+            } else {
+                ", no audio"
+            }
+        ));
+        if info.duration < 1.0 {
+            bail!("title {:?} is too short", title.name);
+        }
+        info.check_supported_range()
+            .with_context(|| format!("title {:?} video format", title.name))?;
+        infos.push(info);
+    }
+    let durations: Vec<f64> = infos.iter().map(|i| i.duration).collect();
+    let mut normalized = project.clone();
+    normalized.validate_for_build(&durations)?;
+    let project = &normalized;
+
+    let fps = if project.encoding.fps.is_some() {
+        project.fps()?
+    } else {
+        infos[0].fps
+    };
+    let resolution = project.resolution();
+    let video_attr = VideoAttr::from_fps_resolution(fps, resolution)?;
+
+    let mut audio_plans = Vec::with_capacity(project.titles.len());
+    for (i, title) in project.titles.iter().enumerate() {
+        let info = &infos[i];
+        let (audio_tracks, audio_attrs) = plan_title_audio(project, title, info)?;
+        for (k, track) in audio_tracks.iter().enumerate() {
+            reporter.log(format!(
+                "  title {:?} audio {}: {}",
+                title.name,
+                k + 1,
+                track.description
+            ));
+            if let Some(warning) = &track.warning {
+                reporter.warn(format!(
+                    "title {:?} audio {}: {}",
+                    title.name,
+                    k + 1,
+                    warning
+                ));
+            }
+        }
+        let mut subtitle_paths = Vec::new();
+        let mut pg_langs = Vec::new();
+        if title.subtitles.len() > MAX_SUBTITLE_TRACKS {
+            bail!("title {:?} has too many subtitle tracks", title.name);
+        }
+        for (k, sub) in title.subtitles.iter().enumerate() {
+            let path = if sub.is_srt() {
+                prepare_srt_subtitle(&output, resolution, fps, info.duration, sub, reporter)
+                    .with_context(|| format!("title {:?} subtitle track {}", title.name, k + 1))?
+            } else {
+                sub.file.clone()
+            };
+            subtitle_paths.push(path);
+            pg_langs.push(language_bytes(&sub.language));
+        }
+        audio_plans.push((audio_tracks, audio_attrs, subtitle_paths, pg_langs));
+    }
+
+    let n = project.titles.len();
+    let has_titles = n > 1;
+    let p_count = 3 * n + usize::from(has_titles);
+    let movie_id = |i: usize| (3 * i + 1) as u16;
+    let main_id = |i: usize| (3 * i + 2) as u16;
+    let scenes_id = |i: usize| (3 * i + 3) as u16;
+    let title_list_id = has_titles.then_some((3 * n + 1) as u16);
+    let root_title = title_list_id.unwrap_or_else(|| main_id(0));
+
+    let mut title_runs = Vec::with_capacity(n);
+    let movie_progress_span = 0.50 / n as f32;
+    for i in 0..n {
+        let title = &project.titles[i];
+        let info = &infos[i];
+        let (audio_resolved, audio_attrs, subtitle_paths, pg_langs) = audio_plans[i].clone();
+        let base = 0.05 + i as f32 * movie_progress_span;
+        let movie_clip = cached_movie(
+            project,
+            title,
+            info,
+            fps,
+            &output,
+            &audio_resolved,
+            &subtitle_paths,
+            reporter,
+            base,
+            movie_progress_span,
+            &format!("Encoding title {} of {}", i + 1, n),
+        )?;
+        reporter.log(format!("Using title encode: {}", movie_clip.display()));
+        reporter.progress(0.56, "Scanning titles");
+        let movie_scan = scan(&movie_clip, VIDEO_PID)
+            .with_context(|| format!("could not scan encoded title {:?}", title.name))?;
+        let movie_marks = chapter_marks(&title.chapters, &movie_scan);
+        let scene_len = title.scene_chapters().len();
+        if scene_len > 0 && movie_marks.len() < scene_len + 1 {
+            bail!(
+                "title {:?}: some chapter points did not land on distinct key frames",
+                title.name
+            );
+        }
+        reporter.log(format!(
+            "  title {:?}: {:.2}s, {} key frames, {} chapter marks",
+            title.name,
+            movie_scan.end_pts.saturating_sub(movie_scan.first_pts) as f64 / 90_000.0,
+            movie_scan.entries.len(),
+            movie_marks.len()
+        ));
+        title_runs.push(TitleRun {
+            audio_attrs,
+            pg_langs,
+            movie_clip,
+            movie_scan,
+            movie_marks,
+        });
+    }
+
+    if options.no_menu {
+        return build_no_menu(
+            project,
+            options,
+            &output,
+            staging.path(),
+            &work,
+            &title_runs[0],
+            &video_attr,
+        );
+    }
+
+    reporter.log("Rendering menus...");
+    reporter.progress(0.57, "Rendering menu artwork");
+    let theme = MenuTheme::from_menu(&project.menu);
+    let template = theme.template;
+    let base_canvas = Canvas::background(project.menu.background.as_deref())?;
+    let menu_seconds = match project.menu.music.as_deref() {
+        Some(music) => crate::media::duration(music)?.clamp(1.0, 120.0),
+        None => 1.0,
+    };
+    let mut menu_audio = Vec::new();
+    if project.menu.music.is_some() {
+        menu_audio.push(AudioAttr::und_ac3(2));
+    }
+
+    let scene_obj_starts: Vec<u16> = {
+        let mut starts = Vec::with_capacity(n);
+        let mut cursor = (p_count + 2) as u16;
+        for title in &project.titles {
+            starts.push(cursor);
+            cursor = cursor
+                .checked_add(title.scene_chapters().len() as u16)
+                .ok_or_else(|| anyhow::anyhow!("too many scene buttons"))?;
+        }
+        starts
+    };
+
+    let bdmv = staging.path().join("BDMV");
+    let cert = staging.path().join("CERTIFICATE");
+    for dir in [
+        "PLAYLIST",
+        "CLIPINF",
+        "STREAM",
+        "AUXDATA",
+        "BDJO",
+        "JAR",
+        "META",
+        "BACKUP/PLAYLIST",
+        "BACKUP/CLIPINF",
+        "BACKUP/BDJO",
+    ] {
+        ensure_dir(&bdmv.join(dir))?;
+    }
+    ensure_dir(&cert.join("BACKUP"))?;
+    for (i, run) in title_runs.iter().enumerate() {
+        link_or_copy(
+            &run.movie_clip,
+            &bdmv.join(format!("STREAM/{:05}.m2ts", movie_id(i))),
+        )?;
+    }
+
+    let menu_total = (2 * n + usize::from(has_titles)) as f32;
+    let menu_progress_base = 0.57;
+    let menu_progress_span = 0.09 / menu_total;
+    let mut menu_index = 0usize;
+    let mut encoded_menus = Vec::with_capacity(menu_total as usize);
+    let mut encode_one_menu = |spec: MenuSpec| -> Result<EncodedMenu> {
+        let pb = menu_progress_base + menu_index as f32 * menu_progress_span;
+        menu_index += 1;
+        build_menu_clip(
+            project,
+            &bdmv,
+            &work,
+            &video_attr,
+            spec,
+            theme,
+            resolution,
+            menu_seconds,
+            project.menu.music.as_deref(),
+            &menu_audio,
+            fps,
+            reporter,
+            pb,
+            menu_progress_span,
+        )
+    };
+
+    reporter.log("Encoding menus...");
+    for i in 0..n {
+        let heading = project.title_heading(i);
+        let subtitle = project.title_subtitle(i);
+        let layout = main_layout(template, has_titles);
+        let button_specs = vec![
+            (
+                "play".to_string(),
+                "Play".to_string(),
+                layout.play,
+                jump_title(movie_id(i)),
+            ),
+            (
+                "scenes".to_string(),
+                "Scenes".to_string(),
+                layout.scenes,
+                jump_title(scenes_id(i)),
+            ),
+        ];
+        let mut button_specs = button_specs;
+        if let Some(rect) = layout.titles {
+            button_specs.push((
+                "titles".to_string(),
+                "Titles".to_string(),
+                rect,
+                jump_title(root_title),
+            ));
+        }
+        let navs = stack_nav(button_specs.len(), template);
+        let buttons = button_specs
+            .into_iter()
+            .zip(navs)
+            .map(|((id, label, rect, command), nav)| MenuButtonSpec {
+                id,
+                label,
+                rect,
+                art: MenuButtonArt::Text,
+                commands: vec![command],
+                nav,
+            })
+            .collect();
+        encoded_menus.push(encode_one_menu(MenuSpec {
+            playlist_id: main_id(i),
+            background: paint_main_background(theme, &base_canvas, &heading, &subtitle),
+            buttons,
+            default: 0,
+        })?);
+    }
+
+    for i in 0..n {
+        let title = &project.titles[i];
+        let scene_times: Vec<f64> = title.scene_chapters().to_vec();
+        let layout = scenes_layout(template, scene_times.len());
+        let scene_subtitle = if has_titles {
+            project.title_heading(i)
+        } else {
+            "Select a scene".to_string()
+        };
+        let mut buttons = Vec::with_capacity(scene_times.len() + 1);
+        for (k, time) in scene_times.iter().enumerate() {
+            reporter.check_cancel()?;
+            let thumb = thumbnail(&title.video, *time)?;
+            let rect = layout.cell(k);
+            let nav = scene_nav(k, &layout, scene_times.len());
+            buttons.push(MenuButtonSpec {
+                id: format!("scene-{k}"),
+                label: format!("Scene {}", k + 1),
+                rect,
+                art: MenuButtonArt::Scene(thumb),
+                commands: vec![jump_object(scene_obj_starts[i] + k as u16)],
+                nav,
+            });
+        }
+        let back_index = buttons.len();
+        let mut back_nav = [Some(back_index); 4];
+        back_nav[0] = Some(if back_index > 0 {
+            back_index - 1
+        } else {
+            back_index
+        });
+        buttons.push(MenuButtonSpec {
+            id: "back".to_string(),
+            label: "Back".to_string(),
+            rect: layout.back,
+            art: MenuButtonArt::Text,
+            commands: vec![jump_title(main_id(i))],
+            nav: back_nav,
+        });
+        encoded_menus.push(encode_one_menu(MenuSpec {
+            playlist_id: scenes_id(i),
+            background: paint_scenes_background(theme, &base_canvas, "Scenes", &scene_subtitle),
+            buttons,
+            default: if scene_times.is_empty() {
+                back_index
+            } else {
+                0
+            },
+        })?);
+    }
+
+    if let Some(list_id) = title_list_id {
+        let heading = project
+            .menu
+            .title
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| project.name.clone());
+        let mut subtitle = project.menu.subtitle.clone().unwrap_or_default();
+        if subtitle.is_empty() {
+            subtitle = "Select a title".to_string();
+        }
+        let layout: TitleListLayout = title_list_layout(template, n);
+        let batch = 0..n;
+        let navs = grid_navs(&layout, n);
+        let mut buttons = Vec::with_capacity(n);
+        for (i, nav) in batch.zip(navs) {
+            buttons.push(MenuButtonSpec {
+                id: format!("title-{i}"),
+                label: project.titles[i].name.clone(),
+                rect: layout.cell(i),
+                art: MenuButtonArt::Text,
+                commands: vec![jump_title(main_id(i))],
+                nav,
+            });
+        }
+        encoded_menus.push(encode_one_menu(MenuSpec {
+            playlist_id: list_id,
+            background: paint_main_background(theme, &base_canvas, &heading, &subtitle),
+            buttons,
+            default: 0,
+        })?);
+    }
+
+    reporter.log("Writing BDMV...");
+    reporter.progress(0.66, "Writing BDMV structure");
+
+    for (i, run) in title_runs.iter().enumerate() {
+        let m_id = movie_id(i);
+        let marks: Vec<Mark> = run
+            .movie_marks
+            .iter()
+            .map(|time| Mark {
+                item: 0,
+                time: *time,
+            })
+            .collect();
+        let item = PlayItem {
+            clip: format!("{m_id:05}"),
+            in_time: (run.movie_scan.first_pts / 2) as u32,
+            out_time: (run.movie_scan.end_pts / 2) as u32,
+            video: video_attr.clone(),
+            audio: run.audio_attrs.clone(),
+            pg: run.pg_langs.clone(),
+            ig: false,
+            still_mode: 0,
+            still_time: 0,
+            uo: 0,
+        };
+        write_pair(
+            &bdmv,
+            &format!("PLAYLIST/{m_id:05}.mpls"),
+            &mpls(&[item], &marks, 0),
+        )?;
+        write_pair(
+            &bdmv,
+            &format!("CLIPINF/{m_id:05}.clpi"),
+            &clpi(
+                &run.movie_scan,
+                &video_attr,
+                &run.audio_attrs,
+                &run.pg_langs,
+                false,
+            ),
+        )?;
+    }
+    for menu in &encoded_menus {
+        let id = menu.playlist_id;
+        let mark = [Mark {
+            item: 0,
+            time: (menu.scan.first_pts / 2) as u32,
+        }];
+        write_pair(
+            &bdmv,
+            &format!("PLAYLIST/{id:05}.mpls"),
+            &mpls(&[menu.item.clone()], &mark, 0),
+        )?;
+        write_pair(
+            &bdmv,
+            &format!("CLIPINF/{id:05}.clpi"),
+            &clpi(&menu.scan, &video_attr, &menu_audio, &[], true),
+        )?;
+    }
+
+    let mut objects: Vec<Vec<[u8; 12]>> =
+        (1..=p_count).map(|id| vec![play_pl(id as u16)]).collect();
+    let first_play_obj = objects.len() as u16;
+    objects.push(vec![jump_title(root_title)]);
+    let top_menu_obj = objects.len() as u16;
+    objects.push(vec![jump_title(root_title)]);
+    for i in 0..n {
+        let title = &project.titles[i];
+        for scene in 0..title.scene_chapters().len() {
+            objects.push(vec![
+                play_pl_mark(movie_id(i), (scene + 1) as u16),
+                jump_title(main_id(i)),
+            ]);
+        }
+    }
+    let title_objects: Vec<u16> = (0..p_count as u16).collect();
+    let mut interactive: Vec<usize> = Vec::new();
+    for i in 0..n {
+        interactive.push(main_id(i) as usize - 1);
+        interactive.push(scenes_id(i) as usize - 1);
+    }
+    if let Some(id) = title_list_id {
+        interactive.push(id as usize - 1);
+        interactive.sort_unstable();
+        interactive.dedup();
+    }
+    write_pair(
+        &bdmv,
+        "index.bdmv",
+        &index_bdmv(
+            &title_objects,
+            first_play_obj,
+            top_menu_obj,
+            &video_attr,
+            &interactive,
+        ),
+    )?;
+    write_pair(&bdmv, "MovieObject.bdmv", &movie_objects(&objects))?;
+
+    commit_staging(staging.path(), &output)?;
+    drop(staging);
+    if options.keep_work {
+        reporter.log(format!("  work files kept in {}", work.display()));
+    } else {
+        std::fs::remove_dir_all(&work).ok();
+    }
+
+    reporter.log(format!("Done: {}", output.join("BDMV").display()));
+    reporter.log(format!(
+        "  title: {} ({} key frames)",
+        fmt_time(
+            title_runs[0]
+                .movie_scan
+                .end_pts
+                .saturating_sub(title_runs[0].movie_scan.first_pts) as f64
+                / 90_000.0,
+        ),
+        title_runs[0].movie_scan.entries.len()
+    ));
+    reporter.log(format!("  titles: {}", project.titles.len()));
+    reporter.log(format!(
+        "  scenes: {}",
+        project.titles[0].scene_chapters().len()
+    ));
+    reporter.log(format!("  menu music: {}", project.menu.music.is_some()));
+    if options.iso {
+        let iso = crate::iso::write_iso(&output, &project.name, reporter)?;
+        reporter.log(format!("ISO: {}", iso.display()));
+    }
+    reporter.progress(1.0, "Done");
+    Ok(output)
+}
+
+fn build_no_menu(
+    project: &Project,
+    options: &BuildOptions,
+    output: &Path,
+    staging: &Path,
+    work: &Path,
+    run: &TitleRun,
+    video_attr: &VideoAttr,
+) -> Result<PathBuf> {
+    let reporter = &options.reporter;
+    let bdmv = staging.join("BDMV");
+    let cert = staging.join("CERTIFICATE");
+    for dir in [
+        "PLAYLIST",
+        "CLIPINF",
+        "STREAM",
+        "AUXDATA",
+        "BDJO",
+        "JAR",
+        "META",
+        "BACKUP/PLAYLIST",
+        "BACKUP/CLIPINF",
+        "BACKUP/BDJO",
+    ] {
+        ensure_dir(&bdmv.join(dir))?;
+    }
+    ensure_dir(&cert.join("BACKUP"))?;
+    link_or_copy(&run.movie_clip, &bdmv.join("STREAM/00001.m2ts"))?;
+    let item = PlayItem {
+        clip: "00001".to_string(),
+        in_time: (run.movie_scan.first_pts / 2) as u32,
+        out_time: (run.movie_scan.end_pts / 2) as u32,
+        video: video_attr.clone(),
+        audio: run.audio_attrs.clone(),
+        pg: run.pg_langs.clone(),
+        ig: false,
+        still_mode: 0,
+        still_time: 0,
+        uo: 0,
+    };
+    let marks: Vec<Mark> = run
+        .movie_marks
+        .iter()
+        .map(|time| Mark {
+            item: 0,
+            time: *time,
+        })
+        .collect();
+    write_pair(&bdmv, "PLAYLIST/00001.mpls", &mpls(&[item], &marks, 0))?;
+    write_pair(
+        &bdmv,
+        "CLIPINF/00001.clpi",
+        &clpi(
+            &run.movie_scan,
+            video_attr,
+            &run.audio_attrs,
+            &run.pg_langs,
+            false,
+        ),
+    )?;
+    write_pair(
+        &bdmv,
+        "index.bdmv",
+        &index_bdmv(&[0], 1, 2, video_attr, &[]),
+    )?;
+    write_pair(
+        &bdmv,
+        "MovieObject.bdmv",
+        &movie_objects(&[vec![play_pl(1)], vec![jump_title(1)], vec![jump_title(1)]]),
+    )?;
+    commit_staging(staging, output)?;
+    if options.keep_work {
+        reporter.log(format!("  work files kept in {}", work.display()));
+    } else {
+        std::fs::remove_dir_all(work).ok();
+    }
+    let final_bdmv = output.join("BDMV");
+    reporter.log(format!(
+        "Done (no-menu diagnostic): {}",
+        final_bdmv.display()
+    ));
+    if options.iso {
+        let iso = crate::iso::write_iso(output, &project.name, reporter)?;
+        reporter.log(format!("ISO: {}", iso.display()));
+    }
+    reporter.progress(1.0, "Done");
+    Ok(output.to_path_buf())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_menu_clip(
+    project: &Project,
+    bdmv: &Path,
+    work: &Path,
+    video_attr: &VideoAttr,
+    spec: MenuSpec,
+    theme: MenuTheme,
+    resolution: OutputResolution,
+    menu_seconds: f64,
+    music: Option<&Path>,
+    menu_audio: &[AudioAttr],
+    fps: (u32, u32),
+    reporter: &Reporter,
+    progress_base: f32,
+    progress_span: f32,
+) -> Result<EncodedMenu> {
+    reporter.check_cancel()?;
+    let id = spec.playlist_id;
+    let bg_path = work.join(format!("menu-{id:05}-bg.png"));
+    let sup_path = work.join(format!("menu-{id:05}.sup"));
+    let clip_path = work.join(format!("menu-{id:05}.m2ts"));
+    let bg = template::resize_to_resolution(&spec.background.image, resolution);
+    bg.save(&bg_path)
+        .with_context(|| format!("could not save {}", bg_path.display()))?;
+    let mut buttons = Vec::with_capacity(spec.buttons.len());
+    for b in spec.buttons {
+        let rect = b.rect.scaled(resolution);
+        let (normal, focus) = match b.art {
+            MenuButtonArt::Text => (
+                template::scale_button_to_rect(theme, &b.label, false, b.rect, resolution),
+                template::scale_button_to_rect(theme, &b.label, true, b.rect, resolution),
+            ),
+            MenuButtonArt::Scene(thumb) => (
+                template::scale_scene_button_to_rect(
+                    theme, &thumb, &b.label, false, b.rect, resolution,
+                ),
+                template::scale_scene_button_to_rect(
+                    theme, &thumb, &b.label, true, b.rect, resolution,
+                ),
+            ),
+        };
+        let mut button = Button::new(&b.id, rect.x, rect.y, normal, focus, b.commands);
+        button.nav = b.nav;
+        buttons.push(button);
+    }
+    let ig = ig_stream(
+        &buttons,
+        video_attr.frame_rate,
+        spec.default,
+        resolution.width() as u16,
+        resolution.height() as u16,
+    )?;
+    std::fs::write(&sup_path, ig)?;
+    encode_menu(&MenuEncode {
+        background: &bg_path,
+        sup: &sup_path,
+        music,
+        out: &clip_path,
+        fps,
+        resolution,
+        seconds: menu_seconds,
+        fast: project.encoding.fast,
+        reporter,
+        progress_base,
+        progress_span,
+    })?;
+    set_stream_types(&clip_path, &[(IG_PID, 0x91)], PMT_PID)?;
+    let pids = stream_pids(&clip_path, PMT_PID)?;
+    if pids.get(&IG_PID) != Some(&0x91) {
+        bail!(
+            "menu playlist {id}: IG stream type is {:?}, expected 0x91",
+            pids.get(&IG_PID)
+        );
+    }
+    let scan_result = scan(&clip_path, VIDEO_PID)?;
+    copy_file(&clip_path, &bdmv.join(format!("STREAM/{id:05}.m2ts")))?;
+    let item = PlayItem {
+        clip: format!("{id:05}"),
+        in_time: (scan_result.first_pts / 2) as u32,
+        out_time: (scan_result.end_pts / 2) as u32,
+        video: video_attr.clone(),
+        audio: menu_audio.to_vec(),
+        pg: Vec::new(),
+        ig: true,
+        still_mode: 2,
+        still_time: 0,
+        uo: 0,
+    };
+    Ok(EncodedMenu {
+        playlist_id: id,
+        item,
+        scan: scan_result,
+    })
+}
+
+fn stack_nav(count: usize, template: crate::project::MenuTemplate) -> Vec<[Option<usize>; 4]> {
+    let horizontal = matches!(template, crate::project::MenuTemplate::Cinema);
+    (0..count)
+        .map(|i| {
+            let mut nav = [Some(i); 4];
+            if horizontal {
+                nav[2] = Some(if i > 0 { i - 1 } else { i });
+                nav[3] = Some(if i + 1 < count { i + 1 } else { i });
+            } else {
+                nav[0] = Some(if i > 0 { i - 1 } else { i });
+                nav[1] = Some(if i + 1 < count { i + 1 } else { i });
+            }
+            nav
+        })
+        .collect()
+}
+
+fn scene_nav(i: usize, layout: &template::ScenesLayout, count: usize) -> [Option<usize>; 4] {
+    let row = i / layout.cols;
+    let col = i % layout.cols;
+    let up = if row > 0 { i - layout.cols } else { i };
+    let down = if row + 1 < layout.rows && i + layout.cols < count {
+        i + layout.cols
+    } else {
+        count
+    };
+    let left = if col > 0 { i - 1 } else { i };
+    let right = if col + 1 < layout.cols && i + 1 < count {
+        i + 1
+    } else {
+        i
+    };
+    [Some(up), Some(down), Some(left), Some(right)]
+}
+
+fn grid_navs(layout: &TitleListLayout, count: usize) -> Vec<[Option<usize>; 4]> {
+    (0..count)
+        .map(|i| {
+            let row = i / layout.cols;
+            let col = i % layout.cols;
+            let up = if row > 0 { i - layout.cols } else { i };
+            let down = if row + 1 < layout.rows && i + layout.cols < count {
+                i + layout.cols
+            } else {
+                i
+            };
+            let left = if col > 0 { i - 1 } else { i };
+            let right = if col + 1 < layout.cols && i + 1 < count {
+                i + 1
+            } else {
+                i
+            };
+            [Some(up), Some(down), Some(left), Some(right)]
+        })
+        .collect()
+}
+
+/// Build a one-disc playback diagnostic with the current first title.
+pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
+    let reporter = &options.reporter;
+    reporter.check_cancel()?;
+    let tools = crate::util::check_tools();
+    if !tools.ok() {
+        bail!("{}", tools.issues.join("\n"));
+    }
+    let output = project.output.clone();
+    prepare_output(&output)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".building-")
+        .tempdir_in(&output)?;
+    let work = output.join(".work");
+    if work.exists() {
+        std::fs::remove_dir_all(&work)?;
+    }
+    ensure_dir(&work)?;
+    let title = project
+        .titles
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("the project has no titles"))?;
+    let info = probe(&title.video)?;
+    if info.duration < 1.0 {
+        bail!("the source video is too short");
+    }
+    info.check_supported_range()?;
+    let mut normalized = project.clone();
+    normalized.titles.truncate(1);
+    normalized.validate_for_build(&[info.duration])?;
+    let project = &normalized;
+    let title = &project.titles[0];
+    let fps = if project.encoding.fps.is_some() {
+        project.fps()?
+    } else {
+        info.fps
+    };
+    let resolution = project.resolution();
+    let video_attr = VideoAttr::from_fps_resolution(fps, resolution)?;
+    let (audio_resolved, audio_attrs) = plan_title_audio(project, title, &info)?;
+    let movie_clip = cached_movie(
+        project,
+        title,
+        &info,
+        fps,
+        &output,
+        &audio_resolved,
+        &[],
+        reporter,
+        0.05,
+        0.50,
+        "Encoding title",
+    )?;
+    let movie_scan = scan(&movie_clip, VIDEO_PID)?;
+    let movie_marks = chapter_marks(&title.chapters, &movie_scan);
+    let bdmv = staging.path().join("BDMV");
+    let cert = staging.path().join("CERTIFICATE");
+    for dir in [
+        "PLAYLIST",
+        "CLIPINF",
+        "STREAM",
+        "AUXDATA",
+        "BDJO",
+        "JAR",
+        "META",
+        "BACKUP/PLAYLIST",
+        "BACKUP/CLIPINF",
+        "BACKUP/BDJO",
+    ] {
+        ensure_dir(&bdmv.join(dir))?;
+    }
+    ensure_dir(&cert.join("BACKUP"))?;
+    link_or_copy(&movie_clip, &bdmv.join("STREAM/00001.m2ts"))?;
+
+    let base = Canvas::background(project.menu.background.as_deref())?;
+    let theme = MenuTheme::from_menu(&project.menu);
+    let bg = paint_main_background(
+        theme,
+        &base,
+        "Playback diagnostic",
+        "Press A-F and note what happens",
+    );
+    let labels = [
+        ("a", "A: JumpTitle 1"),
+        ("b", "B: JumpObject 0"),
+        ("c", "C: PlayMark only"),
+        ("d", "D: PlayMark + menu"),
+        ("e", "E: No-marks title"),
+        ("f", "F: Direct PlayPL"),
+    ];
+    let commands = vec![
+        jump_title(1),
+        jump_object(0),
+        jump_object(5),
+        jump_object(6),
+        jump_title(3),
+        play_pl(1),
+    ];
+    let mut buttons = Vec::new();
+    for (i, ((id, label), command)) in labels.iter().zip(commands).enumerate() {
+        let rect = Rect::new(580, 360 + i as i32 * 82, 760, 72);
+        let mut nav = [Some(i); 4];
+        nav[0] = Some(if i > 0 { i - 1 } else { i });
+        nav[1] = Some(if i + 1 < labels.len() { i + 1 } else { i });
+        buttons.push(MenuButtonSpec {
+            id: id.to_string(),
+            label: label.to_string(),
+            rect,
+            art: MenuButtonArt::Text,
+            commands: vec![command],
+            nav,
+        });
+    }
+    let menu = build_menu_clip(
+        project,
+        &bdmv,
+        &work,
+        &video_attr,
+        MenuSpec {
+            playlist_id: 2,
+            background: bg,
+            buttons,
+            default: 0,
+        },
+        theme,
+        resolution,
+        1.0,
+        None,
+        &[],
+        fps,
+        reporter,
+        0.60,
+        0.06,
+    )?;
+    let movie_item = PlayItem {
+        clip: "00001".to_string(),
+        in_time: (movie_scan.first_pts / 2) as u32,
+        out_time: (movie_scan.end_pts / 2) as u32,
+        video: video_attr.clone(),
+        audio: audio_attrs.clone(),
+        pg: Vec::new(),
+        ig: false,
+        still_mode: 0,
+        still_time: 0,
+        uo: 0,
+    };
+    write_pair(
+        &bdmv,
+        "PLAYLIST/00001.mpls",
+        &mpls(
+            &[movie_item.clone()],
+            &movie_marks
+                .iter()
+                .map(|t| Mark { item: 0, time: *t })
+                .collect::<Vec<_>>(),
+            0,
+        ),
+    )?;
+    write_pair(
+        &bdmv,
+        "PLAYLIST/00002.mpls",
+        &mpls(
+            &[menu.item.clone()],
+            &[Mark {
+                item: 0,
+                time: (menu.scan.first_pts / 2) as u32,
+            }],
+            0,
+        ),
+    )?;
+    write_pair(
+        &bdmv,
+        "PLAYLIST/00003.mpls",
+        &mpls(
+            &[movie_item],
+            &[Mark {
+                item: 0,
+                time: (movie_scan.first_pts / 2) as u32,
+            }],
+            0,
+        ),
+    )?;
+    write_pair(
+        &bdmv,
+        "CLIPINF/00001.clpi",
+        &clpi(&movie_scan, &video_attr, &audio_attrs, &[], false),
+    )?;
+    write_pair(
+        &bdmv,
+        "CLIPINF/00002.clpi",
+        &clpi(&menu.scan, &video_attr, &[], &[], true),
+    )?;
+    write_pair(
+        &bdmv,
+        "CLIPINF/00003.clpi",
+        &clpi(&movie_scan, &video_attr, &audio_attrs, &[], false),
+    )?;
+    write_pair(
+        &bdmv,
+        "index.bdmv",
+        &index_bdmv(&[0, 1, 2], 3, 4, &video_attr, &[1]),
+    )?;
+    let objects = vec![
+        vec![play_pl(1)],
+        vec![play_pl(2)],
+        vec![play_pl(3)],
+        vec![jump_title(2)],
+        vec![jump_title(2)],
+        vec![play_pl_mark(1, 0)],
+        vec![play_pl_mark(1, 0), jump_title(2)],
+    ];
+    write_pair(&bdmv, "MovieObject.bdmv", &movie_objects(&objects))?;
+    commit_staging(staging.path(), &output)?;
+    drop(staging);
+    if options.keep_work {
+        reporter.log(format!("  work files kept in {}", work.display()));
+    } else {
+        std::fs::remove_dir_all(&work).ok();
+    }
+    reporter.log(format!(
+        "Diagnostic disc: {}",
+        output.join("BDMV").display()
+    ));
+    if options.iso {
+        let iso = crate::iso::write_iso(&output, "DIAGNOSTIC", reporter)?;
+        reporter.log(format!("ISO: {}", iso.display()));
+    }
+    reporter.progress(1.0, "Done");
+    Ok(output)
+}
+
+fn plan_title_audio(
+    project: &Project,
+    title: &TitleConfig,
+    info: &MediaInfo,
+) -> Result<(Vec<ResolvedAudio>, Vec<AudioAttr>)> {
+    let default_bitrate = project.encoding.audio_bitrate.unwrap_or(192_000);
+    let mut tracks = Vec::new();
+    let mut attrs = Vec::new();
+    let mut push_resolved = |resolved: ResolvedAudio| {
+        attrs.push(AudioAttr::new(
+            resolved.coding,
+            resolved.channels.min(255) as u8,
+            resolved.language,
+            resolved.sample_rate,
+            resolved.bit_depth.map(|b| b.min(255) as u8),
+        ));
+        tracks.push(resolved);
+    };
+    if title.audio.is_empty() {
+        let source = info.audio_streams.first();
+        let language = source
+            .and_then(|s| s.language.as_deref())
+            .and_then(|l| crate::project::normalize_lang(l).ok())
+            .unwrap_or_else(|| "eng".to_string());
+        let cfg = AudioTrackConfig::new(0, language, None);
+        let source_index = source.map(|_| 0usize);
+        let resolved = resolve_audio_track(&cfg, source, source_index, default_bitrate)
+            .with_context(|| format!("title {:?} default audio track", title.name))?;
+        push_resolved(resolved);
+    } else {
+        if title.audio.len() > MAX_AUDIO_TRACKS {
+            bail!("title {:?} has too many audio tracks", title.name);
+        }
+        for (k, cfg) in title.audio.iter().enumerate() {
+            let source = if info.has_audio {
+                if cfg.source >= info.audio_streams.len() {
+                    bail!(
+                        "title {:?} audio track {} selects source audio stream {}, but the video only has {} audio stream(s)",
+                        title.name,
+                        k + 1,
+                        cfg.source + 1,
+                        info.audio_streams.len()
+                    );
+                }
+                Some(&info.audio_streams[cfg.source])
+            } else {
+                None
+            };
+            let source_index = if info.has_audio {
+                Some(cfg.source)
+            } else {
+                None
+            };
+            let resolved = resolve_audio_track(cfg, source, source_index, default_bitrate)
+                .with_context(|| format!("title {:?} audio track {}", title.name, k + 1))?;
+            push_resolved(resolved);
+        }
+    }
+    Ok((tracks, attrs))
+}
+
+fn cached_movie(
+    project: &Project,
+    title: &crate::project::TitleConfig,
+    info: &crate::media::MediaInfo,
+    fps: (u32, u32),
+    output: &Path,
+    audio_tracks: &[ResolvedAudio],
+    subtitle_tracks: &[PathBuf],
+    reporter: &Reporter,
+    progress_base: f32,
+    progress_span: f32,
+    progress_label: &str,
+) -> Result<PathBuf> {
+    let cache = cache_dir(output);
+    ensure_dir(&cache)?;
+    let key = movie_cache_key(project, title, info, fps, audio_tracks, subtitle_tracks)?;
+    let path = cache.join(format!("movie-{key}.m2ts"));
+    if path.exists() {
+        match scan(&path, VIDEO_PID) {
+            Ok(_) => {
+                reporter.log("Title encode is cached; reusing it.");
+                reporter.progress(
+                    progress_base + progress_span * 0.9,
+                    format!("Using cached {:?}", title.name),
+                );
+                return Ok(path);
+            }
+            Err(err) => {
+                reporter.warn(format!(
+                    "Cached title is unreadable ({err}); re-encoding it."
+                ));
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("could not remove bad cache {}", path.display()))?;
+            }
+        }
+    }
+
+    let tmp = cache.join(format!(".movie-{key}.tmp"));
+    if tmp.exists() {
+        std::fs::remove_file(&tmp)
+            .with_context(|| format!("could not remove stale cache temp {}", tmp.display()))?;
+    }
+    reporter.log(format!(
+        "Encoding title {:?} (first build; later scene edits reuse this)...",
+        title.name
+    ));
+    let result = encode_movie(&MovieEncode {
+        source: &title.video,
+        out: &tmp,
+        fps,
+        resolution: project.resolution(),
+        chapters: &title.chapters,
+        duration: info.duration,
+        audio_tracks,
+        subtitle_tracks,
+        video_bitrate: project.encoding.video_bitrate,
+        fast: project.encoding.fast,
+        reporter,
+        progress_base,
+        progress_span,
+        progress_label,
+    });
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = scan(&tmp, VIDEO_PID) {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("the encoded title is unreadable: {err}");
+    }
+    std::fs::rename(&tmp, &path)
+        .with_context(|| format!("could not commit encoded title {}", path.display()))?;
+    Ok(path)
+}
+
+fn prepare_srt_subtitle(
+    output: &Path,
+    resolution: OutputResolution,
+    fps: (u32, u32),
+    duration: f64,
+    sub: &crate::project::SubtitleTrackConfig,
+    reporter: &Reporter,
+) -> Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    reporter.check_cancel()?;
+    let style = sub.resolved_style();
+    style.validate()?;
+    let source = std::fs::read(&sub.file)
+        .with_context(|| format!("could not read {}", sub.file.display()))?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    const PGS_AUTHOR_VERSION: u32 = 1;
+    PGS_AUTHOR_VERSION.hash(&mut hasher);
+    sub.file.hash(&mut hasher);
+    source.hash(&mut hasher);
+    resolution.as_str().hash(&mut hasher);
+    pgs::fps_to_pcs_frame_rate(fps).hash(&mut hasher);
+    ((duration * 1000.0).round() as i64).hash(&mut hasher);
+    style.font_size.hash(&mut hasher);
+    style.position.as_str().hash(&mut hasher);
+    style.outline.hash(&mut hasher);
+    style.margin.hash(&mut hasher);
+    style.text_color.hash(&mut hasher);
+    style.outline_color.hash(&mut hasher);
+    let key = format!("{:016x}", hasher.finish());
+    let dir = cache_dir(output).join("subs");
+    ensure_dir(&dir)?;
+    let path = dir.join(format!("sub-{key}.sup"));
+    if path.is_file() {
+        return Ok(path);
+    }
+    reporter.log(format!(
+        "Authoring PGS subtitle from SRT: {}",
+        sub.file.display()
+    ));
+    let cues = pgs::write_srt_as_sup(
+        &sub.file,
+        &path,
+        resolution.width() as u16,
+        resolution.height() as u16,
+        pgs::fps_to_pcs_frame_rate(fps),
+        &style,
+        Some(duration),
+    )
+    .with_context(|| format!("could not author subtitles from {}", sub.file.display()))?;
+    reporter.log(format!("  {} SRT cue(s) converted to PGS", cues));
+    Ok(path)
+}
+
+fn cache_dir(output: &Path) -> PathBuf {
+    let name = output
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("laserlab");
+    output
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".{name}-cache"))
+}
+
+fn movie_cache_key(
+    project: &Project,
+    title: &crate::project::TitleConfig,
+    info: &crate::media::MediaInfo,
+    fps: (u32, u32),
+    audio_tracks: &[ResolvedAudio],
+    subtitle_tracks: &[PathBuf],
+) -> Result<String> {
+    let metadata = std::fs::metadata(&title.video)
+        .with_context(|| format!("could not stat {}", title.video.display()))?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // Bump when encoder or mux parameters change.
+    const CACHE_VERSION: u32 = 14;
+    CACHE_VERSION.hash(&mut hasher);
+    title.video.hash(&mut hasher);
+    metadata.len().hash(&mut hasher);
+    modified.hash(&mut hasher);
+    fps.hash(&mut hasher);
+    project.resolution().as_str().hash(&mut hasher);
+    project.encoding.video_bitrate.hash(&mut hasher);
+    project.encoding.fast.hash(&mut hasher);
+    info.has_audio.hash(&mut hasher);
+    let duration_ms = (info.duration * 1000.0).round() as i64;
+    duration_ms.hash(&mut hasher);
+    title.chapters.len().hash(&mut hasher);
+    for c in &title.chapters {
+        c.to_bits().hash(&mut hasher);
+    }
+    for track in audio_tracks {
+        track.source.hash(&mut hasher);
+        track.source_codec.hash(&mut hasher);
+        track.language.hash(&mut hasher);
+        track.coding.hash(&mut hasher);
+        track.channels.hash(&mut hasher);
+        track.sample_rate.hash(&mut hasher);
+        track.bit_depth.hash(&mut hasher);
+        match track.action {
+            crate::audio::AudioAction::Copy => 0u8.hash(&mut hasher),
+            crate::audio::AudioAction::Encode { codec, bitrate } => {
+                1u8.hash(&mut hasher);
+                codec.ffmpeg_name().hash(&mut hasher);
+                bitrate.hash(&mut hasher);
+            }
+        }
+    }
+    for sub in subtitle_tracks {
+        sub.hash(&mut hasher);
+        if let Ok(meta) = std::fs::metadata(sub) {
+            meta.len().hash(&mut hasher);
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+                .hash(&mut hasher);
+        }
+    }
+    Ok(format!("{:016x}", hasher.finish()))
+}
+
+fn prepare_output(output: &Path) -> Result<()> {
+    if output.parent().is_none() {
+        bail!("refusing to use a filesystem root as the output folder");
+    }
+    ensure_dir(output)?;
+    for name in [".work", ".cache"] {
+        let path = output.join(name);
+        if path.exists() {
+            std::fs::remove_dir_all(&path)
+                .with_context(|| format!("could not clear {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn commit_staging(staging: &Path, output: &Path) -> Result<()> {
+    let new_bdmv = staging.join("BDMV");
+    if !new_bdmv.is_dir() {
+        bail!("the build did not produce a BDMV folder");
+    }
+    let new_cert = staging.join("CERTIFICATE");
+    let final_bdmv = output.join("BDMV");
+    let final_cert = output.join("CERTIFICATE");
+    let old_bdmv = output.join(".old-BDMV");
+    let old_cert = output.join(".old-CERTIFICATE");
+    for path in [&old_bdmv, &old_cert] {
+        if path.exists() {
+            if path.is_dir() {
+                std::fs::remove_dir_all(path)?;
+            } else {
+                std::fs::remove_file(path)?;
+            }
+        }
+    }
+
+    let had_bdmv = final_bdmv.exists();
+    let had_cert = final_cert.exists();
+    if had_bdmv {
+        std::fs::rename(&final_bdmv, &old_bdmv)
+            .with_context(|| format!("could not back up {}", final_bdmv.display()))?;
+    }
+    if had_cert {
+        std::fs::rename(&final_cert, &old_cert)
+            .with_context(|| format!("could not back up {}", final_cert.display()))?;
+    }
+
+    let install = (|| -> Result<()> {
+        std::fs::rename(&new_bdmv, &final_bdmv)
+            .with_context(|| format!("could not install {}", final_bdmv.display()))?;
+        if new_cert.is_dir() {
+            std::fs::rename(&new_cert, &final_cert)
+                .with_context(|| format!("could not install {}", final_cert.display()))?;
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = install {
+        if final_bdmv.exists() {
+            let _ = std::fs::remove_dir_all(&final_bdmv);
+        }
+        if final_cert.exists() {
+            let _ = std::fs::remove_dir_all(&final_cert);
+        }
+        if had_bdmv {
+            let _ = std::fs::rename(&old_bdmv, &final_bdmv);
+        }
+        if had_cert {
+            let _ = std::fs::rename(&old_cert, &final_cert);
+        }
+        return Err(err);
+    }
+
+    if had_bdmv {
+        std::fs::remove_dir_all(&old_bdmv).ok();
+    }
+    if had_cert {
+        std::fs::remove_dir_all(&old_cert).ok();
+    }
+    Ok(())
+}
+
+fn write_pair(bdmv: &Path, rel: &str, data: &[u8]) -> Result<()> {
+    let path = bdmv.join(rel);
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent)?;
+    }
+    std::fs::write(&path, data)?;
+    let backup = bdmv.join("BACKUP").join(rel);
+    if let Some(parent) = backup.parent() {
+        ensure_dir(parent)?;
+    }
+    std::fs::write(backup, data)?;
+    Ok(())
+}

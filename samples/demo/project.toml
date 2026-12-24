@@ -1,0 +1,22 @@
+name = "My Blu-ray"
+video = "feature.mp4"
+output = "out"
+chapters = [
+    0.0,
+    2.0,
+    5.0,
+    9.0,
+]
+
+[menu]
+background = "background.png"
+music = "music.ac3"
+title = "My Blu-ray"
+subtitle = "A personal disc"
+template = "classic"
+
+[encoding]
+fps = "24000/1001"
+video_bitrate = 20000000
+audio_bitrate = 192000
+fast = false

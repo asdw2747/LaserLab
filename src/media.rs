@@ -1,0 +1,977 @@
+use anyhow::{Context, Result, bail};
+use image::RgbaImage;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::audio::{AudioAction, EncodeCodec, ResolvedAudio};
+use crate::hdmv::{
+    CODING_AC3, CODING_DTS, CODING_DTSHD, CODING_DTSHD_MA, CODING_EAC3, CODING_LPCM, CODING_TRUEHD,
+};
+use crate::progress::Reporter;
+use crate::project::OutputResolution;
+use crate::util::{ffmpeg, ffprobe, parse_fps, run, run_capture, run_ffmpeg, tsmuxer};
+
+pub const WIDTH: u32 = 1920;
+pub const HEIGHT: u32 = 1080;
+pub const VIDEO_PID: u16 = 0x1011;
+pub const AUDIO_PID: u16 = 0x1100;
+pub const PG_PID: u16 = 0x1200;
+pub const IG_PID: u16 = 0x1400;
+pub const PMT_PID: u16 = 0x0100;
+/// Blu-ray carries PCR on its own PID, separate from the video PID.
+pub const PCR_PID: u16 = 0x1001;
+
+pub const MAX_VIDEO_BPS: u64 = 40_000_000;
+pub const VBV_BUFFER: u64 = 30_000_000;
+
+#[derive(Debug, Clone)]
+pub struct AudioStreamInfo {
+    pub codec: String,
+    pub profile: Option<String>,
+    pub channels: u32,
+    pub channel_layout: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u32>,
+    pub bit_rate: Option<u64>,
+    pub language: Option<String>,
+    pub title: Option<String>,
+}
+
+impl AudioStreamInfo {
+    pub fn summary(&self) -> String {
+        let mut parts = vec![self.codec.clone()];
+        if let Some(profile) = &self.profile {
+            if !profile.is_empty() && profile != "unknown" {
+                parts.push(profile.clone());
+            }
+        }
+        parts.push(format!("{}ch", self.channels));
+        if let Some(rate) = self.sample_rate {
+            parts.push(format!("{} Hz", rate));
+        }
+        if let Some(bits) = self.bit_depth {
+            parts.push(format!("{bits}-bit"));
+        }
+        if let Some(rate) = self.bit_rate {
+            if rate > 0 {
+                parts.push(format!("{} kbps", rate / 1000));
+            }
+        }
+        if let Some(lang) = &self.language {
+            parts.push(lang.clone());
+        }
+        if let Some(title) = &self.title {
+            if !title.is_empty() {
+                parts.push(format!("{title:?}"));
+            }
+        }
+        parts.join(" ")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaInfo {
+    pub duration: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: (u32, u32),
+    pub has_audio: bool,
+    pub audio_streams: Vec<AudioStreamInfo>,
+    pub pix_fmt: String,
+    pub color_transfer: Option<String>,
+    pub bits_per_raw_sample: Option<u32>,
+}
+
+impl MediaInfo {
+    /// v1 authors 8-bit SDR Blu-ray video. HDR/high-bit-depth sources must be
+    /// converted before authoring so we do not silently produce washed-out
+    /// or clipped colours.
+    pub fn check_supported_range(&self) -> Result<()> {
+        let pix = self.pix_fmt.to_ascii_lowercase();
+        let high_bit = self.bits_per_raw_sample.unwrap_or(8) > 8
+            || pix.contains("10le")
+            || pix.contains("10be")
+            || pix.ends_with("10")
+            || pix.contains("12le")
+            || pix.contains("12be")
+            || pix.ends_with("12")
+            || pix.contains("16le")
+            || pix.contains("16be")
+            || pix.ends_with("16")
+            || pix.starts_with("p010")
+            || pix.starts_with("p016")
+            || pix.starts_with("p210")
+            || pix.starts_with("p216");
+        let hdr = matches!(
+            self.color_transfer.as_deref(),
+            Some("smpte2084") | Some("arib-std-b67")
+        );
+        if high_bit || hdr {
+            bail!(
+                "the source is {}-bit/HDR ({}); this version authors 8-bit SDR only. \
+                 Convert it to 8-bit SDR H.264/AC-3 first.",
+                self.bits_per_raw_sample.unwrap_or(10),
+                self.color_transfer.as_deref().unwrap_or(&pix)
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn is_interlaced_fps(fps: (u32, u32)) -> bool {
+    matches!(fps, (25, 1) | (30000, 1001))
+}
+
+pub fn probe(path: &Path) -> Result<MediaInfo> {
+    let mut cmd = Command::new(ffprobe());
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,r_frame_rate,duration,pix_fmt,color_transfer,bits_per_raw_sample",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let out = run_capture(&mut cmd, "ffprobe")?;
+    let value: serde_json::Value = serde_json::from_slice(&out)?;
+    let stream = value
+        .get("streams")
+        .and_then(|v| v.as_array())
+        .and_then(|v| v.first())
+        .ok_or_else(|| anyhow::anyhow!("{} has no video stream", path.display()))?;
+    let width = stream.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let height = stream.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    if width == 0 || height == 0 {
+        bail!("{} has an unknown video size", path.display());
+    }
+    let fps = stream
+        .get("r_frame_rate")
+        .and_then(|v| v.as_str())
+        .map(parse_fps)
+        .transpose()?
+        .unwrap_or((24000, 1001));
+    let stream_duration = stream
+        .get("duration")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok());
+    let format_duration = value
+        .get("format")
+        .and_then(|v| v.get("duration"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok());
+    let duration = stream_duration.or(format_duration).unwrap_or(0.0);
+    if duration <= 0.0 {
+        bail!("could not determine the duration of {}", path.display());
+    }
+
+    let mut cmd = Command::new(ffprobe());
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,bits_per_sample,bit_rate:stream_tags=language,title",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let out = run_capture(&mut cmd, "ffprobe audio")?;
+    let audio_value: serde_json::Value = serde_json::from_slice(&out)?;
+    let json_u64 = |value: Option<&serde_json::Value>| -> Option<u64> {
+        match value? {
+            serde_json::Value::Number(n) => n.as_u64(),
+            serde_json::Value::String(s) => s.parse::<u64>().ok(),
+            _ => None,
+        }
+    };
+    let mut audio_streams = Vec::new();
+    if let Some(streams) = audio_value.get("streams").and_then(|v| v.as_array()) {
+        for stream in streams {
+            let tags = stream.get("tags");
+            let raw_bits = json_u64(stream.get("bits_per_raw_sample"))
+                .filter(|b| *b > 0)
+                .or_else(|| json_u64(stream.get("bits_per_sample")).filter(|b| *b > 0));
+            audio_streams.push(AudioStreamInfo {
+                codec: stream
+                    .get("codec_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string(),
+                profile: stream
+                    .get("profile")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                channels: json_u64(stream.get("channels")).unwrap_or(0) as u32,
+                channel_layout: stream
+                    .get("channel_layout")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                sample_rate: json_u64(stream.get("sample_rate")).map(|r| r as u32),
+                bit_depth: raw_bits.map(|b| b as u32),
+                bit_rate: json_u64(stream.get("bit_rate")),
+                language: tags
+                    .and_then(|t| t.get("language"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                title: tags
+                    .and_then(|t| t.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+            });
+        }
+    }
+    let has_audio = !audio_streams.is_empty();
+    let pix_fmt = stream
+        .get("pix_fmt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let color_transfer = stream
+        .get("color_transfer")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let bits_per_raw_sample = stream.get("bits_per_raw_sample").and_then(|v| {
+        v.as_u64()
+            .map(|n| n as u32)
+            .or_else(|| v.as_str().and_then(|s| s.parse::<u32>().ok()))
+    });
+
+    Ok(MediaInfo {
+        duration,
+        width,
+        height,
+        fps,
+        has_audio,
+        audio_streams,
+        pix_fmt,
+        color_transfer,
+        bits_per_raw_sample,
+    })
+}
+
+/// Verify that an imported subtitle file is a readable PGS `.sup` stream.
+pub fn validate_sup(path: &Path) -> Result<()> {
+    if !path.is_file() {
+        bail!("subtitle file does not exist: {}", path.display());
+    }
+    let mut cmd = Command::new(ffprobe());
+    cmd.args([
+        "-v",
+        "error",
+        "-f",
+        "sup",
+        "-show_entries",
+        "stream=codec_name",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let out = run_capture(&mut cmd, "ffprobe PGS subtitle")?;
+    let value: serde_json::Value = serde_json::from_slice(&out)?;
+    let has_stream = value
+        .get("streams")
+        .and_then(|v| v.as_array())
+        .is_some_and(|s| !s.is_empty());
+    if !has_stream {
+        bail!("{} has no PGS subtitle stream", path.display());
+    }
+    Ok(())
+}
+
+pub fn duration(path: &Path) -> Result<f64> {
+    let mut cmd = Command::new(ffprobe());
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "csv=p=0",
+    ])
+    .arg(path);
+    let out = run_capture(&mut cmd, "ffprobe duration")?;
+    let text = String::from_utf8_lossy(&out);
+    let value = text
+        .trim()
+        .parse::<f64>()
+        .with_context(|| format!("could not read the duration of {}", path.display()))?;
+    Ok(value)
+}
+
+pub struct MovieEncode<'a> {
+    pub source: &'a Path,
+    pub out: &'a Path,
+    pub fps: (u32, u32),
+    pub resolution: OutputResolution,
+    pub chapters: &'a [f64],
+    pub duration: f64,
+    pub audio_tracks: &'a [ResolvedAudio],
+    pub subtitle_tracks: &'a [PathBuf],
+    pub video_bitrate: Option<u64>,
+    pub fast: bool,
+    pub reporter: &'a Reporter,
+    pub progress_base: f32,
+    pub progress_span: f32,
+    pub progress_label: &'a str,
+}
+
+fn meta_quote(path: &Path) -> String {
+    format!("\"{}\"", path.to_string_lossy().replace('"', ""))
+}
+
+/// Return `(file extension, FFmpeg raw muxer, tsMuxeR track codec)` for one
+/// resolved audio track.
+fn audio_raw_plan(track: &ResolvedAudio) -> Result<(&'static str, &'static str, &'static str)> {
+    let (ext, ffmpeg_format) = match track.action {
+        AudioAction::Copy => match track.coding {
+            CODING_AC3 => ("ac3", "ac3"),
+            CODING_EAC3 => ("eac3", "eac3"),
+            CODING_DTS | CODING_DTSHD | CODING_DTSHD_MA => ("dts", "dts"),
+            CODING_TRUEHD => {
+                if track
+                    .source_codec
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("mlp"))
+                {
+                    ("mlp", "mlp")
+                } else {
+                    ("thd", "truehd")
+                }
+            }
+            other => bail!(
+                "audio track coding {other:#04x} cannot be extracted as a raw elementary stream"
+            ),
+        },
+        AudioAction::Encode { codec, .. } => match codec {
+            EncodeCodec::Ac3 => ("ac3", "ac3"),
+            EncodeCodec::Eac3 => ("eac3", "eac3"),
+            EncodeCodec::Dts => ("dts", "dts"),
+            EncodeCodec::Lpcm => ("wav", "wav"),
+        },
+    };
+    let tsmuxer_codec = match track.coding {
+        CODING_AC3 | CODING_EAC3 => "A_AC3",
+        CODING_DTS | CODING_DTSHD | CODING_DTSHD_MA => "A_DTS",
+        // TrueHD/MLP is interleaved with an AC-3 compatibility core and
+        // written through tsMuxeR's A_AC3 reader (0xFD 0x76/0x72 PES).
+        CODING_TRUEHD => "A_AC3",
+        CODING_LPCM => "A_LPCM",
+        other => bail!("unsupported audio coding {other:#04x} for tsMuxeR"),
+    };
+    Ok((ext, ffmpeg_format, tsmuxer_codec))
+}
+
+pub fn encode_movie(job: &MovieEncode<'_>) -> Result<()> {
+    job.reporter.check_cancel()?;
+    let parent = job
+        .out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let out_name = job
+        .out
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("movie.tmp");
+    let streams_dir = parent.join(format!("{out_name}.streams"));
+    if streams_dir.exists() {
+        std::fs::remove_dir_all(&streams_dir)
+            .with_context(|| format!("could not clear {}", streams_dir.display()))?;
+    }
+    std::fs::create_dir_all(&streams_dir)
+        .with_context(|| format!("could not create {}", streams_dir.display()))?;
+
+    let result = (|| -> Result<()> {
+        let (num, den) = job.fps;
+        let gop = (num as f64 / den as f64).round().max(1.0) as u32;
+        let fps = format!("{num}/{den}");
+        let fps_value = format!("{:.6}", num as f64 / den as f64);
+        let width = job.resolution.width();
+        let height = job.resolution.height();
+        let interlace = if !job.resolution.is_720p() && is_interlaced_fps(job.fps) {
+            ":fake-interlaced=1:pic-struct=1"
+        } else {
+            ""
+        };
+        let max_rate = job
+            .video_bitrate
+            .unwrap_or(MAX_VIDEO_BPS)
+            .min(MAX_VIDEO_BPS);
+        let duration = format!("{:.3}", job.duration);
+
+        let video_weight = 5.0f32;
+        let audio_weights: Vec<f32> = job
+            .audio_tracks
+            .iter()
+            .map(|track| {
+                if matches!(track.action, AudioAction::Copy) {
+                    if track.coding == CODING_TRUEHD {
+                        2.25
+                    } else {
+                        0.25
+                    }
+                } else {
+                    2.0
+                }
+            })
+            .collect();
+        let mux_weight = 0.5f32;
+        let total_weight = video_weight + audio_weights.iter().sum::<f32>() + mux_weight;
+        let span_for = |weight: f32| job.progress_span * weight / total_weight;
+        let mut cursor = job.progress_base;
+
+        // 1. Encode video to a raw H.264 elementary stream. FFmpeg only
+        //    encodes; tsMuxeR builds the Blu-ray transport stream below.
+        let video_path = streams_dir.join("video.264");
+        let video_span = span_for(video_weight);
+        let mut vcmd = Command::new(ffmpeg());
+        vcmd.args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-y",
+        ]);
+        vcmd.arg("-i").arg(job.source);
+        let filter = format!(
+            "[0:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,\
+             pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v]"
+        );
+        vcmd.args([
+            "-filter_complex",
+            &filter,
+            "-map",
+            "[v]",
+            "-an",
+            "-sn",
+            "-dn",
+        ]);
+        let preset = if job.fast { "ultrafast" } else { "medium" };
+        vcmd.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            preset,
+            "-profile:v",
+            "high",
+            "-level",
+            "4.1",
+            "-pix_fmt",
+            "yuv420p",
+            "-aspect",
+            "16:9",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-forced-idr",
+            "1",
+            "-maxrate",
+            &max_rate.to_string(),
+            "-bufsize",
+            &VBV_BUFFER.to_string(),
+            "-x264-params",
+            &format!(
+                "bluray-compat=1:slices=4:aud=1:nal-hrd=vbr:keyint={gop}:min-keyint=1:force-cfr=1{interlace}"
+            ),
+            "-r",
+            &fps,
+        ]);
+        if let Some(bitrate) = job.video_bitrate {
+            vcmd.args(["-b:v", &bitrate.to_string()]);
+        } else {
+            vcmd.args(["-crf", if job.fast { "24" } else { "19" }]);
+        }
+        let keyframes: Vec<f64> = job.chapters.iter().copied().filter(|t| *t > 0.0).collect();
+        if !keyframes.is_empty() {
+            vcmd.args([
+                "-force_key_frames",
+                &keyframes
+                    .iter()
+                    .map(|t| format!("{t:.6}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ]);
+        }
+        vcmd.args(["-t", &duration, "-f", "h264"]).arg(&video_path);
+        run_ffmpeg(
+            &mut vcmd,
+            "ffmpeg video encode",
+            job.duration,
+            job.reporter,
+            job.progress_label,
+            cursor,
+            video_span,
+        )?;
+        cursor += video_span;
+        job.reporter.check_cancel()?;
+
+        // 2. Extract or encode each audio track to its raw elementary stream.
+        let mut audio_entries: Vec<(String, PathBuf)> = Vec::new();
+        for (i, track) in job.audio_tracks.iter().enumerate() {
+            job.reporter.check_cancel()?;
+            let (ext, raw_format, tsmuxer_codec) = audio_raw_plan(track)
+                .with_context(|| format!("audio track {} raw format", i + 1))?;
+            let path = streams_dir.join(format!("audio-{i}.{ext}"));
+            let mut acmd = Command::new(ffmpeg());
+            acmd.args([
+                "-hide_banner",
+                "-nostdin",
+                "-v",
+                "error",
+                "-progress",
+                "pipe:1",
+                "-y",
+            ]);
+            match track.action {
+                AudioAction::Copy => {
+                    let source = track.source.ok_or_else(|| {
+                        anyhow::anyhow!("audio track {} cannot copy a missing source stream", i + 1)
+                    })?;
+                    acmd.arg("-i").arg(job.source);
+                    acmd.args([
+                        "-map",
+                        &format!("0:a:{source}"),
+                        "-vn",
+                        "-sn",
+                        "-dn",
+                        "-c:a",
+                        "copy",
+                        "-t",
+                        &duration,
+                        "-f",
+                        raw_format,
+                    ])
+                    .arg(&path);
+                }
+                AudioAction::Encode { codec, bitrate } => {
+                    if let Some(source) = track.source {
+                        acmd.arg("-i").arg(job.source);
+                        acmd.args(["-map", &format!("0:a:{source}"), "-af", "apad"]);
+                    } else {
+                        acmd.args([
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "anullsrc=channel_layout=stereo:sample_rate=48000",
+                            "-map",
+                            "0:a:0",
+                        ]);
+                    }
+                    let channels = track.channels.to_string();
+                    let rate = track.sample_rate.to_string();
+                    match codec {
+                        EncodeCodec::Ac3 | EncodeCodec::Eac3 | EncodeCodec::Dts => {
+                            let enc = codec.ffmpeg_name();
+                            let kbps = bitrate.unwrap_or(if track.channels > 2 {
+                                640_000
+                            } else {
+                                192_000
+                            });
+                            acmd.args([
+                                "-c:a",
+                                enc,
+                                "-b:a",
+                                &kbps.to_string(),
+                                "-ar",
+                                &rate,
+                                "-ac",
+                                &channels,
+                            ]);
+                            if codec == EncodeCodec::Dts {
+                                acmd.args(["-strict", "-2"]);
+                            }
+                        }
+                        EncodeCodec::Lpcm => {
+                            let sample_fmt = if track.bit_depth.unwrap_or(16) > 16 {
+                                "pcm_s24le"
+                            } else {
+                                "pcm_s16le"
+                            };
+                            acmd.args(["-c:a", sample_fmt, "-ar", &rate, "-ac", &channels]);
+                        }
+                    }
+                    acmd.args(["-t", &duration, "-f", raw_format]).arg(&path);
+                }
+            }
+            let audio_span = span_for(audio_weights[i]);
+            let truehd_combo =
+                track.coding == CODING_TRUEHD && matches!(track.action, AudioAction::Copy);
+            let extract_span = if truehd_combo {
+                audio_span * 0.35
+            } else {
+                audio_span
+            };
+            run_ffmpeg(
+                &mut acmd,
+                &format!("ffmpeg audio track {}", i + 1),
+                job.duration,
+                job.reporter,
+                job.progress_label,
+                cursor,
+                extract_span,
+            )?;
+            cursor += extract_span;
+            let mut final_codec = tsmuxer_codec.to_string();
+            let mut final_path = path.clone();
+            if truehd_combo {
+                job.reporter.check_cancel()?;
+                let core_path = streams_dir.join(format!("audio-{i}.core.ac3"));
+                let combined_path = streams_dir.join(format!("audio-{i}.combined.thd"));
+                let core_channels = track.channels.clamp(1, 6);
+                let core_kbps = if core_channels > 2 { 640_000 } else { 192_000 };
+                let mut ccmd = Command::new(ffmpeg());
+                ccmd.args([
+                    "-hide_banner",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-progress",
+                    "pipe:1",
+                    "-y",
+                    "-f",
+                    raw_format,
+                    "-i",
+                ]);
+                ccmd.arg(&path).args([
+                    "-vn",
+                    "-sn",
+                    "-dn",
+                    "-c:a",
+                    "ac3",
+                    "-b:a",
+                    &core_kbps.to_string(),
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    &core_channels.to_string(),
+                    "-f",
+                    "ac3",
+                ]);
+                ccmd.arg(&core_path);
+                let core_span = audio_span * 0.65;
+                run_ffmpeg(
+                    &mut ccmd,
+                    &format!("ffmpeg TrueHD AC-3 core track {}", i + 1),
+                    job.duration,
+                    job.reporter,
+                    job.progress_label,
+                    cursor,
+                    core_span,
+                )?;
+                cursor += core_span;
+                job.reporter.check_cancel()?;
+                crate::thd::interleave_truehd_ac3(&path, &core_path, &combined_path)?;
+                final_codec = "A_AC3".to_string();
+                final_path = combined_path;
+            }
+            audio_entries.push((final_codec, final_path));
+        }
+        job.reporter.check_cancel()?;
+
+        // 3. Copy PGS subtitles as .sup inputs for tsMuxeR.
+        let mut subtitle_paths = Vec::new();
+        for (i, source) in job.subtitle_tracks.iter().enumerate() {
+            let dest = streams_dir.join(format!("sub-{i}.sup"));
+            std::fs::copy(source, &dest).with_context(|| {
+                format!(
+                    "could not copy subtitle {} to {}",
+                    source.display(),
+                    dest.display()
+                )
+            })?;
+            subtitle_paths.push(dest);
+        }
+
+        // 4. Build the temporary tsMuxeR meta file and mux the title clip.
+        let mut meta =
+            String::from("MUXOPT --no-pcr-on-video-pid --new-audio-pes --vbr --vbv-len=500\n");
+        meta.push_str(&format!(
+            "V_MPEG4/ISO/AVC, {}, fps={fps_value}\n",
+            meta_quote(&video_path)
+        ));
+        for (codec, path) in &audio_entries {
+            meta.push_str(&format!("{codec}, {}\n", meta_quote(path)));
+        }
+        for path in &subtitle_paths {
+            meta.push_str(&format!("S_HDMV/PGS, {}\n", meta_quote(path)));
+        }
+        let meta_path = streams_dir.join("movie.meta");
+        std::fs::write(&meta_path, meta)
+            .with_context(|| format!("could not write {}", meta_path.display()))?;
+        let muxed_path = streams_dir.join("muxed.m2ts");
+        let mut tcmd = Command::new(tsmuxer());
+        tcmd.arg(&meta_path).arg(&muxed_path);
+        job.reporter
+            .log("Muxing title transport stream with tsMuxeR...");
+        run(&mut tcmd, "tsMuxeR title mux")?;
+        if !muxed_path.is_file() || std::fs::metadata(&muxed_path)?.len() == 0 {
+            bail!(
+                "tsMuxeR did not create a title stream at {}",
+                muxed_path.display()
+            );
+        }
+        if job.out.exists() {
+            std::fs::remove_file(job.out)
+                .with_context(|| format!("could not replace {}", job.out.display()))?;
+        }
+        std::fs::rename(&muxed_path, job.out)
+            .with_context(|| format!("could not install title stream {}", job.out.display()))?;
+        cursor += span_for(mux_weight);
+        job.reporter.progress(cursor, "Finalizing title");
+        Ok(())
+    })();
+
+    let _ = std::fs::remove_dir_all(&streams_dir);
+    result
+}
+
+pub struct MenuEncode<'a> {
+    pub background: &'a Path,
+    pub sup: &'a Path,
+    pub music: Option<&'a Path>,
+    pub out: &'a Path,
+    pub fps: (u32, u32),
+    pub resolution: OutputResolution,
+    pub seconds: f64,
+    pub fast: bool,
+    pub reporter: &'a Reporter,
+    pub progress_base: f32,
+    pub progress_span: f32,
+}
+
+pub fn encode_menu(job: &MenuEncode<'_>) -> Result<()> {
+    job.reporter.check_cancel()?;
+    if let Some(parent) = job.out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let (num, den) = job.fps;
+    let gop = (num as f64 / den as f64).round().max(1.0) as u32;
+    let fps = format!("{num}/{den}");
+    let width = job.resolution.width();
+    let height = job.resolution.height();
+    let interlace = if !job.resolution.is_720p() && is_interlaced_fps(job.fps) {
+        ":fake-interlaced=1:pic-struct=1"
+    } else {
+        ""
+    };
+    let mut cmd = Command::new(ffmpeg());
+    cmd.args([
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-progress",
+        "pipe:1",
+        "-y",
+    ]);
+    cmd.args([
+        "-loop",
+        "1",
+        "-framerate",
+        &fps,
+        "-t",
+        &format!("{:.3}", job.seconds),
+        "-i",
+    ])
+    .arg(job.background);
+    cmd.args(["-f", "sup", "-i"]).arg(job.sup);
+    if let Some(music) = job.music {
+        cmd.args(["-stream_loop", "-1", "-i"]).arg(music);
+    }
+    let mut filter = format!(
+        "[0:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,\
+         pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v]"
+    );
+    let mut maps = vec!["-map", "[v]", "-map", "1:0"];
+    if job.music.is_some() {
+        filter.push_str(";[2:a:0]apad[a]");
+        maps.extend(["-map", "[a]"]);
+    }
+    cmd.args(["-filter_complex", &filter]);
+    cmd.args(&maps);
+    let preset = if job.fast { "ultrafast" } else { "medium" };
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        preset,
+        "-profile:v",
+        "high",
+        "-level",
+        "4.1",
+        "-pix_fmt",
+        "yuv420p",
+        "-aspect",
+        "16:9",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-forced-idr",
+        "1",
+        "-crf",
+        if job.fast { "24" } else { "19" },
+        "-maxrate",
+        &MAX_VIDEO_BPS.to_string(),
+        "-bufsize",
+        &VBV_BUFFER.to_string(),
+        "-x264-params",
+        &format!(
+            "bluray-compat=1:slices=4:aud=1:nal-hrd=vbr:keyint={gop}:min-keyint=1:force-cfr=1{interlace}"
+        ),
+        "-r",
+        &fps,
+        "-c:s",
+        "copy",
+        "-streamid",
+        &format!("0:{VIDEO_PID}"),
+        "-streamid",
+        &format!("1:{IG_PID}"),
+    ]);
+    if job.music.is_some() {
+        cmd.args([
+            "-c:a",
+            "ac3",
+            "-b:a",
+            "192000",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-streamid",
+            &format!("2:{AUDIO_PID}"),
+        ]);
+    }
+    cmd.args([
+        "-t",
+        &format!("{:.3}", job.seconds),
+        "-f",
+        "mpegts",
+        "-mpegts_m2ts_mode",
+        "1",
+        "-mpegts_pmt_start_pid",
+        &PMT_PID.to_string(),
+        "-mpegts_pcr_pid",
+        &PCR_PID.to_string(),
+    ]);
+    cmd.arg(job.out);
+    run_ffmpeg(
+        &mut cmd,
+        "ffmpeg menu encode",
+        job.seconds,
+        job.reporter,
+        "Encoding menus",
+        job.progress_base,
+        job.progress_span,
+    )?;
+    job.reporter.check_cancel()?;
+    crate::m2ts::fix_separate_pcr(job.out, VIDEO_PID, PCR_PID)?;
+    let video = crate::hdmv::VideoAttr::from_fps_resolution(job.fps, job.resolution)?;
+    crate::m2ts::set_video_descriptor(
+        job.out,
+        PMT_PID,
+        VIDEO_PID,
+        video.video_format,
+        video.frame_rate,
+    )?;
+    job.reporter
+        .progress(job.progress_base + job.progress_span, "Finalizing title");
+    Ok(())
+}
+
+pub fn thumbnail(source: &Path, time: f64) -> Result<RgbaImage> {
+    let mut cmd = Command::new(ffmpeg());
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-ss"])
+        .arg(format!("{:.3}", time.max(0.0)))
+        .arg("-i")
+        .arg(source)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-",
+        ]);
+    let out = run_capture(&mut cmd, "ffmpeg thumbnail")?;
+    let expected = 320 * 180 * 4;
+    if out.len() < expected {
+        bail!(
+            "thumbnail at {time:.3}s was {} bytes, expected {expected}",
+            out.len()
+        );
+    }
+    RgbaImage::from_raw(320, 180, out[..expected].to_vec())
+        .with_context(|| "could not build thumbnail image")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(pix_fmt: &str, transfer: Option<&str>, bits: Option<u32>) -> MediaInfo {
+        MediaInfo {
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: (24000, 1001),
+            has_audio: true,
+            audio_streams: vec![AudioStreamInfo {
+                codec: "aac".to_string(),
+                profile: Some("LC".to_string()),
+                channels: 2,
+                channel_layout: Some("stereo".to_string()),
+                sample_rate: Some(48_000),
+                bit_depth: None,
+                bit_rate: Some(128_000),
+                language: Some("eng".to_string()),
+                title: None,
+            }],
+            pix_fmt: pix_fmt.to_string(),
+            color_transfer: transfer.map(str::to_string),
+            bits_per_raw_sample: bits,
+        }
+    }
+
+    #[test]
+    fn eight_bit_sdr_is_supported() {
+        assert!(
+            info("yuv420p", Some("bt709"), Some(8))
+                .check_supported_range()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn ten_bit_and_hdr_are_rejected() {
+        assert!(
+            info("yuv420p10le", Some("bt709"), Some(10))
+                .check_supported_range()
+                .is_err()
+        );
+        assert!(
+            info("yuv420p", Some("smpte2084"), Some(8))
+                .check_supported_range()
+                .is_err()
+        );
+    }
+}

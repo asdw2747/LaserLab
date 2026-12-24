@@ -1,0 +1,975 @@
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::pgs::{
+    self, DEFAULT_SUBTITLE_FONT_SIZE, DEFAULT_SUBTITLE_MARGIN, DEFAULT_SUBTITLE_OUTLINE, PgsStyle,
+    SubtitlePosition,
+};
+use crate::scenes::{MAX_CHAPTERS, MAX_SCENES, MIN_SCENE_GAP};
+use crate::util::parse_fps;
+
+pub const MAX_TITLES: usize = 9;
+pub const MAX_AUDIO_TRACKS: usize = 8;
+pub const MAX_SUBTITLE_TRACKS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum OutputResolution {
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+}
+
+impl Default for OutputResolution {
+    fn default() -> Self {
+        Self::P1080
+    }
+}
+
+impl OutputResolution {
+    pub fn width(self) -> u32 {
+        match self {
+            Self::P1080 => 1920,
+            Self::P720 => 1280,
+        }
+    }
+    pub fn height(self) -> u32 {
+        match self {
+            Self::P1080 => 1080,
+            Self::P720 => 720,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+        }
+    }
+    pub fn is_720p(self) -> bool {
+        matches!(self, Self::P720)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuTemplate {
+    Classic,
+    Minimal,
+    Cinema,
+    Noir,
+    Ocean,
+    Forest,
+}
+
+impl MenuTemplate {
+    pub const ALL: [MenuTemplate; 6] = [
+        MenuTemplate::Classic,
+        MenuTemplate::Minimal,
+        MenuTemplate::Cinema,
+        MenuTemplate::Noir,
+        MenuTemplate::Ocean,
+        MenuTemplate::Forest,
+    ];
+}
+
+impl Default for MenuTemplate {
+    fn default() -> Self {
+        Self::Classic
+    }
+}
+
+impl MenuTemplate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Minimal => "minimal",
+            Self::Cinema => "cinema",
+            Self::Noir => "noir",
+            Self::Ocean => "ocean",
+            Self::Forest => "forest",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Project {
+    pub name: String,
+    pub output: PathBuf,
+    #[serde(default)]
+    pub menu: MenuConfig,
+    #[serde(default)]
+    pub encoding: EncodingConfig,
+    #[serde(default)]
+    pub titles: Vec<TitleConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TitleConfig {
+    pub name: String,
+    pub video: PathBuf,
+    #[serde(default)]
+    pub chapters: Vec<f64>,
+    #[serde(default)]
+    pub audio: Vec<AudioTrackConfig>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrackConfig>,
+    #[serde(default)]
+    pub menu_title: Option<String>,
+    #[serde(default)]
+    pub menu_subtitle: Option<String>,
+}
+
+impl TitleConfig {
+    pub fn new(name: impl Into<String>, video: impl Into<PathBuf>) -> Self {
+        let name = name.into();
+        Self {
+            name: name.clone(),
+            video: video.into(),
+            chapters: vec![0.0],
+            audio: Vec::new(),
+            subtitles: Vec::new(),
+            menu_title: Some(name),
+            menu_subtitle: Some(String::new()),
+        }
+    }
+
+    pub fn normalize_chapters(&mut self) -> Result<()> {
+        for (i, chapter) in self.chapters.iter().enumerate() {
+            if !chapter.is_finite() {
+                bail!("chapter {} is not a finite number", i + 1);
+            }
+            if *chapter < 0.0 {
+                bail!("chapter {} is negative ({chapter})", i + 1);
+            }
+        }
+        if self.chapters.is_empty() {
+            self.chapters.push(0.0);
+        }
+        self.chapters
+            .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        self.chapters.dedup_by(|a, b| (*a - *b).abs() < 0.001);
+        let first = *self.chapters.first().unwrap_or(&0.0);
+        if first.abs() <= 0.001 {
+            self.chapters[0] = 0.0;
+        } else if first > 0.0 {
+            self.chapters.insert(0, 0.0);
+        }
+        Ok(())
+    }
+
+    pub fn has_scenes(&self) -> bool {
+        self.chapters.len() > 1
+    }
+
+    pub fn scene_chapters(&self) -> &[f64] {
+        if self.chapters.len() > 1 {
+            &self.chapters[1..]
+        } else {
+            &[]
+        }
+    }
+
+    pub fn menu_heading(&self, project: &Project, index: usize) -> String {
+        if let Some(title) = &self.menu_title {
+            if !title.is_empty() {
+                return title.clone();
+            }
+        }
+        if index == 0 && project.titles.len() == 1 {
+            if let Some(title) = &project.menu.title {
+                if !title.is_empty() {
+                    return title.clone();
+                }
+            }
+        }
+        self.name.clone()
+    }
+
+    pub fn menu_subtitle(&self, project: &Project, index: usize) -> String {
+        if let Some(subtitle) = &self.menu_subtitle {
+            return subtitle.clone();
+        }
+        if index == 0 && project.titles.len() == 1 {
+            return project.menu.subtitle.clone().unwrap_or_default();
+        }
+        String::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioMode {
+    #[default]
+    Auto,
+    Copy,
+    Encode,
+}
+
+impl AudioMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Copy => "Copy (passthrough)",
+            Self::Encode => "Convert",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioCodec {
+    #[default]
+    Auto,
+    Ac3,
+    Eac3,
+    Dts,
+    Lpcm,
+}
+
+impl AudioCodec {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Ac3 => "AC-3",
+            Self::Eac3 => "E-AC-3",
+            Self::Dts => "DTS",
+            Self::Lpcm => "LPCM",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AudioTrackConfig {
+    #[serde(default)]
+    pub source: usize,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub bitrate: Option<u64>,
+    #[serde(default)]
+    pub mode: AudioMode,
+    #[serde(default)]
+    pub codec: AudioCodec,
+}
+
+impl AudioTrackConfig {
+    pub fn new(source: usize, language: impl Into<String>, bitrate: Option<u64>) -> Self {
+        Self {
+            source,
+            language: language.into(),
+            bitrate,
+            mode: AudioMode::Auto,
+            codec: AudioCodec::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SubtitleTrackConfig {
+    pub file: PathBuf,
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// SRT authoring style overrides (ignored for imported `.sup` tracks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<SubtitlePosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<[u8; 3]>,
+}
+
+impl SubtitleTrackConfig {
+    pub fn new(file: impl Into<PathBuf>, language: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            language: language.into(),
+            font_size: None,
+            position: None,
+            outline: None,
+            margin: None,
+            text_color: None,
+            outline_color: None,
+        }
+    }
+
+    pub fn is_srt(&self) -> bool {
+        self.file
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
+    }
+
+    pub fn resolved_style(&self) -> PgsStyle {
+        PgsStyle {
+            font_size: self.font_size.unwrap_or(DEFAULT_SUBTITLE_FONT_SIZE),
+            position: self.position.unwrap_or_default(),
+            outline: self.outline.unwrap_or(DEFAULT_SUBTITLE_OUTLINE),
+            margin: self.margin.unwrap_or(DEFAULT_SUBTITLE_MARGIN),
+            text_color: self.text_color.unwrap_or([255, 255, 255]),
+            outline_color: self.outline_color.unwrap_or([0, 0, 0]),
+        }
+    }
+
+    pub fn reset_style(&mut self) {
+        self.font_size = None;
+        self.position = None;
+        self.outline = None;
+        self.margin = None;
+        self.text_color = None;
+        self.outline_color = None;
+    }
+
+    /// Validate the file kind, SRT syntax/style, and (for `.sup`) container readability.
+    pub fn validate_with_duration(&self, duration: f64) -> Result<()> {
+        if !self.file.is_file() {
+            bail!("subtitle file {} does not exist", self.file.display());
+        }
+        if self.is_srt() {
+            self.resolved_style().validate()?;
+            let cues = pgs::parse_srt_file(&self.file)?;
+            pgs::validate_cues(&cues, Some(duration))?;
+            Ok(())
+        } else {
+            crate::media::validate_sup(&self.file)
+        }
+    }
+}
+
+fn default_language() -> String {
+    "eng".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MenuConfig {
+    pub background: Option<PathBuf>,
+    pub music: Option<PathBuf>,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub template: MenuTemplate,
+    /// Optional accent RGB (0-255) for menu highlights and focused buttons.
+    #[serde(default)]
+    pub accent_color: Option<[u8; 3]>,
+    /// Optional heading RGB override.
+    #[serde(default)]
+    pub heading_color: Option<[u8; 3]>,
+    /// Extra background darkening, 0.0-0.75.
+    #[serde(default)]
+    pub background_dim: Option<f32>,
+    /// Scale factor for menu headings, 0.75-1.35.
+    #[serde(default)]
+    pub heading_scale: Option<f32>,
+    /// Optional button corner radius override in logical pixels (0-40).
+    #[serde(default)]
+    pub button_radius: Option<u8>,
+}
+
+impl MenuConfig {
+    pub fn validate_branding(&self) -> Result<()> {
+        if let Some(dim) = self.background_dim {
+            if !dim.is_finite() || !(0.0..=0.75).contains(&dim) {
+                bail!("menu background_dim must be between 0.0 and 0.75");
+            }
+        }
+        if let Some(scale) = self.heading_scale {
+            if !scale.is_finite() || !(0.75..=1.35).contains(&scale) {
+                bail!("menu heading_scale must be between 0.75 and 1.35");
+            }
+        }
+        if let Some(radius) = self.button_radius {
+            if radius > 40 {
+                bail!("menu button_radius must be between 0 and 40");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for MenuConfig {
+    fn default() -> Self {
+        Self {
+            background: None,
+            music: None,
+            title: None,
+            subtitle: None,
+            template: MenuTemplate::Classic,
+            accent_color: None,
+            heading_color: None,
+            background_dim: None,
+            heading_scale: None,
+            button_radius: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EncodingConfig {
+    /// e.g. "24000/1001", "25/1", "30000/1001"
+    pub fps: Option<String>,
+    #[serde(default)]
+    pub resolution: OutputResolution,
+    /// Average/peak video bitrate in bits per second.
+    pub video_bitrate: Option<u64>,
+    pub audio_bitrate: Option<u64>,
+    #[serde(default)]
+    pub fast: bool,
+}
+
+impl Default for EncodingConfig {
+    fn default() -> Self {
+        Self {
+            fps: None,
+            resolution: OutputResolution::P1080,
+            video_bitrate: None,
+            audio_bitrate: None,
+            fast: false,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ProjectRaw {
+    name: String,
+    output: PathBuf,
+    #[serde(default)]
+    menu: MenuConfig,
+    #[serde(default)]
+    encoding: EncodingConfig,
+    #[serde(default)]
+    titles: Vec<TitleConfig>,
+    #[serde(default)]
+    video: Option<PathBuf>,
+    #[serde(default)]
+    chapters: Vec<f64>,
+}
+
+impl Project {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("could not read project {}", path.display()))?;
+        let raw: ProjectRaw = toml::from_str(&text)
+            .with_context(|| format!("could not parse project {}", path.display()))?;
+        let mut project = Project {
+            name: raw.name,
+            output: raw.output,
+            menu: raw.menu,
+            encoding: raw.encoding,
+            titles: raw.titles,
+        };
+        if project.titles.is_empty() {
+            let video = raw
+                .video
+                .context("old single-title project has no video path and no [[titles]]")?;
+            let title_name = project
+                .menu
+                .title
+                .clone()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| project.name.clone());
+            project.titles.push(TitleConfig {
+                name: title_name,
+                video,
+                chapters: raw.chapters,
+                audio: Vec::new(),
+                subtitles: Vec::new(),
+                menu_title: project.menu.title.clone(),
+                menu_subtitle: project.menu.subtitle.clone(),
+            });
+        }
+        project.normalize(path.parent().unwrap_or_else(|| Path::new(".")))?;
+        Ok(project)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("could not create {}", parent.display()))?;
+            }
+        }
+        let text = toml::to_string_pretty(self)?;
+        std::fs::write(path, text)
+            .with_context(|| format!("could not write project {}", path.display()))
+    }
+
+    fn normalize(&mut self, base: &Path) -> Result<()> {
+        if self.titles.is_empty() {
+            bail!("the project has no titles");
+        }
+        if self.titles.len() > MAX_TITLES {
+            bail!(
+                "this version supports at most {MAX_TITLES} titles; got {}",
+                self.titles.len()
+            );
+        }
+        self.output = absolutize(base, &self.output);
+        if let Some(p) = &self.menu.background {
+            self.menu.background = Some(absolutize(base, p));
+        }
+        if let Some(p) = &self.menu.music {
+            self.menu.music = Some(absolutize(base, p));
+        }
+        if self.menu.title.is_none() {
+            self.menu.title = Some(self.name.clone());
+        }
+        if self.menu.subtitle.is_none() {
+            self.menu.subtitle = Some(String::new());
+        }
+        if let Some(fps) = &self.encoding.fps {
+            parse_fps(fps).with_context(|| "invalid [encoding] fps")?;
+        }
+        for (i, title) in self.titles.iter_mut().enumerate() {
+            if title.name.trim().is_empty() {
+                title.name = format!("Title {}", i + 1);
+            }
+            title.video = absolutize(base, &title.video);
+            for subtitle in &mut title.subtitles {
+                subtitle.file = absolutize(base, &subtitle.file);
+            }
+            title.normalize_chapters()?;
+            for audio in &mut title.audio {
+                audio.language = normalize_lang(&audio.language)
+                    .with_context(|| format!("title {:?} audio language", title.name))?;
+            }
+            for subtitle in &mut title.subtitles {
+                subtitle.language = normalize_lang(&subtitle.language)
+                    .with_context(|| format!("title {:?} subtitle language", title.name))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_build(&mut self, durations: &[f64]) -> Result<()> {
+        if self.titles.is_empty() {
+            bail!("the project has no titles");
+        }
+        if durations.len() != self.titles.len() {
+            bail!("internal error: title duration count does not match project titles");
+        }
+        if self.titles.len() > MAX_TITLES {
+            bail!(
+                "this version supports at most {MAX_TITLES} titles; got {}",
+                self.titles.len()
+            );
+        }
+        if let Some(background) = &self.menu.background {
+            if !background.is_file() {
+                bail!(
+                    "background picture does not exist: {}",
+                    background.display()
+                );
+            }
+        }
+        if let Some(music) = &self.menu.music {
+            if !music.is_file() {
+                bail!("background music does not exist: {}", music.display());
+            }
+        }
+        self.menu.validate_branding()?;
+        self.validate_encoding()?;
+        for (i, duration) in durations.iter().copied().enumerate() {
+            self.validate_title_for_build(i, duration)?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_title_for_build(&mut self, index: usize, duration: f64) -> Result<()> {
+        let Some(title) = self.titles.get_mut(index) else {
+            bail!("title index {index} is out of range");
+        };
+        title.normalize_chapters()?;
+        let label = if title.name.is_empty() {
+            format!("Title {}", index + 1)
+        } else {
+            title.name.clone()
+        };
+        if title.chapters.len() > MAX_CHAPTERS {
+            bail!(
+                "title {label:?} supports at most {MAX_SCENES} scenes ({MAX_CHAPTERS} chapter points); got {}",
+                title.chapters.len()
+            );
+        }
+        for pair in title.chapters.windows(2) {
+            if pair[1] - pair[0] + 1e-9 < MIN_SCENE_GAP {
+                bail!(
+                    "title {label:?} has scene markers at {:.3}s and {:.3}s that are too close together (minimum {MIN_SCENE_GAP:.2}s apart)",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
+        let end_limit = (duration - 0.05).max(0.0);
+        for (i, chapter) in title.chapters.iter().enumerate().skip(1) {
+            if *chapter >= end_limit {
+                bail!(
+                    "title {label:?} chapter {} at {chapter:.3}s is at or beyond the end of the title ({duration:.3}s)",
+                    i + 1
+                );
+            }
+        }
+        if title.audio.len() > MAX_AUDIO_TRACKS {
+            bail!(
+                "title {label:?} has {} audio tracks; at most {MAX_AUDIO_TRACKS} are supported",
+                title.audio.len()
+            );
+        }
+        for (i, track) in title.audio.iter().enumerate() {
+            normalize_lang(&track.language)
+                .with_context(|| format!("title {label:?} audio track {} language", i + 1))?;
+            if track.mode != crate::project::AudioMode::Copy {
+                if let Some(bitrate) = track.bitrate {
+                    let max = if track.codec == crate::project::AudioCodec::Dts {
+                        1_536_000
+                    } else {
+                        640_000
+                    };
+                    if !(32_000..=max).contains(&bitrate) {
+                        bail!(
+                            "title {label:?} audio track {} bitrate must be between 32,000 and {max} bit/s for this codec",
+                            i + 1
+                        );
+                    }
+                }
+            }
+        }
+        if title.subtitles.len() > MAX_SUBTITLE_TRACKS {
+            bail!(
+                "title {label:?} has {} subtitle tracks; at most {MAX_SUBTITLE_TRACKS} are supported",
+                title.subtitles.len()
+            );
+        }
+        for (i, sub) in title.subtitles.iter().enumerate() {
+            normalize_lang(&sub.language)
+                .with_context(|| format!("title {label:?} subtitle track {} language", i + 1))?;
+            sub.validate_with_duration(duration)
+                .with_context(|| format!("title {label:?} subtitle track {}", i + 1))?;
+        }
+        Ok(())
+    }
+
+    fn validate_encoding(&self) -> Result<()> {
+        if let Some(bitrate) = self.encoding.video_bitrate {
+            if !(1..=40_000_000).contains(&bitrate) {
+                bail!("video_bitrate must be between 1 and 40,000,000 bit/s");
+            }
+        }
+        if let Some(bitrate) = self.encoding.audio_bitrate {
+            if !(32_000..=640_000).contains(&bitrate) {
+                bail!("audio_bitrate must be between 32,000 and 640,000 bit/s for AC-3");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fps(&self) -> Result<(u32, u32)> {
+        if let Some(fps) = &self.encoding.fps {
+            parse_fps(fps)
+        } else {
+            // Default to 23.976, the most common film rate.
+            Ok((24000, 1001))
+        }
+    }
+
+    pub fn resolution(&self) -> OutputResolution {
+        self.encoding.resolution
+    }
+
+    pub fn title_heading(&self, index: usize) -> String {
+        self.titles
+            .get(index)
+            .map(|t| t.menu_heading(self, index))
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    pub fn title_subtitle(&self, index: usize) -> String {
+        self.titles
+            .get(index)
+            .map(|t| t.menu_subtitle(self, index))
+            .unwrap_or_default()
+    }
+}
+
+pub fn normalize_lang(lang: &str) -> Result<String> {
+    let trimmed = lang.trim().to_ascii_lowercase();
+    if trimmed.len() != 3 || !trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        bail!("language {lang:?} must be a three-letter code such as \"eng\"");
+    }
+    Ok(trimmed)
+}
+
+pub fn language_bytes(lang: &str) -> [u8; 3] {
+    let normalized = normalize_lang(lang).unwrap_or_else(|_| "und".to_string());
+    let bytes = normalized.as_bytes();
+    [bytes[0], bytes[1], bytes[2]]
+}
+
+fn absolutize(base: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let project = Project {
+        name: "My Blu-ray".to_string(),
+        output: PathBuf::from("out"),
+        menu: MenuConfig {
+            background: Some(PathBuf::from("background.png")),
+            music: Some(PathBuf::from("music.ac3")),
+            title: Some("My Blu-ray".to_string()),
+            subtitle: Some("A personal disc".to_string()),
+            template: MenuTemplate::Classic,
+            accent_color: None,
+            heading_color: None,
+            background_dim: None,
+            heading_scale: None,
+            button_radius: None,
+        },
+        encoding: EncodingConfig {
+            fps: Some("24000/1001".to_string()),
+            resolution: OutputResolution::P1080,
+            video_bitrate: Some(20_000_000),
+            audio_bitrate: Some(192_000),
+            fast: false,
+        },
+        titles: vec![TitleConfig {
+            name: "My Blu-ray".to_string(),
+            video: PathBuf::from("feature.mp4"),
+            chapters: vec![0.0, 2.0, 5.0, 9.0],
+            audio: vec![AudioTrackConfig::new(0, "eng", Some(192_000))],
+            subtitles: Vec::new(),
+            menu_title: Some("My Blu-ray".to_string()),
+            menu_subtitle: Some("A personal disc".to_string()),
+        }],
+    };
+    let path = dir.join("project.toml");
+    project.save(&path)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(chapters: Vec<f64>) -> Project {
+        let mut title = TitleConfig::new("test", "feature.mp4");
+        title.chapters = chapters;
+        Project {
+            name: "test".to_string(),
+            output: PathBuf::from("out"),
+            titles: vec![title],
+            menu: MenuConfig::default(),
+            encoding: EncodingConfig::default(),
+        }
+    }
+
+    #[test]
+    fn chapters_are_sorted_and_deduplicated() {
+        let mut p = project(vec![5.0, 2.0, 2.0, 9.0]);
+        p.titles[0].normalize_chapters().unwrap();
+        assert_eq!(p.titles[0].chapters, vec![0.0, 2.0, 5.0, 9.0]);
+    }
+
+    #[test]
+    fn chapters_must_be_finite_and_not_beyond_the_title() {
+        let mut p = project(vec![0.0, 20.0]);
+        assert!(p.validate_for_build(&[12.0]).is_err());
+        let mut p = project(vec![0.0, f64::NAN]);
+        assert!(p.titles[0].normalize_chapters().is_err());
+        let mut p = project(vec![0.0, -1.0]);
+        assert!(p.titles[0].normalize_chapters().is_err());
+    }
+
+    #[test]
+    fn bitrates_are_validated() {
+        let mut p = project(vec![0.0]);
+        p.encoding.video_bitrate = Some(100_000_000);
+        assert!(p.validate_for_build(&[12.0]).is_err());
+        let mut p = project(vec![0.0]);
+        p.titles[0]
+            .audio
+            .push(AudioTrackConfig::new(0, "eng", Some(1)));
+        assert!(p.validate_for_build(&[12.0]).is_err());
+    }
+
+    #[test]
+    fn legacy_single_title_project_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.toml");
+        std::fs::write(
+            &path,
+            r#"
+name = "Legacy"
+video = "movie.mp4"
+output = "out"
+chapters = [0.0, 3.0]
+[menu]
+template = "classic"
+[encoding]
+fps = "24000/1001"
+"#,
+        )
+        .unwrap();
+        let p = Project::load(&path).unwrap();
+        assert_eq!(p.titles.len(), 1);
+        assert_eq!(p.titles[0].video, dir.path().join("movie.mp4"));
+        assert_eq!(p.titles[0].chapters, vec![0.0, 3.0]);
+    }
+
+    #[test]
+    fn multi_title_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(vec![0.0]);
+        p.titles.push(TitleConfig::new("Extra", "extra.mp4"));
+        p.encoding.resolution = OutputResolution::P720;
+        p.menu.template = MenuTemplate::Cinema;
+        let path = dir.path().join("project.toml");
+        p.save(&path).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.titles.len(), 2);
+        assert_eq!(loaded.titles[1].name, "Extra");
+        assert_eq!(loaded.encoding.resolution, OutputResolution::P720);
+        assert_eq!(loaded.menu.template, MenuTemplate::Cinema);
+    }
+
+    #[test]
+    fn menu_branding_round_trips_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(vec![0.0, 2.0]);
+        p.menu.template = MenuTemplate::Ocean;
+        p.menu.accent_color = Some([12, 34, 56]);
+        p.menu.heading_color = Some([200, 210, 220]);
+        p.menu.background_dim = Some(0.35);
+        p.menu.heading_scale = Some(1.2);
+        p.menu.button_radius = Some(24);
+        p.menu.validate_branding().unwrap();
+        let path = dir.path().join("project.toml");
+        p.save(&path).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.menu.template, MenuTemplate::Ocean);
+        assert_eq!(loaded.menu.accent_color, Some([12, 34, 56]));
+        assert_eq!(loaded.menu.heading_color, Some([200, 210, 220]));
+        assert_eq!(loaded.menu.background_dim, Some(0.35));
+        assert_eq!(loaded.menu.heading_scale, Some(1.2));
+        assert_eq!(loaded.menu.button_radius, Some(24));
+
+        p.menu.background_dim = Some(1.0);
+        assert!(p.menu.validate_branding().is_err());
+        p.menu.background_dim = None;
+        p.menu.heading_scale = Some(0.5);
+        assert!(p.menu.validate_branding().is_err());
+        p.menu.heading_scale = None;
+        p.menu.button_radius = Some(41);
+        assert!(p.menu.validate_branding().is_err());
+    }
+
+    #[test]
+    fn legacy_project_defaults_new_branding_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.toml");
+        std::fs::write(
+            &path,
+            r#"
+name = "Legacy"
+video = "movie.mp4"
+output = "out"
+chapters = [0.0, 3.0]
+[menu]
+template = "classic"
+[encoding]
+fps = "24000/1001"
+"#,
+        )
+        .unwrap();
+        let p = Project::load(&path).unwrap();
+        assert_eq!(p.menu.accent_color, None);
+        assert_eq!(p.menu.heading_color, None);
+        assert_eq!(p.menu.background_dim, None);
+        assert_eq!(p.menu.heading_scale, None);
+        assert_eq!(p.menu.button_radius, None);
+    }
+
+    #[test]
+    fn scenes_too_close_together_fail_build_validation() {
+        let mut p = project(vec![0.0, 1.0, 1.1]);
+        assert!(p.validate_for_build(&[12.0]).is_err());
+        let mut p = project(vec![0.0, 1.0, 1.5]);
+        p.validate_for_build(&[12.0]).unwrap();
+    }
+
+    #[test]
+    fn srt_subtitle_style_round_trips_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let srt = dir.path().join("captions.srt");
+        std::fs::write(
+            &srt,
+            "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n2\n00:00:02,500 --> 00:00:04,000\nWorld\n",
+        )
+        .unwrap();
+        let mut p = project(vec![0.0]);
+        p.titles[0]
+            .subtitles
+            .push(SubtitleTrackConfig::new(&srt, "eng"));
+        let sub = &mut p.titles[0].subtitles[0];
+        sub.font_size = Some(60);
+        sub.position = Some(SubtitlePosition::Top);
+        sub.outline = Some(4);
+        sub.margin = Some(90);
+        sub.text_color = Some([250, 240, 200]);
+        sub.outline_color = Some([10, 20, 30]);
+        p.validate_for_build(&[5.0]).unwrap();
+
+        let path = dir.path().join("project.toml");
+        p.save(&path).unwrap();
+        let mut loaded = Project::load(&path).unwrap();
+        let sub = &loaded.titles[0].subtitles[0];
+        assert_eq!(sub.font_size, Some(60));
+        assert_eq!(sub.position, Some(SubtitlePosition::Top));
+        assert_eq!(sub.outline, Some(4));
+        assert_eq!(sub.margin, Some(90));
+        assert_eq!(sub.text_color, Some([250, 240, 200]));
+        assert_eq!(sub.outline_color, Some([10, 20, 30]));
+        assert!(sub.is_srt());
+        loaded.validate_for_build(&[5.0]).unwrap();
+
+        assert!(loaded.validate_for_build(&[1.5]).is_err());
+        loaded.titles[0].subtitles[0].font_size = Some(5);
+        assert!(loaded.validate_for_build(&[5.0]).is_err());
+        loaded.titles[0].subtitles[0].reset_style();
+        loaded.validate_for_build(&[5.0]).unwrap();
+
+        std::fs::write(
+            &srt,
+            "1\n00:00:00,500 --> 00:00:03,000\nA\n\n2\n00:00:02,000 --> 00:00:04,000\nB\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", loaded.validate_for_build(&[5.0]).unwrap_err());
+        assert!(err.contains("overlap"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn audio_language_and_track_limits_are_validated() {
+        let mut p = project(vec![0.0]);
+        p.titles[0]
+            .audio
+            .push(AudioTrackConfig::new(0, "english", None));
+        assert!(p.validate_for_build(&[12.0]).is_err());
+        let mut p = project(vec![0.0]);
+        for i in 0..=MAX_AUDIO_TRACKS {
+            p.titles[0]
+                .audio
+                .push(AudioTrackConfig::new(i, "eng", Some(192_000)));
+        }
+        assert!(p.validate_for_build(&[12.0]).is_err());
+    }
+}

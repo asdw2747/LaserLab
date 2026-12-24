@@ -1,0 +1,429 @@
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use crate::progress::Reporter;
+
+pub fn put_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+pub fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+pub fn put_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+pub fn u16b(v: u16) -> [u8; 2] {
+    v.to_be_bytes()
+}
+
+pub fn u32b(v: u32) -> [u8; 4] {
+    v.to_be_bytes()
+}
+
+/// MPEG-2 section CRC (polynomial 0x04C11DB7, no reflection).
+pub fn crc32_mpeg(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= (byte as u32) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                (crc << 1) ^ 0x04C1_1DB7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+pub fn command_error(cmd: &Command) -> String {
+    format!("{:?}", cmd)
+}
+
+pub fn run(cmd: &mut Command, what: &str) -> Result<()> {
+    hide_console(cmd);
+    let output = cmd
+        .output()
+        .with_context(|| format!("failed to start {what}: {cmd:?}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "{what} failed with {}: {}\n{}",
+            output.status,
+            cmd_debug(cmd),
+            stderr.trim()
+        );
+    }
+    if std::env::var_os("LASERLAB_VERBOSE").is_some() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.trim().is_empty() {
+            eprintln!("{}", stderr.trim());
+        }
+    }
+    Ok(())
+}
+
+pub fn run_capture(cmd: &mut Command, what: &str) -> Result<Vec<u8>> {
+    hide_console(cmd);
+    let output = cmd
+        .output()
+        .with_context(|| format!("failed to start {what}: {cmd:?}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "{what} failed with {}: {}\n{}",
+            output.status,
+            cmd_debug(cmd),
+            stderr.trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
+fn cmd_debug(cmd: &Command) -> String {
+    format!("{cmd:?}")
+}
+
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
+fn tool_file_name(name: &str) -> String {
+    #[cfg(windows)]
+    {
+        if name.to_ascii_lowercase().ends_with(".exe") {
+            name.to_string()
+        } else {
+            format!("{name}.exe")
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        name.to_string()
+    }
+}
+
+fn existing_tool(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Locate a bundled tool next to the app (`tools/<name>` or the app folder),
+/// then fall back to `PATH`.
+pub fn resolve_tool(name: &str) -> Option<PathBuf> {
+    let env_name = name.to_ascii_uppercase();
+    if let Some(value) = std::env::var_os(&env_name) {
+        let path = PathBuf::from(value);
+        if path.components().count() > 1 || path.is_file() {
+            return existing_tool(&path).or(Some(path));
+        }
+        if let Some(found) = find_tool(&path.to_string_lossy()) {
+            return Some(found);
+        }
+    }
+    let file = tool_file_name(name);
+    if let Ok(exe) = std::env::current_exe() {
+        let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+        for candidate in [
+            dir.join("tools").join(&file),
+            dir.join(&file),
+            dir.join("..").join("tools").join(&file),
+        ] {
+            if let Some(found) = existing_tool(&candidate) {
+                return Some(found);
+            }
+        }
+    }
+    if let Ok(dir) = std::env::current_dir() {
+        if let Some(found) = existing_tool(&dir.join("tools").join(&file)) {
+            return Some(found);
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tools")
+            .join(&file);
+        if let Some(found) = existing_tool(&dev) {
+            return Some(found);
+        }
+    }
+    find_tool(name)
+}
+
+pub fn find_tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let candidates = [tool_file_name(name), name.to_string()];
+    for dir in std::env::split_paths(&path) {
+        for candidate in &candidates {
+            let p = dir.join(candidate);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn ffmpeg() -> PathBuf {
+    resolve_tool("ffmpeg").unwrap_or_else(|| PathBuf::from(tool_file_name("ffmpeg")))
+}
+
+pub fn ffprobe() -> PathBuf {
+    resolve_tool("ffprobe").unwrap_or_else(|| PathBuf::from(tool_file_name("ffprobe")))
+}
+
+pub fn tsmuxer() -> PathBuf {
+    resolve_tool("tsmuxer").unwrap_or_else(|| PathBuf::from(tool_file_name("tsmuxer")))
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolReport {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    pub tsmuxer: PathBuf,
+    pub issues: Vec<String>,
+}
+
+impl ToolReport {
+    pub fn ok(&self) -> bool {
+        self.issues.is_empty()
+    }
+}
+
+/// Check that ffmpeg/ffprobe are available and have the codecs this version
+/// needs. Uses the same bundled-first lookup as encoding.
+pub fn check_tools() -> ToolReport {
+    let ffmpeg = ffmpeg();
+    let ffprobe = ffprobe();
+    let tsmuxer_path = tsmuxer();
+    let mut issues = Vec::new();
+    let mut probe_cmd = Command::new(&ffprobe);
+    probe_cmd.arg("-version");
+    hide_console(&mut probe_cmd);
+    match probe_cmd.output() {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => issues.push(format!(
+            "ffprobe failed ({}): {}",
+            ffprobe.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(err) => issues.push(format!("ffprobe not found ({}): {err}", ffprobe.display())),
+    }
+    let mut enc_cmd = Command::new(&ffmpeg);
+    enc_cmd.args(["-hide_banner", "-encoders"]);
+    hide_console(&mut enc_cmd);
+    match enc_cmd.output() {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for encoder in ["libx264", "ac3"] {
+                if !text.lines().any(|line| {
+                    line.split_whitespace()
+                        .nth(1)
+                        .is_some_and(|name| name == encoder)
+                }) {
+                    issues.push(format!("ffmpeg has no {encoder} encoder"));
+                }
+            }
+        }
+        Ok(output) => issues.push(format!(
+            "ffmpeg failed ({}): {}",
+            ffmpeg.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(err) => issues.push(format!("ffmpeg not found ({}): {err}", ffmpeg.display())),
+    }
+    let mut tsmuxer_cmd = Command::new(&tsmuxer_path);
+    tsmuxer_cmd.arg("--version");
+    hide_console(&mut tsmuxer_cmd);
+    match tsmuxer_cmd.output() {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => issues.push(format!(
+            "tsmuxer failed ({}): {}",
+            tsmuxer_path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(err) => issues.push(format!(
+            "tsmuxer not found ({}): {err}. Install tsMuxer with `tsmuxer` on PATH, or place tsmuxer.exe in the app's tools folder.",
+            tsmuxer_path.display()
+        )),
+    }
+    ToolReport {
+        ffmpeg,
+        ffprobe,
+        tsmuxer: tsmuxer_path,
+        issues,
+    }
+}
+
+/// Run a command that writes ffmpeg `-progress pipe:1` lines to stdout.
+/// The child is killed if the reporter's cancel flag is set.
+pub fn run_ffmpeg(
+    cmd: &mut Command,
+    what: &str,
+    duration: f64,
+    reporter: &Reporter,
+    label: &str,
+    base: f32,
+    span: f32,
+) -> Result<()> {
+    reporter.check_cancel()?;
+    hide_console(cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to start {what}: {cmd:?}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stderr_text = Arc::new(Mutex::new(String::new()));
+    let stderr_buf = Arc::clone(&stderr_text);
+    let err_thread = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        if let Some(stderr) = stderr {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let mut guard = stderr_buf.lock().unwrap();
+                guard.push_str(&line);
+                guard.push('\n');
+            }
+        }
+    });
+    let (progress_tx, progress_rx) = mpsc::channel::<f32>();
+    let out_thread = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        if let Some(stdout) = stdout {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(value) = line.strip_prefix("out_time_us=") {
+                    if let Ok(us) = value.trim().parse::<i64>() {
+                        if us >= 0 && duration > 0.0 {
+                            let _ = progress_tx.send((us as f64 / 1_000_000.0 / duration) as f32);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let status = loop {
+        if reporter.cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_thread.join();
+            let _ = err_thread.join();
+            bail!("build cancelled");
+        }
+        while let Ok(fraction) = progress_rx.try_recv() {
+            reporter.progress(base + span * fraction.clamp(0.0, 1.0), label);
+        }
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => std::thread::sleep(Duration::from_millis(80)),
+        }
+    };
+    let _ = out_thread.join();
+    let _ = err_thread.join();
+    while let Ok(fraction) = progress_rx.try_recv() {
+        reporter.progress(base + span * fraction.clamp(0.0, 1.0), label);
+    }
+    if !status.success() {
+        let err = stderr_text.lock().unwrap().clone();
+        bail!(
+            "{what} failed with {status}: {}\n{}",
+            cmd_debug(cmd),
+            err.trim()
+        );
+    }
+    Ok(())
+}
+
+pub fn ensure_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path)
+        .with_context(|| format!("could not create directory {}", path.display()))
+}
+
+pub fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        ensure_dir(parent)?;
+    }
+    std::fs::copy(from, to)
+        .with_context(|| format!("could not copy {} to {}", from.display(), to.display()))?;
+    Ok(())
+}
+
+/// Hard-link when the files are on the same filesystem (fast for a large
+/// cached title), otherwise copy.
+pub fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        ensure_dir(parent)?;
+    }
+    if to.exists() {
+        let _ = std::fs::remove_file(to);
+    }
+    match std::fs::hard_link(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => copy_file(from, to),
+    }
+}
+
+pub fn sanitize_clip_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else if ch.is_whitespace() {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "disc".to_string()
+    } else {
+        out
+    }
+}
+
+pub fn relative_to(base: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+pub fn fmt_time(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+pub fn parse_fps(s: &str) -> Result<(u32, u32)> {
+    let (num, den) = s
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("fps must look like 24000/1001"))?;
+    let num: u32 = num.trim().parse()?;
+    let den: u32 = den.trim().parse()?;
+    if num == 0 || den == 0 {
+        bail!("fps numerator and denominator must be positive");
+    }
+    Ok((num, den))
+}

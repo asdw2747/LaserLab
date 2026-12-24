@@ -1,0 +1,17 @@
+/target
+/dist
+/vendor
+/out
+/work
+/samples/**/out
+/samples/**/out.iso
+/samples/**/out-*
+/samples/**/out-*.iso
+/samples/**/.cache
+/samples/**/.work
+/samples/**/.*-cache
+/samples/**/feature.mp4
+/samples/**/background.png
+/samples/**/music.ac3
+*.log
+.DS_Store

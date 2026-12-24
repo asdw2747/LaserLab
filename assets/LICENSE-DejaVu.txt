@@ -1,0 +1,6 @@
+DejaVu fonts are released under a free license based on the Bitstream Vera
+license. The complete license text is in packaging/DEJAVU-LICENSE.txt and is
+also included in Windows packages as LICENSES/DEJAVU-LICENSE.txt.
+
+The font files in this directory are unmodified copies of DejaVu Sans and
+DejaVu Sans Bold.

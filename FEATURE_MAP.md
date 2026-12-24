@@ -1,0 +1,121 @@
+# LaserLab Feature Map
+
+**Status: early preview (0.1.0).** LaserLab has not been published on GitHub
+yet. This file tracks what is implemented, what has been validated on real
+players, and what remains to be built.
+
+Legend:
+
+- **Done** — implemented and covered by automated tests/smoke checks.
+- **Hardware-validated** — confirmed by playback on physical Blu-ray players.
+- **Needs hardware validation** — implemented and software-verified, but not yet
+  checked on physical players/receivers.
+- **Planned** — not implemented yet.
+
+## 1. Core Blu-ray authoring
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| HDMV-only authoring (no Java/BD-J) | Done + Hardware-validated | Original menu/Play/Scenes pipeline validated on Samsung BD-J6300, Samsung UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420. |
+| 1080p / 720p H.264 | Done + Hardware-validated | 23.976, 24, 25, and 29.97 fps; 25/29.97 at 1080p use fake-interlaced BD-compatible settings. |
+| Title `.m2ts` multiplexing with tsMuxeR | Done + Hardware-validated | FFmpeg produces raw elementary streams; tsMuxeR writes the Blu-ray transport stream. Full-length movie with DTS-HD MA passed hardware playback. |
+| `index.bdmv`, `MovieObject.bdmv`, MPLS, CLPI | Done + Hardware-validated | Rust-authored navigation and clip metadata. |
+| Native UDF 2.50 ISO writer | Done | Pure Rust, no Python/`udfkit` dependency. |
+| BDMV staging and atomic output swap | Done | Failed/cancelled rebuilds leave the previous output intact. |
+| Multi-title discs and title-list menu | Done | Up to 9 titles. Needs hardware validation for the new templates/branding. |
+| 4K UHD Blu-ray (HEVC, HDR10/HLG/Dolby Vision) | Planned | Requires 2160p pipeline, HDR handling, and AACS licensing considerations. |
+| 3D Blu-ray / MVC | Planned | Not started. |
+| 50/60 fps, interlaced sources, deinterlacing | Planned | Current fps set is limited and source handling assumes 8-bit SDR progressive-compatible input. |
+| Multi-angle / seamless branching playlists | Planned | Playlists are currently one play item per title. |
+
+## 2. Audio
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| AC-3 copy/encode | Done + Hardware-validated | Hardware playback exercised in earlier discs; smoke tests cover copy and encode. |
+| DTS / DTS-HD MA/HR copy | Done + Hardware-validated | Full-length DTS-HD MA playback validated. DTS-HD HR and plain DTS still need explicit player coverage. |
+| TrueHD/Atmos copy with generated AC-3 core | Done, needs hardware validation | Correct `0xFD 0x76/0x72` framing and bit-exact TrueHD verified in software. |
+| E-AC-3 copy/encode | Done, needs hardware validation | Software/bit-exact checks pass; player/receiver validation pending. |
+| LPCM encoding (16/24-bit, multichannel) | Done, needs hardware validation | Lossless fallback path; multichannel LPCM playback pending hardware test. |
+| DTS encode | Done | Core DTS encode path exists; quality tuning possible. |
+| Audio delay/trim, gains, custom downmix | Planned | Auto fallback downmixes only when a codec limit is exceeded. |
+| Explicit default-audio-track selection | Planned | Player/order behavior could be made user-configurable. |
+| Audio/subtitle setup menu page | Planned | Currently relies on player remote Audio/Subtitle buttons. |
+
+## 3. Subtitles and captions
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| PGS `.sup` import | Done + Hardware-validated | Earlier hardware test disc used imported PGS subtitles. |
+| SRT → PGS authoring | Done, needs hardware validation | Pure Rust PGS writer with bundled DejaVu Sans, wrapping, multi-line cues, anti-aliased outlines, palette/RLE, 720p/1080p, top/middle/bottom positions, margins, and colors. FFmpeg/tsMuxeR/Wine checks pass. |
+| Subtitle style controls | Done | Font size, position, outline, margin, text color, outline color; GUI + TOML. |
+| Subtitle preview in the editor | Planned | GUI currently has no rendered subtitle preview frame. |
+| Bold/italic/font selection | Planned | Formatting tags are stripped; bundled regular DejaVu Sans is used for rendering. |
+| Overlapping SRT cues | Planned | Currently rejected with a clear validation error; future options could merge, split, or shift them. |
+| Timing offset / stretch, per-cue positioning | Planned | Track-wide timing offset and SRT position tags (`{\an8}`, etc.) are not implemented. |
+| Forced subtitle flag / SDH styling | Planned | No forced flag or closed-caption styling support yet. |
+| ASS/SSA and WebVTT input | Planned | Only `.srt` and PGS `.sup` are supported. |
+| Large-SRT progress/cancel | Planned | Conversion is fast for normal files; very large subtitle files would benefit from progress and cancellation inside the encoder. |
+
+## 4. Menus and navigation
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Six menu templates | Done, needs hardware validation | Classic, Minimal, Cinema, Noir, Ocean, Forest. New templates/branding not yet burned to hardware. |
+| Menu branding overrides | Done, needs hardware validation | Accent/heading colors, background dimming, heading scale, button radius; responsive heading and button fitting. |
+| Scenes menu with thumbnails | Done + Hardware-validated | Original grid validated on hardware; new template layouts pending hardware check. |
+| Visual scene/timeline editor | Done | Draggable timeline markers, cached thumbnails, ±1s nudges, add/remove/sort, auto chapters, inline validation. |
+| Background picture + menu music | Done + Hardware-validated | Original pipeline validated; new templates pending check. |
+| Still HDMV menus | Done + Hardware-validated | Stops after the menu clip instead of running an infinite VM loop. |
+| Custom layout / button editor | Planned | Layouts are template-driven; no drag-and-drop button positioning yet. |
+| Per-title backgrounds/styles | Planned | Menu settings are currently project-wide. |
+| Motion/animated menus, looping/fades | Planned | Menus are still-image clips with optional music. |
+| More than 9 scenes/titles (pagination) | Planned | Current HDMV limits: 9 titles, 9 scenes/title, 8 audio tracks, 8 subtitle tracks. |
+| Chapter/scene names and custom thumbnails | Planned | Scenes are shown as “Scene N” with automatic thumbnails. |
+
+## 5. Editor and workflow
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Desktop GUI (New/Open/Save/Save As) | Done | Native file pickers, probing, validation, previews, progress, cancellation. |
+| Menu previews | Done | Main, Scenes, and title-list previews refresh after edits settle. |
+| Scene thumbnail cache | Done | Background worker avoids blocking the UI. |
+| Undo/redo, editor keyboard shortcuts | Planned | No undo stack yet. |
+| Autosave, recent projects, crash recovery | Planned | Not implemented. |
+| Cache management UI and disk-space checks | Planned | `.out-cache/` is managed automatically, but there is no cleanup/size UI. |
+| Burning integration | Deferred | ImgBurn is intentionally the recommended burning step. |
+| Batch/queue CLI builds | Planned | CLI builds one project at a time. |
+
+## 6. Platforms, packaging, and release
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Windows portable ZIP with bundled tools | Done | FFmpeg 9.1, tsMuxeR 2.7.0, licenses, and README included; Wine smoke-tested. |
+| Linux source build + release binaries | Done | Requires FFmpeg/FFprobe and tsMuxeR on PATH. |
+| Portable Linux packaging (AppImage/deb/tar) | Planned | No packaged Linux release artifact yet. |
+| macOS build and packaging | Planned | Not tested/packaged. |
+| Windows installer and code signing | Planned | Current distribution is a portable ZIP. |
+| DejaVu font license in package | Done | Full license and notice included in `LICENSES/`. |
+| GitHub publication, CI, tagged releases | Planned | Repository has not been published yet. |
+| Localization and accessibility | Planned | UI is English-only; keyboard navigation/accessibility review pending. |
+
+## 7. Testing and validation
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Unit tests | Done | Rust tests cover project validation, HDMV bits, audio planning, PGS/SRT, layout/theme fitting, UDF, etc. |
+| Smoke scripts | Done | `smoke.sh`, `smoke-features.sh`, `smoke-audio.sh`, `smoke-menus.sh`, `smoke-subtitles.sh`. |
+| Release check script | Done | `scripts/release-check.sh` runs formatting, tests, and all smoke scripts. |
+| Hardware matrix for new features | Planned | Validate SRT→PGS rendering/switching and new templates/branding on the four known players. |
+| Audio hardware matrix | Planned | TrueHD/Atmos, E-AC-3, DTS-HD HR, and multichannel LPCM on receivers/players. |
+| Stress/fuzz testing | Planned | Large projects, long subtitles, malformed inputs, disk-full/IO errors. |
+
+## Current known limitations
+
+- Early-stage 0.1.0 software; project formats and behavior may change.
+- HDMV only: no BD-J, no Java applications, no UHD/HDR, no 3D.
+- Still menus only; no motion menus, popup menus, or in-menu audio/subtitle pages.
+- Up to 9 titles, 9 scenes per title, 8 audio tracks, and 8 subtitle tracks.
+- SRT authoring supports plain text styling only (tags stripped); overlapping cues are rejected.
+- Burning is external via ImgBurn.
+- Hardware validation is still pending for SRT-authored PGS and several audio formats.

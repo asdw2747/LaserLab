@@ -1,0 +1,96 @@
+LaserLab 0.1.0 (Windows portable, early preview)
+================================================
+
+EARLY PREVIEW: LaserLab has not been published on GitHub yet and is still
+under active development. Features, project formats, and disc output may
+change. Test discs on your own players and keep backups before relying on it.
+
+Start the app by running "LaserLab.exe".
+No installation and no separate FFmpeg or tsMuxeR install is required:
+ffmpeg.exe, ffprobe.exe, and tsmuxer.exe are included in the tools folder.
+
+Quick start
+-----------
+1. Run "LaserLab.exe".
+2. On the left, choose a video for the current title ("Choose video").
+   1080p and 720p output are supported (select Resolution under Encoding).
+3. Edit scenes with the visual timeline and scene cards (drag markers or type
+   times; use -1s/+1s, + Add scene, Remove, Sort times, or Auto chapters).
+4. Add more titles with "+ Add title". When there is more than one title,
+   the disc's first menu is a title list; each title gets its own Play and
+   Scenes menus.
+5. Add one or more audio tracks (source stream, 3-letter language, mode:
+   Auto / Copy passthrough / Convert, target codec/bitrate when converting).
+   Auto copies compatible AC-3/E-AC-3/DTS/TrueHD bitstreams unchanged; FLAC/PCM
+   convert losslessly to LPCM, and AAC/Opus/etc. convert to multichannel AC-3.
+   Add subtitles per title: choose a .sup file (used unchanged) or a UTF-8 .srt
+   file (converted to PGS during the build). For SRT tracks, adjust font size,
+   position, outline, margin, and text/outline colors.
+6. Pick a menu template (Classic, Minimal, Cinema, Noir, Ocean, or Forest), a
+   background picture and optional background music, and edit menu
+   headings/subtitles. Optionally override the accent color, heading color,
+   background dim, heading scale, and button corner radius under "Menu
+   styling"; "Reset styling to template defaults" clears those overrides.
+7. Choose an output folder.
+8. The preview refreshes after edits settle; you can also click "Refresh
+   preview" to see the main and Scenes menus (and title list).
+9. Click "Build BDMV + ISO". The build log and progress appear at the bottom;
+   Cancel stops an encode in progress.
+10. Burn the completed .iso with ImgBurn (UDF 2.50 is built into the image) or
+    use the BDMV folder directly.
+
+Disc features
+-------------
+- 1080p or 720p H.264 video; passthrough for AC-3, E-AC-3, DTS/DTS-HD,
+  TrueHD/Atmos with tsMuxeR Blu-ray primary-audio PES framing; lossless LPCM
+  and multichannel AC-3/E-AC-3/DTS fallbacks
+- Up to 9 titles, each with up to 9 scene buttons
+- Visual timeline/scene editor with thumbnails, draggable markers, and inline
+  validation (scene times at least 0.25s apart and before the title end)
+- Up to 8 audio tracks and 8 PGS subtitle tracks per title
+- Subtitles: import existing PGS .sup files unchanged, or convert UTF-8 .srt
+  files to PGS at build time with wrapping, multi-line cues, outlines, position,
+  margin, and color styling
+- Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
+- Menu styling overrides: accent color, heading color, background dim, heading
+  scale, and button corner radius
+- Audio/subtitle selection is done with the Blu-ray player's remote buttons;
+  imported subtitles start in the off state on most players.
+- Software-verified but pending hardware validation: SRT-to-PGS authored
+  subtitles, new menu templates/branding, TrueHD/Atmos, E-AC-3, DTS-HD HR, and
+  multichannel LPCM.
+- Still menus are used (no infinite VM loop) for broad Blu-ray player support.
+
+Projects
+--------
+"Save" writes a project.toml that can be reopened with "Open...".
+Older single-title project files still open and are saved in the newer
+multi-title format. Moving a project with a saved absolute path still works;
+keep video/background/music/subtitle files at their saved paths.
+
+Command line
+------------
+The folder also contains laserlab.exe for scripting:
+  laserlab.exe init mydisc
+  laserlab.exe build mydisc\project.toml --iso
+  laserlab.exe check mydisc\project.toml
+  laserlab.exe --help
+
+Troubleshooting
+---------------
+- If the app reports missing tools, make sure the "tools" folder is next
+  to "LaserLab.exe" and contains ffmpeg.exe, ffprobe.exe, and
+  tsmuxer.exe. tsMuxeR can also be installed on PATH if preferred.
+- If a build fails, the status line and log show the reason. Existing completed
+  output is left untouched until the new build succeeds.
+- Video files are encoded once and cached in a hidden folder next to the
+  output folder; later menu/chapter changes reuse the cached title encode.
+- For 720p, the menu graphics/IG coordinates and video are authored at
+  1280x720; use the matching output resolution for all titles in the project.
+
+License
+-------
+LaserLab is MIT licensed. Bundled FFmpeg is GPLv3; bundled tsMuxeR is
+Apache-2.0. Menu and subtitle rendering use the embedded DejaVu Sans fonts,
+distributed under the Bitstream Vera/DejaVu license. See the LICENSES folder
+for full license texts and notices.
