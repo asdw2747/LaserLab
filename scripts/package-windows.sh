@@ -44,7 +44,7 @@ STAGE="$ROOT/dist/LaserLab"
 ZIP="$ROOT/dist/LaserLab-${VERSION}-win64.zip"
 mkdir -p "$ROOT/dist"
 rm -rf "$STAGE"
-rm -f "$ZIP" "$ZIP.sha256" "$ROOT/dist/LaserLab-${VERSION}-checksums.txt"
+rm -f "$ZIP" "$ZIP.sha256"
 mkdir -p "$STAGE/tools" "$STAGE/LICENSES"
 cp "$GUI_EXE" "$STAGE/LaserLab.exe"
 cp "$CLI_EXE" "$STAGE/laserlab.exe"
@@ -104,34 +104,9 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
 PY
 fi
 
-if command -v sha256sum >/dev/null 2>&1; then
-  SHA256="$(sha256sum "$ZIP" | awk '{print $1}')"
-  MD5="$(md5sum "$ZIP" | awk '{print $1}')"
-elif command -v shasum >/dev/null 2>&1; then
-  SHA256="$(shasum -a 256 "$ZIP" | awk '{print $1}')"
-  MD5="$(md5sum "$ZIP" 2>/dev/null | awk '{print $1}' || true)"
-else
-  SHA256="$(python3 - "$ZIP" <<'PY'
-import hashlib, sys
-print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())
-PY
-)"
-  MD5="$(python3 - "$ZIP" <<'PY'
-import hashlib, sys
-print(hashlib.md5(open(sys.argv[1], 'rb').read()).hexdigest())
-PY
-)"
-fi
-ZIP_NAME="$(basename "$ZIP")"
-printf '%s  %s\n' "$SHA256" "$ZIP_NAME" > "$ZIP.sha256"
-{
-  printf 'SHA256  %s  %s\n' "$SHA256" "$ZIP_NAME"
-  printf 'MD5     %s  %s\n' "$MD5" "$ZIP_NAME"
-} > "$ROOT/dist/LaserLab-${VERSION}-checksums.txt"
+"$ROOT/scripts/write-release-checksums.sh"
 
 echo "Portable package: $ZIP"
 ls -lh "$ZIP"
-echo "SHA256: $SHA256"
-echo "MD5:    $MD5"
 echo "Checksums: $ZIP.sha256"
 echo "           $ROOT/dist/LaserLab-${VERSION}-checksums.txt"

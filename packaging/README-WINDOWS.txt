@@ -1,9 +1,9 @@
 LaserLab 0.1.0 (Windows portable, early preview)
 ================================================
 
-EARLY PREVIEW: LaserLab has not been published on GitHub yet and is still
-under active development. Features, project formats, and disc output may
-change. Test discs on your own players and keep backups before relying on it.
+EARLY PREVIEW: LaserLab is published as an early preview and is still under
+active development. Features, project formats, and disc output may change.
+Test discs on your own players and keep backups before relying on it.
 
 Start the app by running "LaserLab.exe".
 No installation and no separate FFmpeg or tsMuxeR install is required:

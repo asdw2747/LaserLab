@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.1.0) and has not yet been published on GitHub.
+preview stage (0.1.0) and is published on GitHub as an early preview.
 
 ## 0.1.0 - 2026-12-24 (initial early-preview baseline)
 
@@ -50,6 +50,8 @@ Initial baseline of LaserLab (formerly developed under the working name
 - CLI with `init`, `build`, `info`, `check`, `diagnostic`, and `gui` commands.
 - Portable Windows ZIP with bundled FFmpeg 9.1 and tsMuxeR 2.7.0, MIT/FFmpeg/
   tsMuxeR/DejaVu license files, and checksum manifest.
+- Portable Linux x86_64 AppImage with bundled static FFmpeg/FFprobe (GPL build N-130659-g2e805fa820) and
+  tsMuxeR 2.7.0, CLI/GUI launcher, licenses, and checksums.
 - Windows GUI subsystem build with icon/version resources.
 
 ### Validation status

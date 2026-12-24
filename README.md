@@ -1,7 +1,7 @@
 # LaserLab
 
-**Early preview (0.1.0).** LaserLab has not been published on GitHub yet and is
-under active development. Features, project-file options, generated disc
+**Early preview (0.1.0).** LaserLab is published as an early preview and is
+still under active development. Features, project-file options, generated disc
 layouts, and packaging may still change. Test discs on your own players and
 keep backups before relying on a build.
 
@@ -168,6 +168,23 @@ clips in `out/.work`. Title encodes use FFmpeg for raw elementary streams
 tsMuxeR for Blu-ray `.m2ts` multiplexing; raw intermediates live temporarily
 inside `.out-cache/` and are removed after the title clip is muxed.
 
+## Linux AppImage
+
+Build a portable x86_64 AppImage (requires `appimagetool` plus `curl`, `tar`,
+`xz`, and `unzip`):
+
+```bash
+./scripts/package-appimage.sh
+```
+
+This produces `dist/LaserLab-<version>-x86_64.AppImage`. The AppImage bundles
+the GUI and CLI plus static FFmpeg/FFprobe (GPL build N-130659-g2e805fa820) and tsMuxeR 2.7.0, with full
+license files under `usr/share/doc/laserlab/licenses`. Running it without
+arguments opens the GUI; passing a CLI command (`--version`, `init`, `build`,
+`info`, `check`, `diagnostic`, `gui`, `--help`) runs the CLI using the bundled
+tools. No system FFmpeg/tsMuxeR is required; a Linux desktop/OpenGL session is
+needed for the GUI. If FUSE is unavailable, use `--appimage-extract-and-run`.
+
 ## Windows portable build
 
 Build the ZIP (from Linux or Windows with the `x86_64-pc-windows-gnu` target
@@ -182,7 +199,7 @@ This produces:
 ```text
 dist/LaserLab-<version>-win64.zip
 dist/LaserLab-<version>-win64.zip.sha256
-dist/LaserLab-<version>-checksums.txt
+dist/LaserLab-<version>-checksums.txt   # covers all built release archives
 ```
 
 containing:

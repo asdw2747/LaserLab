@@ -1,8 +1,8 @@
 # LaserLab Feature Map
 
-**Status: early preview (0.1.0).** LaserLab has not been published on GitHub
-yet. This file tracks what is implemented, what has been validated on real
-players, and what remains to be built.
+**Status: early preview (0.1.0).** LaserLab is published as an early preview
+on GitHub. This file tracks what is implemented, what has been validated on
+real players, and what remains to be built.
 
 Legend:
 
@@ -91,12 +91,14 @@ Legend:
 | Area | Status | Notes |
 | --- | --- | --- |
 | Windows portable ZIP with bundled tools | Done | FFmpeg 9.1, tsMuxeR 2.7.0, licenses, and README included; Wine smoke-tested. |
-| Linux source build + release binaries | Done | Requires FFmpeg/FFprobe and tsMuxeR on PATH. |
-| Portable Linux packaging (AppImage/deb/tar) | Planned | No packaged Linux release artifact yet. |
+| Linux AppImage (x86_64) | Done | Bundles GUI/CLI, static FFmpeg/FFprobe (N-130659-g2e805fa820), tsMuxeR 2.7.0, and license files. Requires a desktop/OpenGL session for the GUI. |
+| Linux source build | Done | Requires FFmpeg/FFprobe and tsMuxeR on PATH. |
+| Other Linux packages (.deb/tar/Flatpak) | Planned | AppImage is the current packaged Linux artifact. |
 | macOS build and packaging | Planned | Not tested/packaged. |
 | Windows installer and code signing | Planned | Current distribution is a portable ZIP. |
 | DejaVu font license in package | Done | Full license and notice included in `LICENSES/`. |
-| GitHub publication, CI, tagged releases | Planned | Repository has not been published yet. |
+| GitHub publication and v0.1.0 tag | Done | Public repository at https://github.com/asdw2747/LaserLab with release assets. |
+| GitHub Actions CI and automated releases | Planned | Release builds are currently produced by local scripts. |
 | Localization and accessibility | Planned | UI is English-only; keyboard navigation/accessibility review pending. |
 
 ## 7. Testing and validation
