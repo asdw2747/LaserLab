@@ -92,7 +92,7 @@ impl MenuTemplate {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Project {
     pub name: String,
     pub output: PathBuf,
@@ -104,7 +104,7 @@ pub struct Project {
     pub titles: Vec<TitleConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct TitleConfig {
     pub name: String,
     pub video: PathBuf,
@@ -239,7 +239,7 @@ impl AudioCodec {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AudioTrackConfig {
     #[serde(default)]
     pub source: usize,
@@ -265,7 +265,7 @@ impl AudioTrackConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct SubtitleTrackConfig {
     pub file: PathBuf,
     #[serde(default = "default_language")]
@@ -346,7 +346,27 @@ fn default_language() -> String {
     "eng".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct MenuLayoutOverrides {
+    /// Optional main-menu button rectangles in 1080p logical pixels: `[x, y, w, h]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<[u16; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenes: Option<[u16; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titles: Option<[u16; 4]>,
+    /// Optional Scenes-menu Back button rectangle: `[x, y, w, h]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<[u16; 4]>,
+}
+
+impl MenuLayoutOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.play.is_none() && self.scenes.is_none() && self.titles.is_none() && self.back.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MenuConfig {
     pub background: Option<PathBuf>,
     pub music: Option<PathBuf>,
@@ -369,6 +389,9 @@ pub struct MenuConfig {
     /// Optional button corner radius override in logical pixels (0-40).
     #[serde(default)]
     pub button_radius: Option<u8>,
+    /// Optional custom button positions (1080p logical coordinates).
+    #[serde(default)]
+    pub layout: MenuLayoutOverrides,
 }
 
 impl MenuConfig {
@@ -388,6 +411,25 @@ impl MenuConfig {
                 bail!("menu button_radius must be between 0 and 40");
             }
         }
+        for (name, rect) in [
+            ("play", self.layout.play),
+            ("scenes", self.layout.scenes),
+            ("titles", self.layout.titles),
+            ("back", self.layout.back),
+        ] {
+            if let Some([x, y, w, h]) = rect {
+                if w < 40 || h < 24 {
+                    bail!(
+                        "menu layout {name} button must be at least 40x24 logical pixels; got {w}x{h}"
+                    );
+                }
+                if x as u32 + w as u32 > 1920 || y as u32 + h as u32 > 1080 {
+                    bail!(
+                        "menu layout {name} button [{x}, {y}, {w}, {h}] must stay inside the 1920x1080 frame"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -405,11 +447,12 @@ impl Default for MenuConfig {
             background_dim: None,
             heading_scale: None,
             button_radius: None,
+            layout: MenuLayoutOverrides::default(),
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct EncodingConfig {
     /// e.g. "24000/1001", "25/1", "30000/1001"
     pub fps: Option<String>,
@@ -497,6 +540,31 @@ impl Project {
         let text = toml::to_string_pretty(self)?;
         std::fs::write(path, text)
             .with_context(|| format!("could not write project {}", path.display()))
+    }
+
+    /// Resolve relative media paths against `base` for standalone snapshots such
+    /// as autosave recovery.
+    pub fn absolutize_paths(&mut self, base: &Path) {
+        fn nonempty(base: &Path, path: &Path) -> PathBuf {
+            if path.as_os_str().is_empty() {
+                PathBuf::new()
+            } else {
+                absolutize(base, path)
+            }
+        }
+        self.output = nonempty(base, &self.output);
+        if let Some(path) = &self.menu.background {
+            self.menu.background = Some(nonempty(base, path));
+        }
+        if let Some(path) = &self.menu.music {
+            self.menu.music = Some(nonempty(base, path));
+        }
+        for title in &mut self.titles {
+            title.video = nonempty(base, &title.video);
+            for subtitle in &mut title.subtitles {
+                subtitle.file = nonempty(base, &subtitle.file);
+            }
+        }
     }
 
     fn normalize(&mut self, base: &Path) -> Result<()> {
@@ -734,6 +802,7 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             background_dim: None,
             heading_scale: None,
             button_radius: None,
+            layout: MenuLayoutOverrides::default(),
         },
         encoding: EncodingConfig {
             fps: Some("24000/1001".to_string()),
@@ -852,6 +921,8 @@ fps = "24000/1001"
         p.menu.background_dim = Some(0.35);
         p.menu.heading_scale = Some(1.2);
         p.menu.button_radius = Some(24);
+        p.menu.layout.play = Some([100, 200, 500, 90]);
+        p.menu.layout.back = Some([810, 960, 300, 64]);
         p.menu.validate_branding().unwrap();
         let path = dir.path().join("project.toml");
         p.save(&path).unwrap();
@@ -862,6 +933,8 @@ fps = "24000/1001"
         assert_eq!(loaded.menu.background_dim, Some(0.35));
         assert_eq!(loaded.menu.heading_scale, Some(1.2));
         assert_eq!(loaded.menu.button_radius, Some(24));
+        assert_eq!(loaded.menu.layout.play, Some([100, 200, 500, 90]));
+        assert_eq!(loaded.menu.layout.back, Some([810, 960, 300, 64]));
 
         p.menu.background_dim = Some(1.0);
         assert!(p.menu.validate_branding().is_err());
@@ -870,6 +943,11 @@ fps = "24000/1001"
         assert!(p.menu.validate_branding().is_err());
         p.menu.heading_scale = None;
         p.menu.button_radius = Some(41);
+        assert!(p.menu.validate_branding().is_err());
+        p.menu.button_radius = None;
+        p.menu.layout.play = Some([1800, 100, 500, 90]);
+        assert!(p.menu.validate_branding().is_err());
+        p.menu.layout.play = Some([100, 100, 10, 10]);
         assert!(p.menu.validate_branding().is_err());
     }
 
@@ -897,6 +975,33 @@ fps = "24000/1001"
         assert_eq!(p.menu.background_dim, None);
         assert_eq!(p.menu.heading_scale, None);
         assert_eq!(p.menu.button_radius, None);
+    }
+
+    #[test]
+    fn absolutize_paths_resolves_media_for_autosave_snapshots() {
+        let mut p = project(vec![0.0]);
+        p.output = PathBuf::from("out");
+        p.titles[0].video = PathBuf::from("clips/movie.mp4");
+        p.titles[0]
+            .subtitles
+            .push(SubtitleTrackConfig::new("subs/en.srt", "eng"));
+        p.menu.background = Some(PathBuf::from("bg.png"));
+        p.menu.music = Some(PathBuf::from("music.ac3"));
+        p.absolutize_paths(Path::new("/work/project"));
+        assert_eq!(p.output, PathBuf::from("/work/project/out"));
+        assert_eq!(
+            p.titles[0].video,
+            PathBuf::from("/work/project/clips/movie.mp4")
+        );
+        assert_eq!(
+            p.titles[0].subtitles[0].file,
+            PathBuf::from("/work/project/subs/en.srt")
+        );
+        assert_eq!(
+            p.menu.background,
+            Some(PathBuf::from("/work/project/bg.png"))
+        );
+        assert_eq!(p.menu.music, Some(PathBuf::from("/work/project/music.ac3")));
     }
 
     #[test]

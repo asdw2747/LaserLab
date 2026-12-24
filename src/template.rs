@@ -1,5 +1,5 @@
 use crate::imagegen::{Canvas, rounded_rect};
-use crate::project::{MenuConfig, MenuTemplate, OutputResolution};
+use crate::project::{MenuConfig, MenuLayoutOverrides, MenuTemplate, OutputResolution};
 use image::{RgbaImage, imageops};
 
 pub const LOGICAL_WIDTH: u32 = 1920;
@@ -583,6 +583,45 @@ pub fn title_list_layout(template: MenuTemplate, count: usize) -> TitleListLayou
             }
         }
     }
+}
+
+fn rect_from_override(value: [u16; 4]) -> Rect {
+    let [x, y, w, h] = value;
+    Rect { x, y, w, h }
+}
+
+/// Main-menu layout with optional user-positioned button rectangles.
+pub fn main_layout_with_overrides(
+    template: MenuTemplate,
+    has_titles: bool,
+    overrides: &MenuLayoutOverrides,
+) -> MainLayout {
+    let mut layout = main_layout(template, has_titles);
+    if let Some(rect) = overrides.play {
+        layout.play = rect_from_override(rect);
+    }
+    if let Some(rect) = overrides.scenes {
+        layout.scenes = rect_from_override(rect);
+    }
+    if layout.titles.is_some() {
+        if let Some(rect) = overrides.titles {
+            layout.titles = Some(rect_from_override(rect));
+        }
+    }
+    layout
+}
+
+/// Scenes-menu layout with an optional user-positioned Back button.
+pub fn scenes_layout_with_overrides(
+    template: MenuTemplate,
+    count: usize,
+    overrides: &MenuLayoutOverrides,
+) -> ScenesLayout {
+    let mut layout = scenes_layout(template, count);
+    if let Some(rect) = overrides.back {
+        layout.back = rect_from_override(rect);
+    }
+    layout
 }
 
 struct FittedBlock {
@@ -2212,5 +2251,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn layout_overrides_replace_template_rects() {
+        let overrides = MenuLayoutOverrides {
+            play: Some([100, 200, 500, 90]),
+            scenes: Some([700, 200, 500, 90]),
+            titles: Some([1300, 200, 500, 90]),
+            back: Some([800, 950, 320, 70]),
+        };
+        let main = main_layout_with_overrides(MenuTemplate::Classic, true, &overrides);
+        assert_eq!(main.play.w, 500);
+        assert_eq!(main.play.x, 100);
+        assert_eq!(main.scenes.x, 700);
+        assert_eq!(main.titles.unwrap().x, 1300);
+        let single = main_layout_with_overrides(MenuTemplate::Classic, false, &overrides);
+        assert!(single.titles.is_none());
+        let scenes = scenes_layout_with_overrides(MenuTemplate::Classic, 3, &overrides);
+        assert_eq!(scenes.back.x, 800);
+        assert_eq!(scenes.back.w, 320);
     }
 }

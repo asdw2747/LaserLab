@@ -3,6 +3,19 @@
 All notable changes to LaserLab are documented here. The project is in an early
 preview stage (0.1.0) and is published on GitHub as an early preview.
 
+## Unreleased
+
+### Editor and menu polish
+
+- Undo/redo history with toolbar buttons and keyboard shortcuts (`Ctrl+Z`,
+  `Ctrl+Y` / `Ctrl+Shift+Z`); changes are coalesced while dragging/typing.
+- Autosave to the user config folder with startup crash-recovery prompt.
+- Recent-projects menu persisted between sessions.
+- Keyboard scene nudging with `Alt+Left`/`Alt+Right` (±1s, Shift for ±0.1s).
+- Interactive menu layout editor: drag Play/Scenes/Titles buttons and the
+  Scenes Back button on the preview; positions stored under `[menu.layout]`.
+- Preview/layout refresh improvements and clearer autosave status.
+
 ## 0.1.0 - 2026-12-24 (initial early-preview baseline)
 
 Initial baseline of LaserLab (formerly developed under the working name

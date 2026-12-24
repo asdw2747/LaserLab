@@ -33,7 +33,11 @@ Quick start
    styling"; "Reset styling to template defaults" clears those overrides.
 7. Choose an output folder.
 8. The preview refreshes after edits settle; you can also click "Refresh
-   preview" to see the main and Scenes menus (and title list).
+   preview" to see the main and Scenes menus (and title list). Enable
+   "Edit button layout" to drag the Play/Scenes/Titles or Back buttons.
+   Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S save, autosave recovery, and the
+   Recent menu are available in the toolbar; Alt+Left/Right nudges the
+   selected scene by 1s (Shift = 0.1s).
 9. Click "Build BDMV + ISO". The build log and progress appear at the bottom;
    Cancel stops an encode in progress.
 10. Burn the completed .iso with ImgBurn (UDF 2.50 is built into the image) or

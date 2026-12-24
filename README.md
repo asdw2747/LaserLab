@@ -70,9 +70,11 @@ of implemented, hardware-validated, pending, and planned work.
 - **native UDF 2.50 ISO writer in Rust** (no Python `udfkit` or `genisoimage`
   dependency)
 - desktop editor (`laserlab-gui` / `LaserLab.exe`) with project
-  open/save, native file pickers, source probing, validation, template/resolution
-  selection, menu styling, visual scene editing, multi-title editing, SRT
-  subtitle styling, menu previews, live build log, progress and cancellation
+  open/save, recent projects, undo/redo, autosave crash recovery, native file
+  pickers, source probing, validation, template/resolution selection, menu
+  styling, interactive button-layout editing, visual scene editing, multi-title
+  editing, SRT subtitle styling, menu previews, live build log, progress and
+  cancellation
 - portable Windows ZIP packaging with bundled `ffmpeg.exe`, `ffprobe.exe`, and `tsmuxer.exe`
 
 Burning is intentionally left to ImgBurn (or another reliable burner): LaserLab
@@ -141,6 +143,23 @@ There is also a one-disc, multi-path playback diagnostic:
 ```bash
 cargo run --release -- diagnostic samples/demo/project.toml --iso
 ```
+
+## Editor shortcuts and layout editing
+
+- **Undo / Redo**: `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` (buttons are in the toolbar).
+- **Save**: `Ctrl+S`.
+- **Scene nudging**: select a scene, then `Alt+Left` / `Alt+Right` moves it by
+  1 second; add `Shift` for 0.1 second steps.
+- **Autosave**: unsaved edits are backed up to the LaserLab config folder after
+  a short idle delay; if the app closes unexpectedly, the next launch offers to
+  recover the autosaved project. Recent projects are listed under **Recent**.
+- **Button layout editor**: enable **Edit button layout** above the menu
+  preview, then drag the highlighted **Play**, **Scenes**, and **Titles**
+  buttons on the Main menu preview or the **Back** button on the Scenes menu
+  preview. **Reset button layout** removes custom positions. Title-list buttons
+  keep the automatic template grid, and dragging moves buttons without resizing
+  them. Custom positions are saved in 1080p logical coordinates under
+  `[menu.layout]` and apply to authored menus as well as previews.
 
 ## Tests
 
@@ -253,6 +272,13 @@ template = "cinema"        # classic | minimal | cinema | noir | ocean | forest
 # heading_scale = 1.0      # 0.75 to 1.35
 # button_radius = 8        # 0 to 40 pixels
 
+# Optional custom button positions in 1080p logical pixels [x, y, w, h]:
+# [menu.layout]
+# play = [750, 535, 420, 84]
+# scenes = [750, 645, 420, 84]
+# titles = [750, 755, 420, 84]
+# back = [810, 985, 300, 70]
+
 [encoding]
 fps = "24000/1001"
 resolution = "1080p"       # 1080p | 720p
@@ -327,8 +353,10 @@ chapters = [0.0, 30.0]
   `forest`.
 - Optional menu branding keys: `accent_color` and `heading_color` (`[r, g, b]`
   with 0–255 values), `background_dim` (0.0–0.75), `heading_scale`
-  (0.75–1.35), and `button_radius` (0–40). Invalid values are rejected before
-  building.
+  (0.75–1.35), and `button_radius` (0–40). Optional `[menu.layout]` keys
+  (`play`, `scenes`, `titles`, `back`) take `[x, y, w, h]` rectangles inside
+  the 1920×1080 logical frame (minimum 40×24). Invalid values are rejected
+  before building.
 - `resolution` is project-wide and supports `1080p` (1920x1080) and `720p`
   (1280x720).
 - `fps` supports 24000/1001, 24/1, 25/1 and 30000/1001. 25/29.97 at 1080p are

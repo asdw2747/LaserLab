@@ -39,7 +39,9 @@ Disc features
   encoding (hardware validation pending for several formats)
 - PGS .sup import and SRT-to-PGS subtitle authoring with styling
 - Six menu templates and menu styling overrides
-- Visual timeline/scene editor
+- Interactive button-layout editor (drag Play/Scenes/Titles and Back)
+- Visual timeline/scene editor with Alt+Left/Right scene nudging
+- Undo/redo (Ctrl+Z / Ctrl+Y), Ctrl+S, autosave recovery, and Recent projects
 - ISO output for burning with ImgBurn or another disc burner
 
 Hardware validation

@@ -67,7 +67,7 @@ Legend:
 | Visual scene/timeline editor | Done | Draggable timeline markers, cached thumbnails, ±1s nudges, add/remove/sort, auto chapters, inline validation. |
 | Background picture + menu music | Done + Hardware-validated | Original pipeline validated; new templates pending check. |
 | Still HDMV menus | Done + Hardware-validated | Stops after the menu clip instead of running an infinite VM loop. |
-| Custom layout / button editor | Planned | Layouts are template-driven; no drag-and-drop button positioning yet. |
+| Custom button layout editor | Done | Drag Play/Scenes/Titles on the Main preview and Back on the Scenes preview; saved as `[menu.layout]` logical rects; Reset restores template positions. Moving only (no resize); title-list buttons stay on the automatic grid. |
 | Per-title backgrounds/styles | Planned | Menu settings are currently project-wide. |
 | Motion/animated menus, looping/fades | Planned | Menus are still-image clips with optional music. |
 | More than 9 scenes/titles (pagination) | Planned | Current HDMV limits: 9 titles, 9 scenes/title, 8 audio tracks, 8 subtitle tracks. |
@@ -78,10 +78,10 @@ Legend:
 | Area | Status | Notes |
 | --- | --- | --- |
 | Desktop GUI (New/Open/Save/Save As) | Done | Native file pickers, probing, validation, previews, progress, cancellation. |
-| Menu previews | Done | Main, Scenes, and title-list previews refresh after edits settle. |
+| Menu previews | Done | Main, Scenes, and title-list previews refresh after edits settle; interactive layout editor overlays draggable button handles. |
 | Scene thumbnail cache | Done | Background worker avoids blocking the UI. |
-| Undo/redo, editor keyboard shortcuts | Planned | No undo stack yet. |
-| Autosave, recent projects, crash recovery | Planned | Not implemented. |
+| Undo/redo and editor shortcuts | Done | Snapshot undo/redo (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z), Ctrl+S save, Alt+Left/Right scene nudging (Shift for 0.1s). |
+| Autosave, recent projects, crash recovery | Done | Debounced autosave to config dir, recovery prompt on startup, Recent menu (8 entries). |
 | Cache management UI and disk-space checks | Planned | `.out-cache/` is managed automatically, but there is no cleanup/size UI. |
 | Burning integration | Deferred | ImgBurn is intentionally the recommended burning step. |
 | Batch/queue CLI builds | Planned | CLI builds one project at a time. |
@@ -117,6 +117,7 @@ Legend:
 - Early-stage 0.1.0 software; project formats and behavior may change.
 - HDMV only: no BD-J, no Java applications, no UHD/HDR, no 3D.
 - Still menus only; no motion menus, popup menus, or in-menu audio/subtitle pages.
+- Layout editing moves main-menu buttons and the Scenes Back button only; title-list grids and button sizes are template-controlled.
 - Up to 9 titles, 9 scenes per title, 8 audio tracks, and 8 subtitle tracks.
 - SRT authoring supports plain text styling only (tags stripped); overlapping cues are rejected.
 - Burning is external via ImgBurn.

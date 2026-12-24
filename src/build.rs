@@ -23,8 +23,8 @@ use crate::project::{
     TitleConfig, language_bytes,
 };
 use crate::template::{
-    self, MenuTheme, Rect, TitleListLayout, main_layout, paint_main_background,
-    paint_scenes_background, scenes_layout, title_list_layout,
+    self, MenuTheme, Rect, TitleListLayout, main_layout_with_overrides, paint_main_background,
+    paint_scenes_background, scenes_layout_with_overrides, title_list_layout,
 };
 use crate::util::{copy_file, ensure_dir, fmt_time, link_or_copy};
 
@@ -338,7 +338,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     for i in 0..n {
         let heading = project.title_heading(i);
         let subtitle = project.title_subtitle(i);
-        let layout = main_layout(template, has_titles);
+        let layout = main_layout_with_overrides(template, has_titles, &project.menu.layout);
         let button_specs = vec![
             (
                 "play".to_string(),
@@ -386,7 +386,8 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     for i in 0..n {
         let title = &project.titles[i];
         let scene_times: Vec<f64> = title.scene_chapters().to_vec();
-        let layout = scenes_layout(template, scene_times.len());
+        let layout =
+            scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout);
         let scene_subtitle = if has_titles {
             project.title_heading(i)
         } else {

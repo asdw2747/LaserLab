@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::audio::resolve_audio_track;
 use crate::build::{BuildOptions, build};
@@ -21,8 +21,8 @@ use crate::project::{
 };
 use crate::scenes::{self, MAX_SCENES};
 use crate::template::{
-    self, MenuTheme, Rect, main_layout, paint_main_background, paint_scenes_background,
-    scenes_layout, title_list_layout,
+    self, MenuTheme, Rect, main_layout_with_overrides, paint_main_background,
+    paint_scenes_background, scenes_layout_with_overrides, title_list_layout,
 };
 use crate::util;
 
@@ -79,6 +79,125 @@ enum PreviewTab {
     Titles,
 }
 
+#[derive(Clone)]
+struct HistoryEntry {
+    project: Project,
+    dirty: bool,
+}
+
+fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LASERLAB_CONFIG_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return Some(PathBuf::from(appdata).join("LaserLab"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Some(
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("LaserLab"),
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(dir).join("laserlab"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return Some(PathBuf::from(home).join(".config").join("laserlab"));
+        }
+    }
+    None
+}
+
+fn recent_projects_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("recent.json"))
+}
+
+fn autosave_file_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("autosave.toml"))
+}
+
+fn load_recent_projects() -> Vec<PathBuf> {
+    let Some(path) = recent_projects_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<PathBuf>>(&text).unwrap_or_default()
+}
+
+fn save_recent_projects(paths: &[PathBuf]) {
+    let Some(path) = recent_projects_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(paths) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn clear_autosave_file() {
+    if let Some(path) = autosave_file_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn write_autosave(project: &Project) -> Result<()> {
+    let path = autosave_file_path()
+        .ok_or_else(|| anyhow::anyhow!("no configuration directory is available for autosave"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let cwd = std::env::current_dir()?;
+    let mut snapshot = project.clone();
+    snapshot.absolutize_paths(&cwd);
+    let tmp = path.with_file_name("autosave.toml.tmp");
+    snapshot.save(&tmp)?;
+    if path.exists() {
+        std::fs::remove_file(&path)?;
+    }
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Offer to recover an autosave left by an earlier session.
+fn recover_autosave_if_any() -> Option<Project> {
+    let path = autosave_file_path()?;
+    if !path.is_file() {
+        return None;
+    }
+    let loaded = Project::load(&path).ok();
+    let Some(project) = loaded else {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    let recover = rfd::MessageDialog::new()
+        .set_title("LaserLab autosave")
+        .set_level(rfd::MessageLevel::Info)
+        .set_description("An autosaved project from an earlier session was found.\n\nRecover it?")
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes;
+    if recover {
+        Some(project)
+    } else {
+        let _ = std::fs::remove_file(&path);
+        None
+    }
+}
+
 struct GuiState {
     project: Project,
     project_path: Option<PathBuf>,
@@ -107,6 +226,15 @@ struct GuiState {
     selected_scene: usize,
     dragging_scene: Option<usize>,
     scene_thumbs: Option<SceneThumbCache>,
+    undo_stack: Vec<HistoryEntry>,
+    redo_stack: Vec<HistoryEntry>,
+    last_history_at: Option<Instant>,
+    last_history_pointer_down: bool,
+    suppress_history_this_frame: bool,
+    recent_projects: Vec<PathBuf>,
+    autosave_due: Option<Instant>,
+    last_autosave: Option<Instant>,
+    layout_editor: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -275,7 +403,7 @@ impl GuiState {
         } else {
             Some(tools.issues.join("\n"))
         };
-        let (project, project_path, status, log) = match path {
+        let (mut project, project_path, mut status, mut log) = match path {
             Some(path) => match Project::load(&path) {
                 Ok(project) => (project, Some(path), "Ready".to_string(), Vec::new()),
                 Err(err) => (
@@ -287,10 +415,20 @@ impl GuiState {
             },
             None => (new_project(), None, "New project".to_string(), Vec::new()),
         };
+        let mut dirty = false;
+        let mut recovered = false;
+        if let Some(recovered_project) = recover_autosave_if_any() {
+            project = recovered_project;
+            dirty = true;
+            recovered = true;
+            status = "Recovered autosaved project".to_string();
+            log.push(status.clone());
+        }
+        let recent_projects = load_recent_projects();
         let mut state = Self {
             project,
             project_path,
-            dirty: false,
+            dirty,
             building: false,
             cancel: None,
             event_rx: None,
@@ -315,6 +453,19 @@ impl GuiState {
             selected_scene: 0,
             dragging_scene: None,
             scene_thumbs: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_history_at: None,
+            last_history_pointer_down: false,
+            suppress_history_this_frame: false,
+            recent_projects,
+            autosave_due: if recovered {
+                Some(Instant::now() + Duration::from_secs(3))
+            } else {
+                None
+            },
+            last_autosave: None,
+            layout_editor: false,
         };
         state.refresh_sources_all();
         state
@@ -339,6 +490,28 @@ impl GuiState {
         }
         if self.building {
             root.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        let before_project = self.project.clone();
+        let before_dirty = self.dirty;
+        self.suppress_history_this_frame = false;
+        self.handle_shortcuts(root.ctx());
+        if self.building || !self.dirty {
+            self.autosave_due = None;
+        } else if let Some(due) = self.autosave_due {
+            let now = Instant::now();
+            if now >= due {
+                self.autosave_due = None;
+                match write_autosave(&self.project) {
+                    Ok(()) => {
+                        self.last_autosave = Some(Instant::now());
+                    }
+                    Err(err) => {
+                        self.status = format!("Autosave failed: {err:#}");
+                    }
+                }
+            } else {
+                root.ctx().request_repaint_after(due.duration_since(now));
+            }
         }
         if self.preview_auto_pending {
             self.preview_auto_pending = false;
@@ -390,6 +563,51 @@ impl GuiState {
                 {
                     self.action_save(true);
                 }
+                let can_undo = can_edit && !self.undo_stack.is_empty();
+                if ui
+                    .add_enabled(can_undo, egui::Button::new("Undo"))
+                    .on_hover_text("Undo (Ctrl+Z)")
+                    .clicked()
+                {
+                    self.action_undo();
+                }
+                let can_redo = can_edit && !self.redo_stack.is_empty();
+                if ui
+                    .add_enabled(can_redo, egui::Button::new("Redo"))
+                    .on_hover_text("Redo (Ctrl+Y / Ctrl+Shift+Z)")
+                    .clicked()
+                {
+                    self.action_redo();
+                }
+                let recent_menu = self.recent_projects.clone();
+                ui.menu_button("Recent", |ui| {
+                    let mut chosen = None;
+                    let existing: Vec<PathBuf> = recent_menu
+                        .iter()
+                        .filter(|path| path.is_file())
+                        .cloned()
+                        .collect();
+                    if existing.is_empty() {
+                        ui.weak("No recent projects");
+                    }
+                    for path in existing {
+                        let label = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string());
+                        if ui
+                            .button(label)
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            chosen = Some(path);
+                            ui.close();
+                        }
+                    }
+                    if let Some(path) = chosen {
+                        self.action_open_recent(path);
+                    }
+                });
                 ui.separator();
                 let name = self
                     .project_path
@@ -398,6 +616,11 @@ impl GuiState {
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| "Untitled".to_string());
                 ui.label(format!("{}{}", name, if self.dirty { " *" } else { "" }));
+                if self.dirty && self.last_autosave.is_some() {
+                    ui.weak("(autosaved)").on_hover_text(
+                        "Unsaved changes are backed up automatically for crash recovery.",
+                    );
+                }
                 if self.building {
                     ui.separator();
                     ui.spinner();
@@ -424,6 +647,9 @@ impl GuiState {
             ui.separator();
             self.build_ui(ui);
         });
+
+        let pointer_down = root.ctx().input(|input| input.pointer.any_down());
+        self.finish_frame_history(before_project, before_dirty, pointer_down, root.ctx());
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -1268,6 +1494,117 @@ impl GuiState {
         }
     }
 
+    fn mark_layout_changed(&mut self, ctx: &egui::Context) {
+        self.dirty = true;
+        self.preview_stale = true;
+        self.schedule_preview_refresh(ctx);
+        self.revalidate_all();
+    }
+
+    fn layout_editor_overlay(&mut self, ui: &mut egui::Ui, image_rect: egui::Rect) {
+        if self.building {
+            return;
+        }
+        if self.preview_tab == PreviewTab::Titles {
+            ui.label(
+                "Title-list buttons use the template grid. Switch to Main menu or Scenes menu to move buttons.",
+            );
+            return;
+        }
+        let template = self.project.menu.template;
+        let has_titles = self.has_titles();
+        // (key, label, effective logical rect, layout field index)
+        let handles: Vec<(u8, &str, Rect)> = match self.preview_tab {
+            PreviewTab::Main => {
+                let layout =
+                    main_layout_with_overrides(template, has_titles, &self.project.menu.layout);
+                let mut handles = vec![(0u8, "Play", layout.play), (1u8, "Scenes", layout.scenes)];
+                if let Some(titles) = layout.titles {
+                    handles.push((2u8, "Titles", titles));
+                }
+                handles
+            }
+            PreviewTab::Scenes => {
+                let scene_count = self
+                    .project
+                    .titles
+                    .get(self.selected())
+                    .map(|title| title.scene_chapters().len())
+                    .unwrap_or(0);
+                let layout =
+                    scenes_layout_with_overrides(template, scene_count, &self.project.menu.layout);
+                vec![(3u8, "Back", layout.back)]
+            }
+            PreviewTab::Titles => return,
+        };
+
+        let scale_x = image_rect.width() / 1920.0;
+        let scale_y = image_rect.height() / 1080.0;
+        if scale_x <= 0.0 || scale_y <= 0.0 {
+            return;
+        }
+        let handle_id = ui.scope_id().with("menu-layout-handles");
+        let mut changed = false;
+        for (field, label, logical) in handles {
+            let screen = egui::Rect::from_min_size(
+                egui::pos2(
+                    image_rect.left() + logical.x as f32 * scale_x,
+                    image_rect.top() + logical.y as f32 * scale_y,
+                ),
+                egui::vec2(logical.w as f32 * scale_x, logical.h as f32 * scale_y),
+            );
+            let response = ui
+                .interact(screen, handle_id.with(field), egui::Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::Grab);
+            if response.dragged() {
+                let delta = response.drag_delta();
+                let dx = (delta.x / scale_x).round() as i32;
+                let dy = (delta.y / scale_y).round() as i32;
+                if dx != 0 || dy != 0 {
+                    let max_x = (1920i32 - logical.w as i32).max(0);
+                    let max_y = (1080i32 - logical.h as i32).max(0);
+                    let x = (logical.x as i32 + dx).clamp(0, max_x) as u16;
+                    let y = (logical.y as i32 + dy).clamp(0, max_y) as u16;
+                    let rect = [x, y, logical.w, logical.h];
+                    match field {
+                        0 => self.project.menu.layout.play = Some(rect),
+                        1 => self.project.menu.layout.scenes = Some(rect),
+                        2 => self.project.menu.layout.titles = Some(rect),
+                        3 => self.project.menu.layout.back = Some(rect),
+                        _ => {}
+                    }
+                    changed = true;
+                }
+            }
+            let stroke = if response.dragged() {
+                egui::Stroke::new(2.5, egui::Color32::from_rgb(255, 196, 64))
+            } else {
+                egui::Stroke::new(1.5, egui::Color32::from_rgb(110, 200, 255))
+            };
+            let painter = ui.painter();
+            painter.rect_stroke(screen, 2.0, stroke, egui::StrokeKind::Inside);
+            let label_pos = screen.left_top() + egui::vec2(4.0, 2.0);
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    screen.left_top() + egui::vec2(1.0, 1.0),
+                    egui::vec2(112.0, 15.0),
+                ),
+                2.0,
+                egui::Color32::from_black_alpha(170),
+            );
+            painter.text(
+                label_pos,
+                egui::Align2::LEFT_TOP,
+                format!("{label} · drag"),
+                egui::FontId::proportional(11.0),
+                egui::Color32::WHITE,
+            );
+        }
+        if changed {
+            self.mark_layout_changed(ui.ctx());
+        }
+    }
+
     fn preview_ui(&mut self, ui: &mut egui::Ui) {
         if self.preview_tab == PreviewTab::Titles && !self.has_titles() {
             self.preview_tab = PreviewTab::Main;
@@ -1291,19 +1628,40 @@ impl GuiState {
                 );
             }
         });
+        ui.horizontal(|ui| {
+            ui.add_enabled(
+                !self.building,
+                egui::Checkbox::new(&mut self.layout_editor, "Edit button layout"),
+            );
+            if self.layout_editor {
+                let can_reset = !self.project.menu.layout.is_empty() && !self.building;
+                if ui
+                    .add_enabled(can_reset, egui::Button::new("Reset button layout"))
+                    .clicked()
+                {
+                    self.project.menu.layout = Default::default();
+                    self.mark_layout_changed(ui.ctx());
+                }
+                if !self.project.menu.layout.is_empty() {
+                    ui.weak("Custom layout active");
+                }
+            }
+        });
         let texture = match self.preview_tab {
-            PreviewTab::Main => self.preview_main.as_ref(),
-            PreviewTab::Scenes => self.preview_scenes.as_ref(),
-            PreviewTab::Titles => self.preview_titles.as_ref(),
+            PreviewTab::Main => self.preview_main.clone(),
+            PreviewTab::Scenes => self.preview_scenes.clone(),
+            PreviewTab::Titles => self.preview_titles.clone(),
         };
+        let mut image_rect = None;
         if let Some(texture) = texture {
-            ui.add(
+            let response = ui.add(
                 egui::Image::new(egui::load::SizedTexture::new(
                     texture.id(),
                     egui::vec2(640.0, 360.0),
                 ))
                 .corner_radius(4.0),
             );
+            image_rect = Some(response.rect);
         } else {
             ui.allocate_ui(egui::vec2(640.0, 360.0), |ui| {
                 ui.centered_and_justified(|ui| {
@@ -1311,9 +1669,20 @@ impl GuiState {
                 });
             });
         }
-        ui.label(
-            "Previews use the selected template and current title. Scenes use video thumbnails.",
-        );
+        if self.layout_editor {
+            if let Some(rect) = image_rect {
+                self.layout_editor_overlay(ui, rect);
+            } else {
+                ui.label("Refresh the preview before editing button positions.");
+            }
+            ui.label(
+                "Drag the outlined buttons to move them. The Scenes menu Back button can be moved on its tab; title-list buttons stay on the automatic grid.",
+            );
+        } else {
+            ui.label(
+                "Previews use the selected template and current title. Scenes use video thumbnails.",
+            );
+        }
     }
 
     fn build_ui(&mut self, ui: &mut egui::Ui) {
@@ -1631,6 +2000,217 @@ impl GuiState {
         ctx.request_repaint_after(delay);
     }
 
+    fn record_history_before_change(
+        &mut self,
+        before: Project,
+        before_dirty: bool,
+        pointer_down: bool,
+    ) {
+        let now = Instant::now();
+        let coalesce = self
+            .last_history_at
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(800))
+            || (self.last_history_pointer_down && pointer_down);
+        if !coalesce {
+            self.undo_stack.push(HistoryEntry {
+                project: before,
+                dirty: before_dirty,
+            });
+            if self.undo_stack.len() > 64 {
+                self.undo_stack.remove(0);
+            }
+        }
+        self.redo_stack.clear();
+        self.last_history_at = Some(now);
+        self.last_history_pointer_down = pointer_down;
+    }
+
+    fn finish_frame_history(
+        &mut self,
+        before: Project,
+        before_dirty: bool,
+        pointer_down: bool,
+        ctx: &egui::Context,
+    ) {
+        let suppressed = self.suppress_history_this_frame;
+        self.suppress_history_this_frame = false;
+        if self.project == before || suppressed || self.building {
+            return;
+        }
+        self.record_history_before_change(before, before_dirty, pointer_down);
+        self.dirty = true;
+        self.schedule_autosave(ctx);
+    }
+
+    fn schedule_autosave(&mut self, ctx: &egui::Context) {
+        let delay = Duration::from_secs(3);
+        self.autosave_due = Some(Instant::now() + delay);
+        ctx.request_repaint_after(delay);
+    }
+
+    fn remember_recent(&mut self, path: &Path) {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.recent_projects.retain(|existing| existing != &path);
+        self.recent_projects.insert(0, path);
+        self.recent_projects.truncate(8);
+        save_recent_projects(&self.recent_projects);
+    }
+
+    fn after_history_restore(&mut self) {
+        self.selected_title = self
+            .selected_title
+            .min(self.project.titles.len().saturating_sub(1));
+        self.dragging_scene = None;
+        self.suppress_history_this_frame = true;
+        self.last_history_at = None;
+        self.last_history_pointer_down = false;
+        self.refresh_sources_all();
+        self.preview_stale = true;
+        self.preview_auto_pending = true;
+        self.preview_refresh_at = None;
+        if self.dirty {
+            self.autosave_due = Some(Instant::now() + Duration::from_secs(3));
+        } else {
+            self.autosave_due = None;
+            self.last_autosave = None;
+            clear_autosave_file();
+        }
+    }
+
+    fn action_undo(&mut self) {
+        if self.building {
+            return;
+        }
+        let Some(entry) = self.undo_stack.pop() else {
+            return;
+        };
+        let current_project = std::mem::replace(&mut self.project, entry.project);
+        let current_dirty = std::mem::replace(&mut self.dirty, entry.dirty);
+        self.redo_stack.push(HistoryEntry {
+            project: current_project,
+            dirty: current_dirty,
+        });
+        self.after_history_restore();
+        self.status = "Undid last change".to_string();
+    }
+
+    fn action_redo(&mut self) {
+        if self.building {
+            return;
+        }
+        let Some(entry) = self.redo_stack.pop() else {
+            return;
+        };
+        let current_project = std::mem::replace(&mut self.project, entry.project);
+        let current_dirty = std::mem::replace(&mut self.dirty, entry.dirty);
+        self.undo_stack.push(HistoryEntry {
+            project: current_project,
+            dirty: current_dirty,
+        });
+        self.after_history_restore();
+        self.status = "Redid change".to_string();
+    }
+
+    fn nudge_selected_scene(&mut self, delta: f64, ctx: &egui::Context) {
+        let idx = self.selected();
+        let Some(duration) = self
+            .media_infos
+            .get(idx)
+            .and_then(|info| info.as_ref())
+            .map(|info| info.duration)
+        else {
+            return;
+        };
+        let scene = self.selected_scene;
+        let Some(title) = self.project.titles.get_mut(idx) else {
+            return;
+        };
+        if scene >= title.scene_chapters().len() {
+            return;
+        }
+        if scenes::shift_scene_time(&mut title.chapters, scene, delta, duration) {
+            self.preview_stale = true;
+            self.schedule_preview_refresh(ctx);
+            self.revalidate_all();
+            self.status = format!("Scene {} nudged by {delta:+.1}s", scene + 1);
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.building {
+            return;
+        }
+        let text_focus = ctx.egui_wants_keyboard_input();
+        if !text_focus {
+            let redo = ctx.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers {
+                        command: true,
+                        shift: true,
+                        ..Default::default()
+                    },
+                    egui::Key::Z,
+                ) || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+            });
+            if redo {
+                self.action_redo();
+                return;
+            }
+            let undo =
+                ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+            if undo {
+                self.action_undo();
+                return;
+            }
+        }
+        let save = ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        if save {
+            self.action_save(false);
+        }
+        if text_focus {
+            return;
+        }
+        let fine_left = ctx.input_mut(|input| {
+            input.consume_key(
+                egui::Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..Default::default()
+                },
+                egui::Key::ArrowLeft,
+            )
+        });
+        if fine_left {
+            self.nudge_selected_scene(-0.1, ctx);
+            return;
+        }
+        let fine_right = ctx.input_mut(|input| {
+            input.consume_key(
+                egui::Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..Default::default()
+                },
+                egui::Key::ArrowRight,
+            )
+        });
+        if fine_right {
+            self.nudge_selected_scene(0.1, ctx);
+            return;
+        }
+        let coarse_left =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft));
+        if coarse_left {
+            self.nudge_selected_scene(-1.0, ctx);
+            return;
+        }
+        let coarse_right =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight));
+        if coarse_right {
+            self.nudge_selected_scene(1.0, ctx);
+        }
+    }
+
     fn action_new(&mut self) {
         if self.building || !self.confirm_discard() {
             return;
@@ -1652,6 +2232,14 @@ impl GuiState {
         self.preview_stale = true;
         self.preview_auto_pending = true;
         self.preview_refresh_at = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_history_at = None;
+        self.last_history_pointer_down = false;
+        self.suppress_history_this_frame = true;
+        self.autosave_due = None;
+        self.last_autosave = None;
+        clear_autosave_file();
         self.refresh_sources_all();
     }
 
@@ -1665,16 +2253,27 @@ impl GuiState {
         let Some(path) = picked else {
             return;
         };
-        match Project::load(&path) {
+        self.open_project_path(&path);
+    }
+
+    fn action_open_recent(&mut self, path: PathBuf) {
+        if self.building || !self.confirm_discard() {
+            return;
+        }
+        self.open_project_path(&path);
+    }
+
+    fn open_project_path(&mut self, path: &Path) {
+        match Project::load(path) {
             Ok(project) => {
                 self.project = project;
-                self.project_path = Some(path);
+                self.project_path = Some(path.to_path_buf());
                 self.selected_title = 0;
                 self.selected_scene = 0;
                 self.dragging_scene = None;
                 self.scene_thumbs = None;
                 self.dirty = false;
-                self.status = "Project opened".to_string();
+                self.status = format!("Opened {}", path.display());
                 self.log.clear();
                 self.progress = 0.0;
                 self.progress_label.clear();
@@ -1684,6 +2283,15 @@ impl GuiState {
                 self.preview_stale = true;
                 self.preview_auto_pending = true;
                 self.preview_refresh_at = None;
+                self.undo_stack.clear();
+                self.redo_stack.clear();
+                self.last_history_at = None;
+                self.last_history_pointer_down = false;
+                self.suppress_history_this_frame = true;
+                self.autosave_due = None;
+                self.last_autosave = None;
+                clear_autosave_file();
+                self.remember_recent(path);
                 self.refresh_sources_all();
             }
             Err(err) => {
@@ -1717,6 +2325,10 @@ impl GuiState {
             Ok(()) => {
                 self.project_path = Some(path.clone());
                 self.dirty = false;
+                self.autosave_due = None;
+                self.last_autosave = None;
+                clear_autosave_file();
+                self.remember_recent(&path);
                 self.status = format!("Saved {}", path.display());
                 self.log.push(self.status.clone());
             }
@@ -1772,6 +2384,11 @@ impl GuiState {
         }
         self.project_path = Some(path.clone());
         self.dirty = false;
+        self.autosave_due = None;
+        self.last_autosave = None;
+        clear_autosave_file();
+        self.remember_recent(&path);
+        self.suppress_history_this_frame = true;
         let project = match Project::load(&path) {
             Ok(project) => project,
             Err(err) => {
@@ -2314,7 +2931,7 @@ fn scene_editor_ui(
     }
     ui.label(
         egui::RichText::new(
-            "Scene times snap to nearby key frames when building; at most 9 scenes per title.",
+            "Scene times snap to nearby key frames when building; at most 9 scenes per title. Shortcuts: Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s).",
         )
         .small()
         .weak(),
@@ -2414,6 +3031,7 @@ fn new_project() -> Project {
             background_dim: None,
             heading_scale: None,
             button_radius: None,
+            layout: Default::default(),
         },
         encoding: EncodingConfig::default(),
         titles: vec![title],
@@ -2480,7 +3098,7 @@ fn render_previews(
     let heading = project.title_heading(idx);
     let subtitle = project.title_subtitle(idx);
     let mut main = paint_main_background(theme, &base, &heading, &subtitle).image;
-    let layout = main_layout(template, has_titles);
+    let layout = main_layout_with_overrides(template, has_titles, &project.menu.layout);
     overlay_rect(
         &mut main,
         &template::render_button(
@@ -2513,7 +3131,8 @@ fn render_previews(
 
     let title = &project.titles[idx];
     let scene_times = title.scene_chapters();
-    let scenes_layout = scenes_layout(template, scene_times.len());
+    let scenes_layout =
+        scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout);
     let mut scenes = paint_scenes_background(
         theme,
         &base,
