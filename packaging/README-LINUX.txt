@@ -39,6 +39,7 @@ Disc features
   encoding (hardware validation pending for several formats)
 - PGS .sup import and SRT-to-PGS subtitle authoring with styling
 - Six menu templates and menu styling overrides
+- Disc size targeting (BD-25/BD-50/BD-100/Custom) with Smart Bitrate calculator and live ISO size/warnings
 - Interactive button-layout editor (drag Play/Scenes/Titles and Back)
 - Visual timeline/scene editor with Alt+Left/Right scene nudging
 - Undo/redo (Ctrl+Z / Ctrl+Y), Ctrl+S, autosave recovery, and Recent projects

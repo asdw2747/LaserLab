@@ -3,6 +3,23 @@
 All notable changes to LaserLab are documented here. The project is in an early
 preview stage (0.1.1) and is published on GitHub as an early preview.
 
+## Unreleased
+
+### Disc size targeting and smart bitrate
+
+- Added `[encoding] disc_size = "bd25" | "bd50" | "bd100" | "custom"` and
+  `smart_bitrate` project settings with backward-compatible legacy loading.
+- Added shared smart-bitrate calculator: sums all title durations and audio
+  bit budgets (including exact LPCM and conservative lossless fallbacks),
+  reserves 150 MB for menus/UDF, accounts for 1.06x TS overhead, clamps video
+  to 4–35 Mbps, and keeps peak audio + video under the 40 Mbps mux ceiling.
+- CLI builds automatically apply the calculated bitrate, log the estimate and
+  warnings, and refuse smart-mode builds that cannot fit even at 4 Mbps.
+- GUI adds Disc Size selector, Smart Bitrate toggle, auto-updating Video
+  Bitrate field, and live calculated-bitrate/ISO-size summary with amber/red
+  warnings. Manual bitrate edits uncheck Smart Bitrate; Custom disc size is
+  manual with no capacity limit.
+
 ## 0.1.1 - 2026-12-24 (early-preview editor and menu polish)
 
 ### Editor and menu polish

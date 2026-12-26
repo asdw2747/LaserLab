@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::audio::{ResolvedAudio, resolve_audio_track};
+use crate::audio::{ResolvedAudio, resolve_title_audio};
 use crate::hdmv::{
     AudioAttr, Mark, PlayItem, VideoAttr, chapter_marks, clpi, index_bdmv, jump_object, jump_title,
     movie_objects, mpls, play_pl, play_pl_mark,
@@ -19,8 +19,8 @@ use crate::media::{
 use crate::pgs;
 use crate::progress::Reporter;
 use crate::project::{
-    AudioTrackConfig, MAX_AUDIO_TRACKS, MAX_SUBTITLE_TRACKS, MAX_TITLES, OutputResolution, Project,
-    TitleConfig, language_bytes,
+    DiscSize, MAX_SUBTITLE_TRACKS, MAX_TITLES, OutputResolution, Project, TitleConfig,
+    language_bytes,
 };
 use crate::template::{
     self, MenuTheme, Rect, TitleListLayout, main_layout_with_overrides, paint_main_background,
@@ -139,9 +139,62 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         infos.push(info);
     }
     let durations: Vec<f64> = infos.iter().map(|i| i.duration).collect();
-    let mut normalized = project.clone();
-    normalized.validate_for_build(&durations)?;
-    let project = &normalized;
+    let mut effective = project.clone();
+    effective.validate_for_build(&durations)?;
+
+    let probed_infos: Vec<Option<MediaInfo>> = infos.iter().cloned().map(Some).collect();
+    if effective.encoding.smart_bitrate && effective.encoding.disc_size != DiscSize::Custom {
+        let estimate = crate::bitrate::calculate_smart_bitrate(&effective, &probed_infos)
+            .context("could not calculate smart bitrate")?;
+        reporter.log(format!(
+            "Smart bitrate: {:.1} Mbps for {} ({} title(s), {:.1} min, peak audio {:.1} Mbps)",
+            estimate.video_bitrate as f64 / 1_000_000.0,
+            effective.encoding.disc_size.label(),
+            effective.titles.len(),
+            estimate.total_duration / 60.0,
+            estimate.peak_audio_bps as f64 / 1_000_000.0,
+        ));
+        reporter.log(format!(
+            "  estimated ISO: ~{:.1} GB / {:.1} GiB usable",
+            estimate.estimated_iso_bytes as f64 / 1_000_000_000.0,
+            estimate.usable_bytes.unwrap_or(0) as f64 / crate::bitrate::GIB as f64,
+        ));
+        for warning in &estimate.warnings {
+            reporter.warn(warning.clone());
+        }
+        if estimate.status == crate::bitrate::BitrateStatus::Overflow {
+            bail!(
+                "smart bitrate cannot fit {} without overflowing: {}",
+                effective.encoding.disc_size.label(),
+                estimate.warnings.join(" ")
+            );
+        }
+        effective.encoding.video_bitrate = Some(estimate.video_bitrate);
+    } else if let Some(video_bitrate) = effective.encoding.video_bitrate {
+        match crate::bitrate::estimate_project_size(&effective, &probed_infos, video_bitrate) {
+            Ok(estimate) => {
+                if let Some(usable) = estimate.usable_bytes {
+                    reporter.log(format!(
+                        "Manual bitrate: {:.1} Mbps; estimated ISO ~{:.1} GB / {:.1} GiB usable",
+                        video_bitrate as f64 / 1_000_000.0,
+                        estimate.estimated_iso_bytes as f64 / 1_000_000_000.0,
+                        usable as f64 / crate::bitrate::GIB as f64,
+                    ));
+                } else {
+                    reporter.log(format!(
+                        "Manual bitrate: {:.1} Mbps; estimated ISO ~{:.1} GB (custom disc size)",
+                        video_bitrate as f64 / 1_000_000.0,
+                        estimate.estimated_iso_bytes as f64 / 1_000_000_000.0,
+                    ));
+                }
+                for warning in &estimate.warnings {
+                    reporter.warn(warning.clone());
+                }
+            }
+            Err(err) => reporter.warn(format!("could not estimate disc size: {err:#}")),
+        }
+    }
+    let project = &effective;
 
     let fps = if project.encoding.fps.is_some() {
         project.fps()?
@@ -1080,58 +1133,19 @@ fn plan_title_audio(
     info: &MediaInfo,
 ) -> Result<(Vec<ResolvedAudio>, Vec<AudioAttr>)> {
     let default_bitrate = project.encoding.audio_bitrate.unwrap_or(192_000);
-    let mut tracks = Vec::new();
-    let mut attrs = Vec::new();
-    let mut push_resolved = |resolved: ResolvedAudio| {
-        attrs.push(AudioAttr::new(
-            resolved.coding,
-            resolved.channels.min(255) as u8,
-            resolved.language,
-            resolved.sample_rate,
-            resolved.bit_depth.map(|b| b.min(255) as u8),
-        ));
-        tracks.push(resolved);
-    };
-    if title.audio.is_empty() {
-        let source = info.audio_streams.first();
-        let language = source
-            .and_then(|s| s.language.as_deref())
-            .and_then(|l| crate::project::normalize_lang(l).ok())
-            .unwrap_or_else(|| "eng".to_string());
-        let cfg = AudioTrackConfig::new(0, language, None);
-        let source_index = source.map(|_| 0usize);
-        let resolved = resolve_audio_track(&cfg, source, source_index, default_bitrate)
-            .with_context(|| format!("title {:?} default audio track", title.name))?;
-        push_resolved(resolved);
-    } else {
-        if title.audio.len() > MAX_AUDIO_TRACKS {
-            bail!("title {:?} has too many audio tracks", title.name);
-        }
-        for (k, cfg) in title.audio.iter().enumerate() {
-            let source = if info.has_audio {
-                if cfg.source >= info.audio_streams.len() {
-                    bail!(
-                        "title {:?} audio track {} selects source audio stream {}, but the video only has {} audio stream(s)",
-                        title.name,
-                        k + 1,
-                        cfg.source + 1,
-                        info.audio_streams.len()
-                    );
-                }
-                Some(&info.audio_streams[cfg.source])
-            } else {
-                None
-            };
-            let source_index = if info.has_audio {
-                Some(cfg.source)
-            } else {
-                None
-            };
-            let resolved = resolve_audio_track(cfg, source, source_index, default_bitrate)
-                .with_context(|| format!("title {:?} audio track {}", title.name, k + 1))?;
-            push_resolved(resolved);
-        }
-    }
+    let tracks = resolve_title_audio(title, info, default_bitrate)?;
+    let attrs = tracks
+        .iter()
+        .map(|resolved| {
+            AudioAttr::new(
+                resolved.coding,
+                resolved.channels.min(255) as u8,
+                resolved.language,
+                resolved.sample_rate,
+                resolved.bit_depth.map(|b| b.min(255) as u8),
+            )
+        })
+        .collect();
     Ok((tracks, attrs))
 }
 

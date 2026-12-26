@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod bitrate;
 pub mod build;
 pub mod gui;
 pub mod hdmv;

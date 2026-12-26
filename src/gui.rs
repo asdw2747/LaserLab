@@ -9,15 +9,16 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::audio::resolve_audio_track;
+use crate::bitrate::{self, BitrateStatus, SmartBitrateEstimate};
 use crate::build::{BuildOptions, build};
 use crate::imagegen::Canvas;
 use crate::media::{self, MediaInfo};
 use crate::pgs::{self, SubtitlePosition};
 use crate::progress::{BuildEvent, Reporter};
 use crate::project::{
-    AudioCodec, AudioMode, AudioTrackConfig, EncodingConfig, MAX_AUDIO_TRACKS, MAX_SUBTITLE_TRACKS,
-    MAX_TITLES, MenuConfig, MenuTemplate, OutputResolution, Project, SubtitleTrackConfig,
-    TitleConfig,
+    AudioCodec, AudioMode, AudioTrackConfig, DiscSize, EncodingConfig, MAX_AUDIO_TRACKS,
+    MAX_SUBTITLE_TRACKS, MAX_TITLES, MenuConfig, MenuTemplate, OutputResolution, Project,
+    SubtitleTrackConfig, TitleConfig,
 };
 use crate::scenes::{self, MAX_SCENES};
 use crate::template::{
@@ -235,6 +236,8 @@ struct GuiState {
     autosave_due: Option<Instant>,
     last_autosave: Option<Instant>,
     layout_editor: bool,
+    bitrate_estimate: Option<SmartBitrateEstimate>,
+    bitrate_error: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -466,6 +469,8 @@ impl GuiState {
             },
             last_autosave: None,
             layout_editor: false,
+            bitrate_estimate: None,
+            bitrate_error: None,
         };
         state.refresh_sources_all();
         state
@@ -1416,6 +1421,52 @@ impl GuiState {
         }
     }
 
+    fn smart_bitrate_summary_ui(&self, ui: &mut egui::Ui) {
+        let red = egui::Color32::from_rgb(255, 130, 130);
+        let amber = egui::Color32::from_rgb(238, 190, 96);
+        if let Some(estimate) = &self.bitrate_estimate {
+            let smart_active = self.project.encoding.smart_bitrate
+                && self.project.encoding.disc_size != DiscSize::Custom;
+            let label = if smart_active {
+                "Calculated bitrate"
+            } else {
+                "Selected bitrate"
+            };
+            let size_text = match estimate.usable_bytes {
+                Some(usable) => format!(
+                    "Estimated ISO: ~{:.1} GB / {:.1} GiB max",
+                    estimate.estimated_iso_bytes as f64 / 1_000_000_000.0,
+                    usable as f64 / bitrate::GIB as f64
+                ),
+                None => format!(
+                    "Estimated ISO: ~{:.1} GB (custom disc — no capacity limit)",
+                    estimate.estimated_iso_bytes as f64 / 1_000_000_000.0
+                ),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{label}: {:.1} Mbps",
+                    estimate.video_bitrate as f64 / 1_000_000.0
+                ));
+                ui.separator();
+                ui.label(size_text);
+            });
+            if smart_active && estimate.status == BitrateStatus::Capped {
+                ui.colored_label(amber, "Video bitrate was capped for disc/mux safety.");
+            }
+            for warning in &estimate.warnings {
+                let color = if estimate.status == BitrateStatus::Overflow {
+                    red
+                } else {
+                    amber
+                };
+                ui.colored_label(color, format!("Warning: {warning}"));
+            }
+        } else if let Some(err) = &self.bitrate_error {
+            ui.colored_label(amber, format!("Bitrate estimate unavailable: {err}"));
+        }
+    }
+
     fn encoding_settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Encoding");
         let mut changed = false;
@@ -1467,22 +1518,80 @@ impl GuiState {
                 changed = true;
             }
         });
+        let mut disc_or_smart_changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Disc size");
+            let before = self.project.encoding.disc_size;
+            egui::ComboBox::from_id_salt("disc-size-select")
+                .selected_text(self.project.encoding.disc_size.label())
+                .show_ui(ui, |ui| {
+                    for size in [
+                        DiscSize::Bd25,
+                        DiscSize::Bd50,
+                        DiscSize::Bd100,
+                        DiscSize::Custom,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.project.encoding.disc_size,
+                            size,
+                            size.label(),
+                        );
+                    }
+                });
+            if self.project.encoding.disc_size != before {
+                if self.project.encoding.disc_size == DiscSize::Custom {
+                    self.project.encoding.smart_bitrate = false;
+                } else if before == DiscSize::Custom {
+                    self.project.encoding.smart_bitrate = true;
+                }
+                disc_or_smart_changed = true;
+            }
+            ui.separator();
+            let smart_enabled = self.project.encoding.disc_size != DiscSize::Custom;
+            let mut smart = self.project.encoding.smart_bitrate;
+            let smart_response = ui
+                .add_enabled(
+                    smart_enabled,
+                    egui::Checkbox::new(&mut smart, "Smart Bitrate"),
+                )
+                .on_hover_text(
+                    "Automatically pick the highest safe video bitrate for the selected disc. Editing the bitrate manually switches this off.",
+                )
+                .on_disabled_hover_text(
+                    "Custom disc size uses a manual video bitrate with no capacity limit.",
+                );
+            if smart_response.changed() {
+                self.project.encoding.smart_bitrate = smart;
+                disc_or_smart_changed = true;
+            }
+        });
+        if disc_or_smart_changed {
+            self.dirty = true;
+            self.revalidate_all();
+        }
         ui.horizontal(|ui| {
             ui.label("Video bitrate");
             let mut bitrate = self.project.encoding.video_bitrate.unwrap_or(20_000_000);
-            if ui
+            let smart_active = self.project.encoding.smart_bitrate
+                && self.project.encoding.disc_size != DiscSize::Custom;
+            let bitrate_response = ui
                 .add(
                     egui::DragValue::new(&mut bitrate)
                         .range(1_000_000..=40_000_000)
                         .speed(100_000)
                         .suffix(" bit/s"),
                 )
-                .changed()
-            {
+                .on_hover_text(if smart_active {
+                    "Calculated automatically for the selected disc size. Editing it switches to a manual bitrate."
+                } else {
+                    "Manual video bitrate."
+                });
+            if bitrate_response.changed() {
+                self.project.encoding.smart_bitrate = false;
                 self.project.encoding.video_bitrate = Some(bitrate);
                 changed = true;
             }
-            if ui.button("Default").clicked() {
+            if !smart_active && ui.button("Default").clicked() {
                 self.project.encoding.video_bitrate = None;
                 changed = true;
             }
@@ -1492,6 +1601,7 @@ impl GuiState {
             self.preview_stale = true;
             self.revalidate_all();
         }
+        self.smart_bitrate_summary_ui(ui);
     }
 
     fn mark_layout_changed(&mut self, ctx: &egui::Context) {
@@ -1822,11 +1932,42 @@ impl GuiState {
         }
     }
 
+    fn refresh_bitrate_state(&mut self) {
+        let smart_active = self.project.encoding.smart_bitrate
+            && self.project.encoding.disc_size != DiscSize::Custom;
+        let result = if smart_active {
+            bitrate::calculate_smart_bitrate(&self.project, &self.media_infos)
+        } else if let Some(bitrate) = self.project.encoding.video_bitrate {
+            bitrate::estimate_project_size(&self.project, &self.media_infos, bitrate)
+        } else {
+            Err(anyhow::anyhow!(
+                "set a video bitrate or enable Smart Bitrate"
+            ))
+        };
+        match result {
+            Ok(estimate) => {
+                if smart_active
+                    && self.project.encoding.video_bitrate != Some(estimate.video_bitrate)
+                {
+                    self.project.encoding.video_bitrate = Some(estimate.video_bitrate);
+                }
+                self.bitrate_estimate = Some(estimate);
+                self.bitrate_error = None;
+            }
+            Err(err) => {
+                self.bitrate_estimate = None;
+                self.bitrate_error = Some(format!("{err:#}"));
+            }
+        }
+    }
+
     fn revalidate_all(&mut self) {
         self.ensure_source_vecs();
         self.global_error = None;
         if self.project.titles.is_empty() {
             self.global_error = Some("The project has no titles.".to_string());
+            self.bitrate_estimate = None;
+            self.bitrate_error = Some("the project has no titles".to_string());
             return;
         }
         if let Err(err) = self.project.fps() {
@@ -1859,6 +2000,12 @@ impl GuiState {
                 self.global_error =
                     Some("Audio bitrate must be between 32,000 and 640,000 bit/s".to_string());
             }
+        }
+        if self.project.encoding.smart_bitrate
+            && self.project.encoding.disc_size == DiscSize::Custom
+        {
+            self.global_error =
+                Some("smart_bitrate cannot be enabled when disc_size is \"custom\"".to_string());
         }
         if let Err(err) = self.project.menu.validate_branding() {
             self.global_error = Some(format!("{err:#}"));
@@ -1910,6 +2057,7 @@ impl GuiState {
                 }
             }
         }
+        self.refresh_bitrate_state();
     }
 
     fn build_blockers(&self) -> Vec<String> {
@@ -1925,6 +2073,22 @@ impl GuiState {
         }
         if let Some(err) = &self.global_error {
             blockers.push(err.clone());
+        }
+        if self.project.encoding.smart_bitrate
+            && self.project.encoding.disc_size != DiscSize::Custom
+            && let Some(estimate) = &self.bitrate_estimate
+            && estimate.status == BitrateStatus::Overflow
+        {
+            if estimate.warnings.is_empty() {
+                blockers.push(format!(
+                    "Smart Bitrate cannot fit {}; choose a larger disc.",
+                    self.project.encoding.disc_size.label()
+                ));
+            } else {
+                for warning in &estimate.warnings {
+                    blockers.push(format!("Smart Bitrate: {warning}"));
+                }
+            }
         }
         for (i, title) in self.project.titles.iter().enumerate() {
             let label = if title.name.trim().is_empty() {

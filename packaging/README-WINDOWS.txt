@@ -18,7 +18,9 @@ Quick start
    times; use -1s/+1s, + Add scene, Remove, Sort times, or Auto chapters).
 4. Add more titles with "+ Add title". When there is more than one title,
    the disc's first menu is a title list; each title gets its own Play and
-   Scenes menus.
+   Scenes menus. Under Encoding choose Disc size (BD-25/BD-50/BD-100/Custom)
+   and keep Smart Bitrate enabled to auto-calculate a safe video bitrate and
+   see the estimated ISO size/warnings live.
 5. Add one or more audio tracks (source stream, 3-letter language, mode:
    Auto / Copy passthrough / Convert, target codec/bitrate when converting).
    Auto copies compatible AC-3/E-AC-3/DTS/TrueHD bitstreams unchanged; FLAC/PCM

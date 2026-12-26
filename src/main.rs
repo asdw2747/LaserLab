@@ -113,6 +113,15 @@ fn run() -> Result<()> {
                 },
                 project.menu.template.as_str()
             );
+            println!(
+                "disc:    {}, smart bitrate {}",
+                project.encoding.disc_size.label(),
+                if project.encoding.smart_bitrate {
+                    "on"
+                } else {
+                    "off (manual bitrate)"
+                }
+            );
             for (i, title) in project.titles.iter().enumerate() {
                 let info = media::probe(&title.video)?;
                 println!(

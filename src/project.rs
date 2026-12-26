@@ -452,6 +452,36 @@ impl Default for MenuConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscSize {
+    #[default]
+    Bd25,
+    Bd50,
+    Bd100,
+    Custom,
+}
+
+impl DiscSize {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bd25 => "bd25",
+            Self::Bd50 => "bd50",
+            Self::Bd100 => "bd100",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bd25 => "BD-25 (25 GB)",
+            Self::Bd50 => "BD-50 (50 GB)",
+            Self::Bd100 => "BD-100 (100 GB)",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct EncodingConfig {
     /// e.g. "24000/1001", "25/1", "30000/1001"
@@ -463,6 +493,15 @@ pub struct EncodingConfig {
     pub audio_bitrate: Option<u64>,
     #[serde(default)]
     pub fast: bool,
+    #[serde(default)]
+    pub disc_size: DiscSize,
+    /// Automatically choose a safe video bitrate for the selected disc size.
+    #[serde(default = "default_smart_bitrate")]
+    pub smart_bitrate: bool,
+}
+
+fn default_smart_bitrate() -> bool {
+    true
 }
 
 impl Default for EncodingConfig {
@@ -473,6 +512,51 @@ impl Default for EncodingConfig {
             video_bitrate: None,
             audio_bitrate: None,
             fast: false,
+            disc_size: DiscSize::Bd25,
+            smart_bitrate: true,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct EncodingConfigRaw {
+    #[serde(default)]
+    fps: Option<String>,
+    #[serde(default)]
+    resolution: OutputResolution,
+    #[serde(default)]
+    video_bitrate: Option<u64>,
+    #[serde(default)]
+    audio_bitrate: Option<u64>,
+    #[serde(default)]
+    fast: bool,
+    #[serde(default)]
+    disc_size: Option<DiscSize>,
+    #[serde(default)]
+    smart_bitrate: Option<bool>,
+}
+
+impl EncodingConfig {
+    fn from_raw(raw: EncodingConfigRaw) -> Self {
+        let disc_size = raw.disc_size.unwrap_or_default();
+        let smart_bitrate = match raw.smart_bitrate {
+            Some(value) => value,
+            None => match raw.disc_size {
+                Some(DiscSize::Custom) => false,
+                Some(_) => true,
+                // Legacy projects that explicitly set a bitrate without
+                // mentioning a disc size keep their manual bitrate.
+                None => raw.video_bitrate.is_none(),
+            },
+        };
+        Self {
+            fps: raw.fps,
+            resolution: raw.resolution,
+            video_bitrate: raw.video_bitrate,
+            audio_bitrate: raw.audio_bitrate,
+            fast: raw.fast,
+            disc_size,
+            smart_bitrate,
         }
     }
 }
@@ -484,7 +568,7 @@ struct ProjectRaw {
     #[serde(default)]
     menu: MenuConfig,
     #[serde(default)]
-    encoding: EncodingConfig,
+    encoding: EncodingConfigRaw,
     #[serde(default)]
     titles: Vec<TitleConfig>,
     #[serde(default)]
@@ -503,7 +587,7 @@ impl Project {
             name: raw.name,
             output: raw.output,
             menu: raw.menu,
-            encoding: raw.encoding,
+            encoding: EncodingConfig::from_raw(raw.encoding),
             titles: raw.titles,
         };
         if project.titles.is_empty() {
@@ -722,7 +806,10 @@ impl Project {
         Ok(())
     }
 
-    fn validate_encoding(&self) -> Result<()> {
+    pub fn validate_encoding(&self) -> Result<()> {
+        if self.encoding.smart_bitrate && self.encoding.disc_size == DiscSize::Custom {
+            bail!("smart_bitrate cannot be enabled when disc_size is \"custom\"");
+        }
         if let Some(bitrate) = self.encoding.video_bitrate {
             if !(1..=40_000_000).contains(&bitrate) {
                 bail!("video_bitrate must be between 1 and 40,000,000 bit/s");
@@ -810,6 +897,8 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             video_bitrate: Some(20_000_000),
             audio_bitrate: Some(192_000),
             fast: false,
+            disc_size: DiscSize::Bd25,
+            smart_bitrate: false,
         },
         titles: vec![TitleConfig {
             name: "My Blu-ray".to_string(),
@@ -909,6 +998,68 @@ fps = "24000/1001"
         assert_eq!(loaded.titles[1].name, "Extra");
         assert_eq!(loaded.encoding.resolution, OutputResolution::P720);
         assert_eq!(loaded.menu.template, MenuTemplate::Cinema);
+    }
+
+    fn load_encoding_snippet(encoding_body: &str) -> EncodingConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "name = \"Encoding Test\"\noutput = \"out\"\n[[titles]]\nname = \"Main\"\nvideo = \"movie.mp4\"\n[encoding]\n{encoding_body}\n"
+            ),
+        )
+        .unwrap();
+        Project::load(&path).unwrap().encoding
+    }
+
+    #[test]
+    fn disc_size_and_smart_bitrate_defaults_and_legacy_rules() {
+        let default = load_encoding_snippet("fps = \"24000/1001\"");
+        assert_eq!(default.disc_size, DiscSize::Bd25);
+        assert!(default.smart_bitrate);
+
+        // Legacy projects with an explicit bitrate stay manual.
+        let legacy_manual = load_encoding_snippet("fps = \"24000/1001\"\nvideo_bitrate = 20000000");
+        assert_eq!(legacy_manual.disc_size, DiscSize::Bd25);
+        assert!(!legacy_manual.smart_bitrate);
+        assert_eq!(legacy_manual.video_bitrate, Some(20_000_000));
+
+        let explicit_disc = load_encoding_snippet("disc_size = \"bd50\"");
+        assert_eq!(explicit_disc.disc_size, DiscSize::Bd50);
+        assert!(explicit_disc.smart_bitrate);
+
+        let explicit_manual = load_encoding_snippet("disc_size = \"bd100\"\nsmart_bitrate = false");
+        assert_eq!(explicit_manual.disc_size, DiscSize::Bd100);
+        assert!(!explicit_manual.smart_bitrate);
+
+        let custom = load_encoding_snippet("disc_size = \"custom\"\nvideo_bitrate = 25000000");
+        assert_eq!(custom.disc_size, DiscSize::Custom);
+        assert!(!custom.smart_bitrate);
+
+        let mut invalid_custom = custom.clone();
+        invalid_custom.smart_bitrate = true;
+        let mut p = project(vec![0.0]);
+        p.encoding = invalid_custom;
+        assert!(p.validate_for_build(&[12.0]).is_err());
+    }
+
+    #[test]
+    fn disc_size_and_smart_bitrate_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(vec![0.0]);
+        p.encoding.disc_size = DiscSize::Bd50;
+        p.encoding.smart_bitrate = true;
+        p.encoding.video_bitrate = Some(24_000_000);
+        let path = dir.path().join("project.toml");
+        p.save(&path).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.encoding.disc_size, DiscSize::Bd50);
+        assert!(loaded.encoding.smart_bitrate);
+        assert_eq!(loaded.encoding.video_bitrate, Some(24_000_000));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("disc_size = \"bd50\""));
+        assert!(text.contains("smart_bitrate = true"));
     }
 
     #[test]

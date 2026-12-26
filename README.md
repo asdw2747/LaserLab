@@ -33,6 +33,10 @@ of implemented, hardware-validated, pending, and planned work.
 ## Features
 
 - **1080p or 720p** H.264 output, with AC-3 stereo audio
+- **Disc size targeting and Smart Bitrate**: choose BD-25, BD-50, BD-100, or
+  Custom; Smart Bitrate calculates a safe 4–35 Mbps video bitrate from total
+  title duration, audio tracks, and a 150 MB menu/UDF reserve, keeping the
+  40 Mbps mux ceiling and estimating ISO size before building
 - Blu-ray-compatible PMT descriptors, dedicated PCR PID with valid timestamps,
   and `fake-interlaced` 25/29.97 1080p output
 - **Multiple titles**, each with its own video, chapters/scenes, audio tracks,
@@ -153,6 +157,12 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
 - **Autosave**: unsaved edits are backed up to the LaserLab config folder after
   a short idle delay; if the app closes unexpectedly, the next launch offers to
   recover the autosaved project. Recent projects are listed under **Recent**.
+- **Smart Bitrate**: under **Encoding**, pick **Disc size** and keep **Smart
+  Bitrate** checked to let LaserLab recalculate the video bitrate whenever
+  titles, durations, audio tracks, or disc size change. Editing the bitrate
+  field manually switches Smart Bitrate off. The live summary shows the chosen
+  bitrate, estimated ISO size, and overflow/quality warnings; build logs list
+  the same details.
 - **Button layout editor**: enable **Edit button layout** above the menu
   preview, then drag the highlighted **Play**, **Scenes**, and **Titles**
   buttons on the Main menu preview or the **Back** button on the Scenes menu
@@ -282,9 +292,11 @@ template = "cinema"        # classic | minimal | cinema | noir | ocean | forest
 [encoding]
 fps = "24000/1001"
 resolution = "1080p"       # 1080p | 720p
-video_bitrate = 20000000
+video_bitrate = 20000000     # updated automatically when smart_bitrate = true
 audio_bitrate = 192000
 fast = false
+disc_size = "bd25"           # bd25 | bd50 | bd100 | custom
+smart_bitrate = true         # auto-target the selected disc capacity
 
 [[titles]]
 name = "Main Feature"
@@ -357,6 +369,13 @@ chapters = [0.0, 30.0]
   (`play`, `scenes`, `titles`, `back`) take `[x, y, w, h]` rectangles inside
   the 1920×1080 logical frame (minimum 40×24). Invalid values are rejected
   before building.
+- `disc_size` selects `bd25` (22.2 GiB usable), `bd50` (44.5 GiB), `bd100`
+  (89.0 GiB), or `custom`. With `smart_bitrate = true` (default for BD-25/50/100),
+  the GUI and CLI calculate the video bitrate from total runtime and audio
+  bitrates so the estimated ISO stays inside the usable budget; the GUI updates
+  it live and shows size/warnings. Legacy projects with an explicit
+  `video_bitrate` but no `disc_size` load with Smart Bitrate off. `custom` uses
+  a manual bitrate with no capacity limit.
 - `resolution` is project-wide and supports `1080p` (1920x1080) and `720p`
   (1280x720).
 - `fps` supports 24000/1001, 24/1, 25/1 and 30000/1001. 25/29.97 at 1080p are

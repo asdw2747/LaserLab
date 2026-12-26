@@ -26,6 +26,7 @@ Legend:
 | 4K UHD Blu-ray (HEVC, HDR10/HLG/Dolby Vision) | Planned | Requires 2160p pipeline, HDR handling, and AACS licensing considerations. |
 | 3D Blu-ray / MVC | Planned | Not started. |
 | 50/60 fps, interlaced sources, deinterlacing | Planned | Current fps set is limited and source handling assumes 8-bit SDR progressive-compatible input. |
+| Smart disc-size targeting (BD-25/50/100/Custom) | Done | GUI + CLI smart bitrate calculator uses total runtime, exact/estimated audio rates, 150 MB reserve, 1.06 TS overhead, 4–35 Mbps clamp, and 40 Mbps mux headroom; live ISO estimate and warnings. Hardware validation pending. |
 | Multi-angle / seamless branching playlists | Planned | Playlists are currently one play item per title. |
 
 ## 2. Audio

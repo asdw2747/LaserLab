@@ -1,10 +1,16 @@
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 
 use crate::hdmv::{
     CODING_AC3, CODING_DTS, CODING_DTSHD, CODING_DTSHD_MA, CODING_EAC3, CODING_LPCM, CODING_TRUEHD,
 };
-use crate::media::AudioStreamInfo;
-use crate::project::{AudioCodec, AudioMode, AudioTrackConfig};
+use crate::media::{AudioStreamInfo, MediaInfo};
+use crate::project::{
+    AudioCodec, AudioMode, AudioTrackConfig, MAX_AUDIO_TRACKS, TitleConfig, normalize_lang,
+};
+
+/// Conservative fallback bitrate for lossless passthrough streams when
+/// ffprobe does not report a usable bitrate.
+pub const LOSSLESS_AUDIO_FALLBACK_BPS: u64 = 3_500_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodeCodec {
@@ -420,6 +426,18 @@ pub fn resolve_audio_track(
     }
 }
 
+fn passthrough_fallback_bitrate(coding: u8, channels: u32) -> u64 {
+    match coding {
+        CODING_AC3 => 640_000,
+        CODING_EAC3 => 1_500_000,
+        CODING_DTS => 1_536_000,
+        CODING_DTSHD => 3_000_000,
+        CODING_DTSHD_MA | CODING_TRUEHD => LOSSLESS_AUDIO_FALLBACK_BPS,
+        _ if channels > 0 => channels as u64 * 1_000_000,
+        _ => 1_000_000,
+    }
+}
+
 impl ResolvedAudio {
     pub fn action_bitrate(&self) -> Option<u64> {
         match self.action {
@@ -427,6 +445,90 @@ impl ResolvedAudio {
             AudioAction::Encode { bitrate, .. } => bitrate,
         }
     }
+
+    /// Best available encoded bitrate estimate for disc-size calculations.
+    ///
+    /// Encoded lossy tracks use their configured target, LPCM uses the exact
+    /// uncompressed rate, and passthrough tracks use ffprobe's reported stream
+    /// bitrate when available, falling back to conservative codec defaults.
+    pub fn estimated_bitrate(&self, source: Option<&AudioStreamInfo>) -> u64 {
+        match self.action {
+            AudioAction::Encode {
+                codec: EncodeCodec::Lpcm,
+                ..
+            } => {
+                let bits = self.bit_depth.unwrap_or(16) as u64;
+                (self.channels as u64)
+                    .saturating_mul(self.sample_rate as u64)
+                    .saturating_mul(bits)
+            }
+            AudioAction::Encode {
+                bitrate: Some(bitrate),
+                ..
+            } => bitrate,
+            AudioAction::Encode { codec, .. } => match codec {
+                EncodeCodec::Ac3 => 640_000,
+                EncodeCodec::Eac3 => 1_500_000,
+                EncodeCodec::Dts => 1_536_000,
+                EncodeCodec::Lpcm => 0,
+            },
+            AudioAction::Copy => source
+                .and_then(|stream| stream.bit_rate)
+                .filter(|bitrate| *bitrate > 0)
+                .unwrap_or_else(|| passthrough_fallback_bitrate(self.coding, self.channels)),
+        }
+    }
+}
+
+/// Resolve all audio tracks for a title using the same planning rules as the
+/// build pipeline (including the implicit default track when none are listed).
+pub fn resolve_title_audio(
+    title: &TitleConfig,
+    info: &MediaInfo,
+    default_bitrate: u64,
+) -> Result<Vec<ResolvedAudio>> {
+    let mut tracks = Vec::new();
+    if title.audio.is_empty() {
+        let source = info.audio_streams.first();
+        let language = source
+            .and_then(|s| s.language.as_deref())
+            .and_then(|l| normalize_lang(l).ok())
+            .unwrap_or_else(|| "eng".to_string());
+        let cfg = AudioTrackConfig::new(0, language, None);
+        let source_index = source.map(|_| 0usize);
+        let resolved = resolve_audio_track(&cfg, source, source_index, default_bitrate)
+            .with_context(|| format!("title {:?} default audio track", title.name))?;
+        tracks.push(resolved);
+    } else {
+        if title.audio.len() > MAX_AUDIO_TRACKS {
+            bail!("title {:?} has too many audio tracks", title.name);
+        }
+        for (k, cfg) in title.audio.iter().enumerate() {
+            let source = if info.has_audio {
+                if cfg.source >= info.audio_streams.len() {
+                    bail!(
+                        "title {:?} audio track {} selects source audio stream {}, but the video only has {} audio stream(s)",
+                        title.name,
+                        k + 1,
+                        cfg.source + 1,
+                        info.audio_streams.len()
+                    );
+                }
+                Some(&info.audio_streams[cfg.source])
+            } else {
+                None
+            };
+            let source_index = if info.has_audio {
+                Some(cfg.source)
+            } else {
+                None
+            };
+            let resolved = resolve_audio_track(cfg, source, source_index, default_bitrate)
+                .with_context(|| format!("title {:?} audio track {}", title.name, k + 1))?;
+            tracks.push(resolved);
+        }
+    }
+    Ok(tracks)
 }
 
 #[cfg(test)]
@@ -569,5 +671,71 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn estimated_bitrate_handles_lpcm_passthrough_and_fallbacks() {
+        let mut truehd = stream("truehd", Some("TrueHD"), 8, 48_000);
+        let copy_truehd = ResolvedAudio {
+            source: Some(0),
+            source_codec: Some("truehd".to_string()),
+            language: *b"eng",
+            action: AudioAction::Copy,
+            coding: CODING_TRUEHD,
+            channels: 8,
+            sample_rate: 48_000,
+            bit_depth: None,
+            warning: None,
+            description: String::new(),
+        };
+        assert_eq!(
+            copy_truehd.estimated_bitrate(Some(&truehd)),
+            LOSSLESS_AUDIO_FALLBACK_BPS
+        );
+        truehd.bit_rate = Some(4_200_000);
+        assert_eq!(copy_truehd.estimated_bitrate(Some(&truehd)), 4_200_000);
+
+        let ac3_copy = ResolvedAudio {
+            source: Some(0),
+            source_codec: Some("ac3".to_string()),
+            language: *b"eng",
+            action: AudioAction::Copy,
+            coding: CODING_AC3,
+            channels: 6,
+            sample_rate: 48_000,
+            bit_depth: None,
+            warning: None,
+            description: String::new(),
+        };
+        let ac3_source = stream("ac3", None, 6, 48_000);
+        assert_eq!(ac3_copy.estimated_bitrate(Some(&ac3_source)), 640_000);
+
+        let lpcm = ResolvedAudio {
+            source: Some(0),
+            source_codec: Some("flac".to_string()),
+            language: *b"eng",
+            action: AudioAction::Encode {
+                codec: EncodeCodec::Lpcm,
+                bitrate: None,
+            },
+            coding: CODING_LPCM,
+            channels: 6,
+            sample_rate: 48_000,
+            bit_depth: Some(24),
+            warning: None,
+            description: String::new(),
+        };
+        assert_eq!(lpcm.estimated_bitrate(None), 6 * 48_000 * 24);
+
+        let encoded = ResolvedAudio {
+            action: AudioAction::Encode {
+                codec: EncodeCodec::Ac3,
+                bitrate: Some(448_000),
+            },
+            coding: CODING_AC3,
+            bit_depth: None,
+            ..lpcm
+        };
+        assert_eq!(encoded.estimated_bitrate(None), 448_000);
     }
 }
