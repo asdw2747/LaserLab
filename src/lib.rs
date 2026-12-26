@@ -17,4 +17,6 @@ pub mod series;
 pub mod template;
 pub mod thd;
 pub mod udf;
+pub mod ui;
 pub mod util;
+pub mod version;

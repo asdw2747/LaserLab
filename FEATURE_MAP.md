@@ -1,7 +1,7 @@
 # LaserLab Feature Map
 
-**Status: early preview (0.2.0).** LaserLab is published as an early preview
-on GitHub. This file tracks what is implemented, what has been validated on
+**Status: early preview (0.3.0 "Twilight").** LaserLab is published as an
+early preview on GitHub. This file tracks what is implemented, what has been validated on
 real players, and what remains to be built.
 
 Legend:
@@ -82,9 +82,13 @@ Legend:
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Desktop GUI (New/Open/Save/Save As) | Done | Native file pickers, probing, validation, previews, progress, cancellation. |
-| Menu previews | Done | Main, Scenes, and title-list previews refresh after edits settle; interactive layout editor overlays draggable button handles. TV Series mode previews Series Main, each episode page, and episode detail pages. |
-| TV Series workflow | Done | Disc mode selector, Series settings (title, optional season/disc, 4/6 per page, episode submenus), per-episode metadata, Batch Add Episodes (natural sort, filename parsing/cleaning, probing, sidecar subtitles), Apply Track & Chapter Rules, and series preview page selector. |
+| Studio workstation UI (v0.3.0) | Done | Three-pane redesign built in `src/ui/` (theme, widgets, toolbar, sidebar, preview, timeline, inspector, dock). Cobalt-and-slate palette with named `TWILIGHT_COBALT` / `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, 6px corners, generous card padding. Top toolbar, ~250px Disc Summary + Titles/Episodes navigator, flexible 16:9 monitor preview + Scenes & Timeline deck, ~350px 2x2-tab inspector, bottom Action + collapsible Build Log dock. Visually checked in Movie and TV Series modes down to 1280×720. |
+| Track & readiness badges | Done | Colored pills for audio (`COPY · DTS-HD MA`, `COPY · AC-3 5.1`, `ENCODE · AC-3`, etc.), subtitles (`SRT → PGS`, `PGS · .sup`), and build readiness (`Ready`, `Blocked · N`, `Building…`) derived from existing resolved audio plans and validation results. |
+| Clickable release badge | Done | Top-toolbar `v0.3.0 "Twilight"` pill is hoverable and clickable; it cycles subtle studio quotes in the dock status bar/tooltip without creating undo history or dirtying the project. |
+| Desktop GUI (New/Open/Save/Save As) | Done | Native file pickers, probing, validation, previews, progress, cancellation. Toolbar shows project filename, dirty dot, autosave hint, and readiness pill. |
+| Menu previews | Done | Dark monitor bezel framing 16:9 previews; quick tabs (Movie: Main Menu / Scenes / Title List; Series: Main Menu / Episode Grid with page chips + Detail toggle / Scenes); Refresh + stale pill; interactive layout editor overlays draggable button handles. TV Series mode previews Series Main, episode pages, detail pages, and per-episode scene grids. |
+| Scene timeline deck | Done | Horizontal scrubber with draggable markers plus a horizontal strip of cached thumbnail cards (time drag, ±1s, remove) and `+ Add Scene` / `Auto Chapters` / `Sort` controls with inline validation. |
+| TV Series workflow | Done | Sidebar Movie/TV Series segmented toggle and navigator actions, Series settings + layout options in Menu & Branding, per-episode metadata in Title / Episode, Batch Add Episodes (natural sort, filename parsing/cleaning, probing, sidecar subtitles), Apply Track & Chapter Rules, and series preview tabs. |
 | Scene thumbnail cache | Done | Background worker avoids blocking the UI. |
 | Undo/redo and editor shortcuts | Done | Snapshot undo/redo (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z), Ctrl+S save, Alt+Left/Right scene nudging (Shift for 0.1s). |
 | Autosave, recent projects, crash recovery | Done | Debounced autosave to config dir, recovery prompt on startup, Recent menu (8 entries). |
@@ -103,7 +107,8 @@ Legend:
 | macOS build and packaging | Planned | Not tested/packaged. |
 | Windows installer and code signing | Planned | Current distribution is a portable ZIP. |
 | DejaVu font license in package | Done | Full license and notice included in `LICENSES/`. |
-| GitHub publication and releases | Done | Public repository at https://github.com/asdw2747/LaserLab; early-preview releases v0.1.0, v0.1.1, v0.1.2, and v0.2.0 include Windows ZIP and Linux AppImage assets. |
+| Release codenames | Done | Debian-style MLP-character roadmap in `src/version.rs`: 0.3.0 is `RELEASE_CODENAME = "Twilight"`, planned 1.0.0 is `"Trixie"`. `laserlab --version` prints `LaserLab v0.3.0 "Twilight"`; GUI toolbar pill, README/CHANGELOG match. |
+| GitHub publication and releases | Done | Public repository at https://github.com/asdw2747/LaserLab; early-preview releases v0.1.0, v0.1.1, v0.1.2, v0.2.0, and v0.3.0 include Windows ZIP and Linux AppImage assets. |
 | GitHub Actions CI and automated releases | Planned | Release builds are currently produced by local scripts. |
 | Localization and accessibility | Planned | UI is English-only; keyboard navigation/accessibility review pending. |
 
@@ -111,16 +116,16 @@ Legend:
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Unit tests | Done | Rust tests cover project validation (including legacy and TV Series schemas), HDMV bits (including `GPR0` set/compare and navigation encodings), series graph/pagination (1, 4, 6, 10, 24 episodes), natural sorting/sidecar matching/rule propagation, series Smart Bitrate, audio planning, PGS/SRT, layout/theme fitting, UDF, etc. |
+| Unit tests | Done | 96 Rust tests cover project validation (including legacy and TV Series schemas), HDMV bits (including `GPR0` set/compare and navigation encodings), series graph/pagination (1, 4, 6, 10, 24 episodes), natural sorting/sidecar matching/rule propagation, series Smart Bitrate, audio planning, PGS/SRT, layout/theme fitting, UDF, plus v0.3.0 release codename/quotes, palette constants, track/subtitle badge labels, and 16:9 preview fitting. |
 | Smoke scripts | Done | `smoke.sh`, `smoke-features.sh`, `smoke-audio.sh`, `smoke-menus.sh`, `smoke-subtitles.sh`, `smoke-series.sh` (two pages, detail submenus, scene grids, bytecode graph, optional libbluray/hdmv-menus checks). |
-| Release check script | Done | `scripts/release-check.sh` runs formatting, tests, and all six smoke scripts. |
+| Release check script | Done | `scripts/release-check.sh` runs formatting, tests, and all six smoke scripts. GUI visually verified in Movie and TV Series modes at default size and 1280×720 (inspector tabs, preview tabs, build log, blocked state, Easter egg). |
 | Hardware matrix for new features | Planned | Validate SRT→PGS rendering/switching, new templates/branding, and TV Series menus/`GPR0` Play All navigation on the four known players. |
 | Audio hardware matrix | Planned | TrueHD/Atmos, E-AC-3, DTS-HD HR, and multichannel LPCM on receivers/players. |
 | Stress/fuzz testing | Planned | Large projects, long subtitles, malformed inputs, disk-full/IO errors. |
 
 ## Current known limitations
 
-- Early-stage 0.2.0 software; project formats and behavior may change.
+- Early-stage 0.3.0 ("Twilight") software; project formats and behavior may change.
 - HDMV only: no BD-J, no Java applications, no UHD/HDR, no 3D.
 - Still menus only; no motion menus, popup menus, or in-menu audio/subtitle pages.
 - Layout editing moves main-menu buttons and the Scenes Back button only; title-list/series grids and button sizes are template-controlled.

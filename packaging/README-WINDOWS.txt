@@ -1,4 +1,4 @@
-LaserLab 0.2.0 (Windows portable, early preview)
+LaserLab 0.3.0 "Twilight" (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -44,15 +44,26 @@ Quick start
    headings/subtitles. Optionally override the accent color, heading color,
    background dim, heading scale, and button corner radius under "Menu
    styling"; "Reset styling to template defaults" clears those overrides.
-7. Choose an output folder.
-8. The preview refreshes after edits settle; you can also click "Refresh
-   preview" to see the main and Scenes menus (and title list). Enable
-   "Edit button layout" to drag the Play/Scenes/Titles or Back buttons.
-   Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S save, autosave recovery, and the
-   Recent menu are available in the toolbar; Alt+Left/Right nudges the
-   selected scene by 1s (Shift = 0.1s).
-9. Click "Build BDMV + ISO". The build log and progress appear at the bottom;
-   Cancel stops an encode in progress.
+7. Choose an output folder in the "Encode & Output" inspector tab.
+8. The center monitor preview refreshes after edits settle; quick tabs switch
+   between Main Menu, Scenes, and Title List (or Main Menu, Episode Grid, and
+   Scenes in TV Series mode), and "Refresh" is in the preview header. The
+   Scenes & Timeline deck below the monitor has the horizontal timeline
+   scrubber and a horizontal strip of scene thumbnail cards. The right
+   inspector groups everything into four tabs: Title / Episode, Audio &
+   Subtitles, Menu & Branding, and Encode & Output. Enable "Edit button
+   layout" under Menu & Branding > Button Layout to drag the Play/Scenes/
+   Titles or Back buttons on the preview.
+   The left sidebar has the Disc Summary (Movie/TV Series toggle, Disc Size,
+   live Smart Bitrate/Estimated ISO with capacity bar) and the Titles/Episodes
+   list. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S save, autosave recovery, and the
+   Recent menu are in the top toolbar; Alt+Left/Right nudges the selected
+   scene by 1s (Shift = 0.1s). Click the v0.3.0 "Twilight" pill in the
+   toolbar for a tiny studio quote (hover shows it too) — purely cosmetic.
+9. Click "Build BDMV + ISO" (or "Build BDMV") in the bottom dock. Build
+   progress and status appear inline; the Build Log drawer opens during a
+   build and can be collapsed/expanded. Cancel Build stops an encode in
+   progress while preserving the previous output.
 10. Burn the completed .iso with ImgBurn (UDF 2.50 is built into the image) or
     use the BDMV folder directly.
 
@@ -72,6 +83,10 @@ Disc features
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
   margin, and color styling
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
+- v0.3.0 "Twilight" studio workstation UI with named cobalt accents
+  (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN), track/readiness badges
+  (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
+  and a clickable release-codename version pill with subtle studio quotes
 - Menu styling overrides: accent color, heading color, background dim, heading
   scale, and button corner radius
 - Audio/subtitle selection is done with the Blu-ray player's remote buttons;

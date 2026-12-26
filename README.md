@@ -1,9 +1,9 @@
 # LaserLab
 
-**Early preview (0.2.0).** LaserLab is published as an early preview and is
-still under active development. Features, project-file options, generated disc
-layouts, and packaging may still change. Test discs on your own players and
-keep backups before relying on a build.
+**LaserLab v0.3.0 "Twilight" — early preview.** LaserLab is published as an
+early preview and is still under active development. Features, project-file
+options, generated disc layouts, and packaging may still change. Test discs on
+your own players and keep backups before relying on a build.
 
 LaserLab is a small, cross-platform **HDMV** Blu-ray authoring tool written in
 Rust: movie and TV-series discs, video titles/episodes, chapter/scene menus, a
@@ -13,7 +13,10 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab 0.2.0 is an early-preview release. See [CHANGELOG.md](CHANGELOG.md) for
+LaserLab v0.3.0 "Twilight" is an early-preview release. Releases follow a
+Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
+1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
+`laserlab --version` and the GUI toolbar. See [CHANGELOG.md](CHANGELOG.md) for
 what is included and [FEATURE_MAP.md](FEATURE_MAP.md) for the complete picture
 of implemented, hardware-validated, pending, and planned work.
 
@@ -84,15 +87,22 @@ of implemented, hardware-validated, pending, and planned work.
 - BDMV folder output
 - **native UDF 2.50 ISO writer in Rust** (no Python `udfkit` or `genisoimage`
   dependency)
-- desktop editor (`laserlab-gui` / `LaserLab.exe`) with project
-  open/save, recent projects, undo/redo, autosave crash recovery, native file
-  pickers, source probing, validation, template/resolution selection, menu
-  styling, interactive button-layout editing, visual scene editing, multi-title
-  and TV-series editing (Disc mode selector, Series settings, per-episode
-  metadata, Batch Add Episodes with natural sort/filename parsing/sidecar
-  matching, Apply Track & Chapter Rules, Series Main/page/detail previews),
-  SRT subtitle styling, menu previews, live build log, progress and
-  cancellation
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`): cobalt-and-
+  slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` / `DJ_PON3_CYAN` palette), top
+  toolbar with clickable `v0.3.0 "Twilight"` release badge, three-pane layout
+  (Disc Summary + Titles/Episodes navigator, center live 16:9 menu monitor with
+  preview tabs and a horizontal Scenes & Timeline deck, right 2x2-tab
+  inspector), and bottom build-action/log dock. Tabs: **Title / Episode**,
+  **Audio & Subtitles**, **Menu & Branding**, **Encode & Output**. Responsive
+  down to 1280×720. Includes project open/save, recent projects, undo/redo,
+  autosave crash recovery, native file pickers, source probing, validation,
+  template/resolution selection, menu styling, interactive button-layout
+  editing, visual scene editing, multi-title and TV-series editing (Disc mode
+  toggle, Series settings, per-episode metadata, Batch Add Episodes with
+  natural sort/filename parsing/sidecar matching, Apply Track & Chapter Rules,
+  Series Main/Episode Grid/Scenes previews), SRT subtitle styling, colored
+  track/readiness badges, live build log, progress and cancellation. Clicking
+  the version pill cycles subtle studio quotes without touching project state.
 - portable Windows ZIP packaging with bundled `ffmpeg.exe`, `ffprobe.exe`, and `tsmuxer.exe`
 
 Burning is intentionally left to ImgBurn (or another reliable burner): LaserLab
@@ -171,19 +181,28 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
 - **Autosave**: unsaved edits are backed up to the LaserLab config folder after
   a short idle delay; if the app closes unexpectedly, the next launch offers to
   recover the autosaved project. Recent projects are listed under **Recent**.
-- **Smart Bitrate**: under **Encoding**, pick **Disc size** and keep **Smart
+- **Smart Bitrate**: use the **Disc Summary** in the left sidebar (mode toggle,
+  Disc size, live Smart Bitrate/Estimated ISO readout with capacity bar and
+  warning) or the full **Encode & Output** inspector tab. Keep **Smart
   Bitrate** checked to let LaserLab recalculate the video bitrate whenever
-  titles, durations, audio tracks, or disc size change. Editing the bitrate
-  field manually switches Smart Bitrate off. The live summary shows the chosen
-  bitrate, estimated ISO size, and overflow/quality warnings; build logs list
-  the same details.
-- **Button layout editor**: enable **Edit button layout** above the menu
-  preview, then drag the highlighted **Play**, **Scenes**, and **Titles**
-  buttons on the Main menu preview or the **Back** button on the Scenes menu
-  preview. **Reset button layout** removes custom positions. Title-list buttons
+  titles, durations, audio tracks, or disc size change. Editing the video
+  bitrate field manually switches Smart Bitrate off. The live summary shows
+  the chosen bitrate, estimated ISO size, and overflow/quality warnings; build
+  logs list the same details.
+- **Button layout editor**: open **Menu & Branding → Button Layout**, enable
+  **Edit button layout**, then drag the highlighted **Play**, **Scenes**, and
+  **Titles** buttons on the Main Menu preview or the **Back** button on the
+  Scenes preview. **Reset layout** removes custom positions. Title-list buttons
   keep the automatic template grid, and dragging moves buttons without resizing
   them. Custom positions are saved in 1080p logical coordinates under
   `[menu.layout]` and apply to authored menus as well as previews.
+- **Preview tabs**: Movie mode offers **Main Menu**, **Scenes**, and **Title
+  List** (when multiple titles exist); TV Series mode offers **Main Menu**,
+  **Episode Grid** (page chips plus a **Detail** toggle), and **Scenes** (the
+  selected episode's scene grid).
+- **Studio quotes**: clicking the `v0.3.0 "Twilight"` pill in the top toolbar
+  cycles a short status-bar quote (also previewed on hover) without creating
+  undo history or dirtying the project.
 
 ## Tests
 
@@ -204,6 +223,10 @@ cargo test
 ./scripts/smoke-subtitles.sh # SRT -> PGS authoring, tsMuxeR mux, FFmpeg decode check
 ./scripts/smoke-series.sh   # TV Series: pagination, detail submenus, scene grids, GPR0 graph, Smart Bitrate
 ```
+
+`cargo test` also covers the release codename/quotes (`src/version.rs`), theme
+palette constants, track/subtitle badge labels, and 16:9 preview fitting. The
+GUI is visually checked in Movie and TV Series modes down to `1280×720`.
 
 The output is a `BDMV` folder; with `--iso`, a UDF 2.50 image is written next
 to it. `--keep-work` keeps the menu images, `.sup` IG streams and encoded
@@ -478,6 +501,14 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
+- Studio workstation GUI (v0.3.0): cobalt-and-slate theme with named
+  `TWILIGHT_COBALT` / `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar,
+  250px Disc Summary + Titles/Episodes navigator, live 16:9 monitor preview,
+  horizontal Scenes & Timeline deck, 350px four-tab inspector, bottom build
+  action bar with collapsible log drawer, track/readiness pills, and a
+  clickable release-codename version badge with subtle studio quotes
+- Debian-style release-codename system (`src/version.rs`): 0.3.0 is
+  `"Twilight"` on the MLP-character roadmap leading to `"Trixie"` for 1.0.0
 - TV Series mode with up to 24 episodes: Series Main, paginated episode grids
   (4 or 6 per page), optional episode detail submenus and per-episode scene
   grids, and `GPR0`-driven Play All / single-episode navigation
@@ -502,7 +533,7 @@ See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
   timing offsets, forced subtitles, and richer text subtitle formats.
 - **Menus and navigation**: custom layouts, per-title backgrounds, popup/setup
   pages, motion menus, and movie-mode pagination beyond 9 titles/scenes (TV
-  Series pagination up to 24 episodes is implemented in 0.2.0).
+  Series pagination up to 24 episodes is implemented in 0.3.0).
 - **Platform work**: Linux packaging, macOS, Windows installer/signing, and
   eventual UHD/HDR and BD-J considerations.
 - **Release work**: GitHub publication and CI, packaging and release automation,

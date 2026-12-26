@@ -1157,7 +1157,7 @@ episode_number = 7
 "#,
         )
         .unwrap();
-        let mut p = Project::load(&path).unwrap();
+        let p = Project::load(&path).unwrap();
         assert_eq!(p.disc_mode, DiscMode::Series);
         let series = p.series.as_ref().unwrap();
         assert_eq!(series.series_title, "My Show");

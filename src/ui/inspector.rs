@@ -1,0 +1,1274 @@
+//! Right inspector: four focused property tabs (`Title / Episode`,
+//! `Audio & Subtitles`, `Menu & Branding`, `Encode & Output`).
+
+use eframe::egui::{self, Align, Layout, RichText, vec2};
+
+use crate::audio::resolve_audio_track;
+use crate::gui::GuiState;
+use crate::pgs::{self, SubtitlePosition};
+use crate::project::{
+    AudioCodec, AudioMode, AudioTrackConfig, DiscMode, DiscSize, MAX_AUDIO_TRACKS,
+    MAX_SUBTITLE_TRACKS, MenuTemplate, OutputResolution, SubtitleTrackConfig,
+};
+use crate::template;
+use crate::ui::preview::SeriesPreviewTab;
+use crate::ui::{theme, widgets};
+use crate::util;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum InspectorTab {
+    #[default]
+    TitleEpisode,
+    AudioSubtitles,
+    MenuBranding,
+    EncodeOutput,
+}
+
+impl InspectorTab {
+    fn id(self) -> u8 {
+        match self {
+            InspectorTab::TitleEpisode => 0,
+            InspectorTab::AudioSubtitles => 1,
+            InspectorTab::MenuBranding => 2,
+            InspectorTab::EncodeOutput => 3,
+        }
+    }
+}
+
+pub(crate) fn show_panel(root: &mut egui::Ui, state: &mut GuiState) {
+    egui::Panel::right("inspector")
+        .resizable(false)
+        .exact_size(350.0)
+        .frame(theme::panel_frame())
+        .show(root, |ui| show(ui, state));
+}
+
+fn show(ui: &mut egui::Ui, state: &mut GuiState) {
+    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+    let gap = 6.0;
+    let cell_width = ((ui.available_width() - gap) * 0.5).max(100.0);
+    let tabs = [
+        (InspectorTab::TitleEpisode, "Title / Episode"),
+        (InspectorTab::AudioSubtitles, "Audio & Subtitles"),
+        (InspectorTab::MenuBranding, "Menu & Branding"),
+        (InspectorTab::EncodeOutput, "Encode & Output"),
+    ];
+    let mut chosen = state.inspector_tab;
+    egui::Grid::new("inspector-tabs")
+        .num_columns(2)
+        .spacing(vec2(gap, gap))
+        .show(ui, |ui| {
+            for (i, (tab, label)) in tabs.iter().enumerate() {
+                if widgets::tab_button(
+                    ui,
+                    label,
+                    state.inspector_tab == *tab,
+                    true,
+                    vec2(cell_width, 30.0),
+                )
+                .clicked()
+                {
+                    chosen = *tab;
+                }
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    state.inspector_tab = chosen;
+
+    ui.add_space(6.0);
+    if let Some(err) = state.global_error.clone() {
+        widgets::card(ui, |ui| {
+            ui.label(
+                RichText::new(widgets::truncate_chars(&err, 74))
+                    .size(11.0)
+                    .color(theme::DANGER),
+            )
+            .on_hover_text(err);
+        });
+        ui.add_space(4.0);
+    }
+
+    let tab = state.inspector_tab;
+    egui::ScrollArea::vertical()
+        .id_salt(("inspector-scroll", tab.id()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            match tab {
+                InspectorTab::TitleEpisode => title_episode_tab(ui, state),
+                InspectorTab::AudioSubtitles => audio_subtitles_tab(ui, state),
+                InspectorTab::MenuBranding => menu_branding_tab(ui, state),
+                InspectorTab::EncodeOutput => encode_output_tab(ui, state),
+            }
+            ui.add_space(8.0);
+        });
+}
+
+fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    let idx = state.selected();
+    if state.project.titles.get(idx).is_none() {
+        widgets::hint(ui, "The project has no titles.");
+        return;
+    }
+    let series_mode = state.project.disc_mode == DiscMode::Series;
+    let media_info = state.media_infos.get(idx).and_then(|m| m.as_ref()).cloned();
+    let media_error = state.media_errors.get(idx).and_then(|e| e.clone());
+    let validation_error = state.validation_errors.get(idx).and_then(|e| e.clone());
+    let initial_heading = state.project.titles[idx].menu_heading(&state.project, idx);
+    let initial_subtitle = state.project.titles[idx].menu_subtitle(&state.project, idx);
+
+    let mut changed = false;
+    let mut video_changed = false;
+
+    {
+        let title = &mut state.project.titles[idx];
+
+        widgets::section(ui, "Source Video", |ui| {
+            if widgets::labeled_path_row(
+                ui,
+                if series_mode {
+                    "Episode video"
+                } else {
+                    "Video file"
+                },
+                &mut title.video,
+                "Choose",
+                widgets::PickerKind::Video,
+            ) {
+                changed = true;
+                video_changed = true;
+            }
+            if let Some(info) = &media_info {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                    widgets::badge(
+                        ui,
+                        &format!("{}×{}", info.width, info.height),
+                        widgets::Tone::Accent,
+                    );
+                    widgets::badge(
+                        ui,
+                        &format!("{:.3} fps", info.fps.0 as f64 / info.fps.1 as f64),
+                        widgets::Tone::Neutral,
+                    );
+                    widgets::badge(ui, &util::fmt_time(info.duration), widgets::Tone::Neutral);
+                    widgets::badge(
+                        ui,
+                        &format!(
+                            "{} audio stream{}",
+                            info.audio_streams.len(),
+                            if info.audio_streams.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        ),
+                        widgets::Tone::Cyan,
+                    );
+                });
+            } else if media_error.is_none() {
+                widgets::hint(
+                    ui,
+                    if title.video.as_os_str().is_empty() {
+                        "Choose a video to probe streams and enable the timeline."
+                    } else {
+                        "Probing source media…"
+                    },
+                );
+            }
+            if let Some(err) = &media_error {
+                ui.label(RichText::new(err).size(11.0).color(theme::DANGER));
+            }
+        });
+        ui.add_space(6.0);
+
+        widgets::section(ui, "Identity", |ui| {
+            widgets::field_label(
+                ui,
+                if series_mode {
+                    "Episode name"
+                } else {
+                    "Title name"
+                },
+            );
+            if widgets::text_edit_full(ui, &mut title.name).changed() {
+                changed = true;
+            }
+            if series_mode {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Episode #").size(11.0).color(theme::MUTED));
+                    let mut number = title.episode_number.unwrap_or((idx + 1) as u32);
+                    if ui
+                        .add(egui::DragValue::new(&mut number).range(1..=9999).speed(1))
+                        .on_hover_text("Episode number shown on cards and detail pages")
+                        .changed()
+                    {
+                        title.episode_number = Some(number);
+                        changed = true;
+                    }
+                });
+                widgets::field_label(ui, "Episode title");
+                let mut episode_title = title.episode_title.clone().unwrap_or_default();
+                if widgets::text_edit_full(ui, &mut episode_title).changed() {
+                    title.episode_title = Some(episode_title);
+                    changed = true;
+                }
+                widgets::field_label(ui, "Synopsis");
+                let mut synopsis = title.synopsis.clone().unwrap_or_default();
+                if widgets::multiline_edit(ui, &mut synopsis, 3).changed() {
+                    title.synopsis = Some(synopsis);
+                    changed = true;
+                }
+                widgets::hint(
+                    ui,
+                    "Shown on episode cards/detail pages when episode submenus are enabled.",
+                );
+            }
+        });
+
+        if !series_mode {
+            ui.add_space(6.0);
+            widgets::section(ui, "Title Menu Text", |ui| {
+                widgets::field_label(ui, "Heading");
+                let mut heading = initial_heading.clone();
+                if widgets::text_edit_full(ui, &mut heading).changed() {
+                    changed = true;
+                }
+                if heading != initial_heading {
+                    title.menu_title = Some(heading);
+                }
+                widgets::field_label(ui, "Subtitle");
+                let mut subtitle = initial_subtitle.clone();
+                if widgets::text_edit_full(ui, &mut subtitle).changed() {
+                    changed = true;
+                }
+                if subtitle != initial_subtitle {
+                    title.menu_subtitle = Some(subtitle);
+                }
+                widgets::hint(
+                    ui,
+                    "Used by the selected title's Main and Scenes menu headings.",
+                );
+            });
+        }
+    }
+
+    if let Some(err) = &validation_error {
+        if Some(err) != media_error.as_ref() {
+            ui.add_space(6.0);
+            widgets::section(ui, "Checks", |ui| {
+                ui.label(RichText::new(err).size(11.0).color(theme::DANGER));
+            });
+        }
+    }
+
+    if changed || video_changed {
+        state.notify_title_edited(ui.ctx(), video_changed);
+    }
+}
+
+fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    let idx = state.selected();
+    if state.project.titles.get(idx).is_none() {
+        widgets::hint(ui, "The project has no titles.");
+        return;
+    }
+    let series_mode = state.project.disc_mode == DiscMode::Series;
+    let audio_streams = state
+        .media_infos
+        .get(idx)
+        .and_then(|m| m.as_ref())
+        .map(|info| info.audio_streams.clone())
+        .unwrap_or_default();
+    let stream_labels: Vec<String> = audio_streams
+        .iter()
+        .enumerate()
+        .map(|(si, stream)| format!("S{}: {}", si + 1, stream.summary()))
+        .collect();
+    let stream_channels: Vec<u32> = audio_streams.iter().map(|s| s.channels).collect();
+    let default_audio_bitrate = state.project.encoding.audio_bitrate.unwrap_or(192_000);
+    let default_audio_kbps = default_audio_bitrate / 1000;
+    let validation_error = state.validation_errors.get(idx).and_then(|e| e.clone());
+    let _ = series_mode;
+
+    let mut changed = false;
+    let mut add_subtitle_clicked = false;
+
+    {
+        let title = &mut state.project.titles[idx];
+
+        widgets::section(ui, "Audio Tracks", |ui| {
+            if title.audio.is_empty() {
+                widgets::hint(
+                    ui,
+                    "No explicit audio tracks. Auto uses the first source track: copies compatible AC-3, E-AC-3, DTS/DTS-HD or TrueHD, converts FLAC/PCM to LPCM, or lossy sources to multichannel AC-3.",
+                );
+            }
+            let mut remove_audio: Option<usize> = None;
+            let mut add_audio = false;
+            for (k, track) in title.audio.iter_mut().enumerate() {
+                let source = if track.source < audio_streams.len() {
+                    Some(&audio_streams[track.source])
+                } else {
+                    None
+                };
+                let source_index = source.map(|_| track.source);
+                let resolved =
+                    resolve_audio_track(track, source, source_index, default_audio_bitrate);
+                let (badge_text, badge_tone) = widgets::audio_badge(track, resolved.as_ref().ok());
+                theme::inset_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        widgets::badge(ui, &format!("A{}", k + 1), widgets::Tone::Neutral);
+                        widgets::badge(ui, &badge_text, badge_tone);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::mini_button(ui, "×", widgets::ButtonKind::Ghost, true)
+                                .on_hover_text("Remove audio track")
+                                .clicked()
+                            {
+                                remove_audio = Some(k);
+                            }
+                        });
+                    });
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Source").size(11.0).color(theme::MUTED));
+                        let current = stream_labels
+                            .get(track.source)
+                            .cloned()
+                            .unwrap_or_else(|| format!("Source {}", track.source + 1));
+                        let combo_w = (ui.available_width() - 48.0).max(90.0);
+                        egui::ComboBox::from_id_salt(("audio-src", idx, k))
+                            .width(combo_w)
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                for (si, label) in stream_labels.iter().enumerate() {
+                                    if ui.selectable_value(&mut track.source, si, label).changed() {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    if audio_streams.is_empty() {
+                        widgets::hint(ui, "No source audio streams; Auto encodes silence.");
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Mode").size(11.0).color(theme::MUTED));
+                        egui::ComboBox::from_id_salt(("audio-mode", idx, k))
+                            .width(82.0)
+                            .selected_text(track.mode.as_str())
+                            .show_ui(ui, |ui| {
+                                for mode in [AudioMode::Auto, AudioMode::Copy, AudioMode::Encode] {
+                                    if ui
+                                        .selectable_value(&mut track.mode, mode, mode.as_str())
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Lang").size(11.0).color(theme::MUTED));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut track.language)
+                                    .desired_width(42.0)
+                                    .text_color(theme::TEXT),
+                            )
+                            .on_hover_text("3-letter language code, e.g. eng or spa")
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                    let show_bitrate = track.mode != AudioMode::Copy
+                        && !(track.mode == AudioMode::Encode && track.codec == AudioCodec::Lpcm);
+                    if track.mode == AudioMode::Encode {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Codec").size(11.0).color(theme::MUTED));
+                            egui::ComboBox::from_id_salt(("audio-codec", idx, k))
+                                .width(78.0)
+                                .selected_text(track.codec.as_str())
+                                .show_ui(ui, |ui| {
+                                    for codec in [
+                                        AudioCodec::Auto,
+                                        AudioCodec::Ac3,
+                                        AudioCodec::Eac3,
+                                        AudioCodec::Dts,
+                                        AudioCodec::Lpcm,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut track.codec,
+                                                codec,
+                                                codec.as_str(),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                    }
+                    if show_bitrate {
+                        let source_channels =
+                            stream_channels.get(track.source).copied().unwrap_or(2);
+                        let is_dts =
+                            track.mode == AudioMode::Encode && track.codec == AudioCodec::Dts;
+                        let fallback_kbps = if is_dts {
+                            if source_channels > 2 { 1536 } else { 768 }
+                        } else if source_channels > 2 {
+                            640
+                        } else {
+                            default_audio_kbps
+                        };
+                        let max_kbps = if is_dts { 1536 } else { 640 };
+                        let mut kbps = track.bitrate.unwrap_or(fallback_kbps * 1000) / 1000;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Bitrate").size(11.0).color(theme::MUTED));
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut kbps)
+                                        .range(32..=max_kbps)
+                                        .speed(8)
+                                        .suffix(" kbps"),
+                                )
+                                .changed()
+                            {
+                                track.bitrate = Some(kbps * 1000);
+                                changed = true;
+                            }
+                            widgets::badge(
+                                ui,
+                                if track.mode == AudioMode::Encode {
+                                    "target"
+                                } else {
+                                    "default"
+                                },
+                                widgets::Tone::Neutral,
+                            );
+                        });
+                    }
+                    match resolved {
+                        Ok(resolved) => {
+                            widgets::hint(ui, &resolved.description);
+                            if let Some(warning) = resolved.warning {
+                                ui.label(RichText::new(warning).size(10.5).color(theme::WARNING));
+                            }
+                        }
+                        Err(err) => {
+                            ui.label(
+                                RichText::new(format!("{err:#}"))
+                                    .size(10.5)
+                                    .color(theme::DANGER),
+                            );
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(k) = remove_audio {
+                if k < title.audio.len() {
+                    title.audio.remove(k);
+                    changed = true;
+                }
+            }
+            if widgets::button_full(
+                ui,
+                "+ Add Audio Track",
+                widgets::ButtonKind::Secondary,
+                title.audio.len() < MAX_AUDIO_TRACKS,
+            )
+            .on_hover_text("Add an explicit audio track rule (up to 8 per title)")
+            .clicked()
+            {
+                add_audio = true;
+            }
+            if add_audio {
+                let language = audio_streams
+                    .first()
+                    .and_then(|s| s.language.clone())
+                    .unwrap_or_else(|| "eng".to_string());
+                title.audio.push(AudioTrackConfig::new(0, language, None));
+                changed = true;
+            }
+        });
+
+        ui.add_space(6.0);
+
+        widgets::section(ui, "Subtitle Tracks", |ui| {
+            if title.subtitles.is_empty() {
+                widgets::hint(
+                    ui,
+                    "No subtitle tracks. Add an imported PGS .sup file or a UTF-8 .srt file to author PGS captions.",
+                );
+            }
+            let mut remove_subtitle: Option<usize> = None;
+            for (k, sub) in title.subtitles.iter_mut().enumerate() {
+                let (badge_text, badge_tone) = widgets::subtitle_badge(sub);
+                theme::inset_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        widgets::badge(ui, &format!("S{}", k + 1), widgets::Tone::Neutral);
+                        widgets::badge(ui, badge_text, badge_tone);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::mini_button(ui, "×", widgets::ButtonKind::Ghost, true)
+                                .on_hover_text("Remove subtitle track")
+                                .clicked()
+                            {
+                                remove_subtitle = Some(k);
+                            }
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut sub.language)
+                                        .desired_width(40.0)
+                                        .text_color(theme::TEXT),
+                                )
+                                .on_hover_text("3-letter subtitle language code")
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                    });
+                    ui.add_space(3.0);
+                    widgets::field_label(ui, "File");
+                    let mut file_text = sub.file.to_string_lossy().to_string();
+                    ui.horizontal(|ui| {
+                        let button_w = 66.0;
+                        let field_w = (ui.available_width() - button_w - 6.0).max(70.0);
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut file_text)
+                                    .desired_width(field_w)
+                                    .text_color(theme::TEXT),
+                            )
+                            .on_hover_text(file_text.clone())
+                            .changed()
+                        {
+                            sub.file = std::path::PathBuf::from(file_text);
+                            changed = true;
+                        }
+                        if widgets::compact_button(
+                            ui,
+                            "Choose",
+                            widgets::ButtonKind::Secondary,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter("Subtitles (SRT or PGS)", &["srt", "sup"])
+                                .pick_file()
+                            {
+                                sub.file = p;
+                                changed = true;
+                            }
+                        }
+                    });
+                    if sub.is_srt() {
+                        ui.add_space(3.0);
+                        widgets::group_label(ui, "SRT to PGS style");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Size").size(11.0).color(theme::MUTED));
+                            let mut size =
+                                sub.font_size.unwrap_or(pgs::DEFAULT_SUBTITLE_FONT_SIZE);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut size)
+                                        .range(20..=120)
+                                        .speed(1)
+                                        .suffix(" px"),
+                                )
+                                .changed()
+                            {
+                                sub.font_size = Some(size);
+                                changed = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Position").size(11.0).color(theme::MUTED));
+                            let mut position = sub.position.unwrap_or_default();
+                            egui::ComboBox::from_id_salt(("sub-pos", idx, k))
+                                .width(78.0)
+                                .selected_text(widgets::title_case(position.as_str()))
+                                .show_ui(ui, |ui| {
+                                    for option in [
+                                        SubtitlePosition::Bottom,
+                                        SubtitlePosition::Top,
+                                        SubtitlePosition::Middle,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut position,
+                                                option,
+                                                widgets::title_case(option.as_str()),
+                                            )
+                                            .changed()
+                                        {
+                                            sub.position = Some(position);
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Outline").size(11.0).color(theme::MUTED));
+                            let mut outline =
+                                sub.outline.unwrap_or(pgs::DEFAULT_SUBTITLE_OUTLINE);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut outline)
+                                        .range(0..=10)
+                                        .speed(1)
+                                        .suffix(" px"),
+                                )
+                                .changed()
+                            {
+                                sub.outline = Some(outline);
+                                changed = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Margin").size(11.0).color(theme::MUTED));
+                            let mut margin = sub.margin.unwrap_or(pgs::DEFAULT_SUBTITLE_MARGIN);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut margin)
+                                        .range(0..=400)
+                                        .speed(1)
+                                        .suffix(" px"),
+                                )
+                                .changed()
+                            {
+                                sub.margin = Some(margin);
+                                changed = true;
+                            }
+                            if widgets::compact_button(
+                                ui,
+                                "Reset style",
+                                widgets::ButtonKind::Ghost,
+                                true,
+                            )
+                            .on_hover_text("Reset SRT styling overrides for this track")
+                            .clicked()
+                            {
+                                sub.reset_style();
+                                changed = true;
+                            }
+                        });
+                        if widgets::optional_color_row(
+                            ui,
+                            "Text color",
+                            &mut sub.text_color,
+                            [255, 255, 255],
+                        ) {
+                            changed = true;
+                        }
+                        if widgets::optional_color_row(
+                            ui,
+                            "Outline color",
+                            &mut sub.outline_color,
+                            [0, 0, 0],
+                        ) {
+                            changed = true;
+                        }
+                        widgets::hint(
+                            ui,
+                            "SRT cues are converted to PGS with the bundled DejaVu font when building.",
+                        );
+                    } else {
+                        widgets::hint(ui, "Imported PGS (.sup) stream is used unchanged.");
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(k) = remove_subtitle {
+                if k < title.subtitles.len() {
+                    title.subtitles.remove(k);
+                    changed = true;
+                }
+            }
+            if widgets::button_full(
+                ui,
+                "+ Add Subtitle Track",
+                widgets::ButtonKind::Secondary,
+                title.subtitles.len() < MAX_SUBTITLE_TRACKS,
+            )
+            .on_hover_text("Add an SRT or PGS subtitle track (up to 8 per title)")
+            .clicked()
+            {
+                add_subtitle_clicked = true;
+            }
+        });
+    }
+
+    if add_subtitle_clicked {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("Subtitles (SRT or PGS)", &["srt", "sup"])
+            .pick_file()
+        {
+            if let Some(title) = state.project.titles.get_mut(idx) {
+                if title.subtitles.len() < MAX_SUBTITLE_TRACKS {
+                    title.subtitles.push(SubtitleTrackConfig::new(p, "eng"));
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if let Some(err) = &validation_error {
+        ui.add_space(6.0);
+        widgets::section(ui, "Checks", |ui| {
+            ui.label(RichText::new(err).size(11.0).color(theme::DANGER));
+        });
+    }
+
+    if changed {
+        state.notify_title_edited(ui.ctx(), false);
+    }
+}
+
+fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    let series_mode = state.project.disc_mode == DiscMode::Series;
+    let building = state.building;
+    let mut changed = false;
+    let mut background_changed = false;
+
+    {
+        let project = &mut state.project;
+
+        widgets::section(ui, "Disc Identity", |ui| {
+            widgets::field_label(ui, "Project name");
+            if widgets::text_edit_full(ui, &mut project.name).changed() {
+                changed = true;
+            }
+            if series_mode {
+                if let Some(series) = project.series.as_mut() {
+                    widgets::field_label(ui, "Series title");
+                    if widgets::text_edit_full(ui, &mut series.series_title).changed() {
+                        changed = true;
+                    }
+                    ui.add_space(3.0);
+                    let mut has_season = series.season_number.is_some();
+                    let mut season = series.season_number.unwrap_or(1);
+                    let mut has_disc = series.disc_number.is_some();
+                    let mut disc = series.disc_number.unwrap_or(1);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.checkbox(&mut has_season, "Season").changed() {
+                            series.season_number = has_season.then_some(season);
+                            changed = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                has_season,
+                                egui::DragValue::new(&mut season).range(1..=999),
+                            )
+                            .on_hover_text("Season number shown as \"Season X\"")
+                            .changed()
+                        {
+                            if has_season {
+                                series.season_number = Some(season);
+                            }
+                            changed = true;
+                        }
+                        ui.add_space(4.0);
+                        if ui.checkbox(&mut has_disc, "Disc").changed() {
+                            series.disc_number = has_disc.then_some(disc);
+                            changed = true;
+                        }
+                        if ui
+                            .add_enabled(has_disc, egui::DragValue::new(&mut disc).range(1..=999))
+                            .on_hover_text("Disc number shown as \"Disc Y\"")
+                            .changed()
+                        {
+                            if has_disc {
+                                series.disc_number = Some(disc);
+                            }
+                            changed = true;
+                        }
+                    });
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Episodes per page")
+                                .size(11.0)
+                                .color(theme::MUTED),
+                        );
+                        egui::ComboBox::from_id_salt("series-per-page")
+                            .width(112.0)
+                            .selected_text(if series.episodes_per_page == 6 {
+                                "6 per page (3×2)"
+                            } else {
+                                "4 per page (2×2)"
+                            })
+                            .show_ui(ui, |ui| {
+                                for (count, label) in
+                                    [(4usize, "4 per page (2×2)"), (6, "6 per page (3×2)")]
+                                {
+                                    if ui
+                                        .selectable_value(
+                                            &mut series.episodes_per_page,
+                                            count,
+                                            label,
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    if ui
+                        .checkbox(&mut series.episode_submenus, "Episode submenus")
+                        .on_hover_text(
+                            "Adds an episode detail page with thumbnail, synopsis, Play Episode, Scenes / Chapters and Back to Episodes, plus per-episode scene grids.",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    widgets::hint(
+                        ui,
+                        "Season and Disc are optional; missing parts are omitted from the Series Main subtitle.",
+                    );
+                } else {
+                    widgets::hint(
+                        ui,
+                        "Series configuration is missing; switch disc mode to recreate it.",
+                    );
+                }
+            } else {
+                widgets::field_label(ui, "Disc title");
+                let mut title = project
+                    .menu
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| project.name.clone());
+                if widgets::text_edit_full(ui, &mut title).changed() {
+                    project.menu.title = Some(title);
+                    changed = true;
+                }
+                widgets::field_label(ui, "Disc subtitle");
+                let mut subtitle = project.menu.subtitle.clone().unwrap_or_default();
+                if widgets::text_edit_full(ui, &mut subtitle).changed() {
+                    project.menu.subtitle = Some(subtitle);
+                    changed = true;
+                }
+                widgets::hint(ui, "Shown on the movie Main menu and multi-title list.");
+            }
+        });
+
+        ui.add_space(6.0);
+        widgets::section(ui, "Template & Atmosphere", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Template").size(11.0).color(theme::MUTED));
+                let before = project.menu.template;
+                egui::ComboBox::from_id_salt("template-select")
+                    .width((ui.available_width() - 4.0).max(100.0))
+                    .selected_text(widgets::title_case(project.menu.template.as_str()))
+                    .show_ui(ui, |ui| {
+                        for template in MenuTemplate::ALL {
+                            ui.selectable_value(
+                                &mut project.menu.template,
+                                template,
+                                widgets::title_case(template.as_str()),
+                            );
+                        }
+                    });
+                if project.menu.template != before {
+                    changed = true;
+                }
+            });
+            if widgets::labeled_optional_path_row(
+                ui,
+                "Background image",
+                &mut project.menu.background,
+                "Choose",
+                widgets::PickerKind::Background,
+            ) {
+                background_changed = true;
+                changed = true;
+            }
+            if widgets::labeled_optional_path_row(
+                ui,
+                "Background music",
+                &mut project.menu.music,
+                "Choose",
+                widgets::PickerKind::Music,
+            ) {
+                changed = true;
+            }
+            widgets::hint(
+                ui,
+                "Background and music are project-wide; music loops for the menu clip length.",
+            );
+        });
+
+        ui.add_space(6.0);
+        widgets::section(ui, "Menu Styling", |ui| {
+            let template = project.menu.template;
+            let default_accent = template::default_accent(template);
+            let default_heading = template::default_heading_color(template);
+            let default_radius = template::default_button_radius(template);
+            widgets::hint(
+                ui,
+                "Optional overrides; unset values use the selected template defaults.",
+            );
+            if widgets::optional_color_row(
+                ui,
+                "Accent color",
+                &mut project.menu.accent_color,
+                default_accent,
+            ) {
+                changed = true;
+            }
+            if widgets::optional_color_row(
+                ui,
+                "Heading color",
+                &mut project.menu.heading_color,
+                default_heading,
+            ) {
+                changed = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Background dim")
+                        .size(11.0)
+                        .color(theme::MUTED),
+                );
+                let mut dim = project.menu.background_dim.unwrap_or(0.0);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut dim, 0.0..=0.75)
+                            .fixed_decimals(2)
+                            .show_value(true),
+                    )
+                    .changed()
+                {
+                    project.menu.background_dim = Some(dim);
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Heading scale")
+                        .size(11.0)
+                        .color(theme::MUTED),
+                );
+                let mut scale = project.menu.heading_scale.unwrap_or(1.0);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut scale, 0.75..=1.35)
+                            .fixed_decimals(2)
+                            .show_value(true),
+                    )
+                    .changed()
+                {
+                    project.menu.heading_scale = Some(scale);
+                    changed = true;
+                }
+            });
+            let mut radius_enabled = project.menu.button_radius.is_some();
+            let mut radius = project.menu.button_radius.unwrap_or(default_radius) as i32;
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut radius_enabled, "Button radius").changed() {
+                    project.menu.button_radius =
+                        radius_enabled.then_some(radius.clamp(0, 40) as u8);
+                    changed = true;
+                }
+                ui.add_enabled_ui(radius_enabled, |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut radius, 0..=40).suffix(" px"))
+                        .changed()
+                    {
+                        project.menu.button_radius = Some(radius.clamp(0, 40) as u8);
+                        changed = true;
+                    }
+                });
+            });
+            if widgets::button_full(ui, "Reset Styling", widgets::ButtonKind::Secondary, true)
+                .on_hover_text("Clear all menu styling overrides and use template defaults")
+                .clicked()
+            {
+                project.menu.accent_color = None;
+                project.menu.heading_color = None;
+                project.menu.background_dim = None;
+                project.menu.heading_scale = None;
+                project.menu.button_radius = None;
+                changed = true;
+            }
+        });
+    }
+
+    ui.add_space(6.0);
+    let mut layout_changed = false;
+    widgets::section(ui, "Button Layout", |ui| {
+        if series_mode {
+            widgets::hint(
+                ui,
+                "Button layout editing applies to Movie mode Main/Scenes menus. Series grids and menus follow the selected template.",
+            );
+            return;
+        }
+        let mut edit = state.layout_editor;
+        if ui
+            .add_enabled(
+                !building,
+                egui::Checkbox::new(&mut edit, "Edit button layout"),
+            )
+            .on_hover_text(
+                "Drag highlighted Play/Scenes/Titles or Back buttons on the live preview",
+            )
+            .changed()
+        {
+            state.layout_editor = edit;
+        }
+        ui.horizontal_wrapped(|ui| {
+            let can_reset = !building && !state.project.menu.layout.is_empty();
+            if widgets::compact_button(
+                ui,
+                "Reset layout",
+                widgets::ButtonKind::Secondary,
+                can_reset,
+            )
+            .on_hover_text("Restore template button positions")
+            .clicked()
+            {
+                state.project.menu.layout = Default::default();
+                layout_changed = true;
+            }
+            if state.layout_editor {
+                widgets::badge(ui, "Editing layout", widgets::Tone::Cyan);
+            } else if !state.project.menu.layout.is_empty() {
+                widgets::badge(ui, "Custom layout active", widgets::Tone::Cyan);
+            }
+        });
+        widgets::hint(
+            ui,
+            "Enable editing, then drag the highlighted buttons on the Main Menu or Scenes preview. Title-list grids stay automatic.",
+        );
+        if state.layout_editor && state.preview_tab == crate::ui::preview::PreviewTab::Titles {
+            widgets::hint(ui, "Switch to Main Menu or Scenes preview to move buttons.");
+        }
+    });
+
+    if changed {
+        state.notify_menu_changed(ui.ctx(), background_changed);
+    }
+    if layout_changed {
+        state.mark_layout_changed(ui.ctx());
+    }
+    // When switching series layout options, keep the preview pointed at the
+    // first page if the page count shrinks or detail previews were disabled.
+    if series_mode
+        && state.series_preview_tab == SeriesPreviewTab::EpisodeGrid
+        && state.series_preview_detail
+        && state
+            .project
+            .series
+            .as_ref()
+            .is_some_and(|series| !series.episode_submenus)
+    {
+        state.series_preview_detail = false;
+        state.preview_stale = true;
+        state.preview_auto_pending = true;
+    }
+}
+
+fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    let mut changed = false;
+    let mut disc_or_smart_changed = false;
+
+    widgets::section(ui, "Output", |ui| {
+        widgets::field_label(ui, "Output folder");
+        let mut output_text = state.project.output.to_string_lossy().to_string();
+        ui.horizontal(|ui| {
+            let button_w = 78.0;
+            let field_w = (ui.available_width() - button_w - 6.0).max(70.0);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut output_text)
+                        .desired_width(field_w)
+                        .text_color(theme::TEXT),
+                )
+                .on_hover_text(output_text.clone())
+                .changed()
+            {
+                state.project.output = std::path::PathBuf::from(output_text);
+                changed = true;
+            }
+            if widgets::compact_button(ui, "Choose", widgets::ButtonKind::Secondary, true).clicked()
+            {
+                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    state.project.output = p;
+                    changed = true;
+                }
+            }
+        });
+        widgets::hint(
+            ui,
+            "BDMV and optional ISO are written here (atomically, with cached title encodes beside it).",
+        );
+    });
+
+    ui.add_space(6.0);
+
+    {
+        let project = &mut state.project;
+
+        widgets::section(ui, "Video Encoding", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Resolution").size(11.0).color(theme::MUTED));
+                egui::ComboBox::from_id_salt("resolution-select")
+                    .width(90.0)
+                    .selected_text(project.encoding.resolution.as_str())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut project.encoding.resolution,
+                            OutputResolution::P1080,
+                            "1080p",
+                        );
+                        ui.selectable_value(
+                            &mut project.encoding.resolution,
+                            OutputResolution::P720,
+                            "720p",
+                        );
+                    });
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(&mut project.encoding.fast, "Fast encode")
+                    .on_hover_text("Faster/lower-quality encoder settings for drafts")
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Frame rate").size(11.0).color(theme::MUTED));
+                let mut fps = project
+                    .encoding
+                    .fps
+                    .clone()
+                    .unwrap_or_else(|| "24000/1001".to_string());
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut fps)
+                            .desired_width(108.0)
+                            .text_color(theme::TEXT),
+                    )
+                    .on_hover_text("24000/1001, 24/1, 25/1 or 30000/1001")
+                    .changed()
+                {
+                    project.encoding.fps = Some(fps);
+                    changed = true;
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        widgets::section(ui, "Disc Budget", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Disc size").size(11.0).color(theme::MUTED));
+                let before = project.encoding.disc_size;
+                egui::ComboBox::from_id_salt("encoding-disc-size")
+                    .width(128.0)
+                    .selected_text(project.encoding.disc_size.label())
+                    .show_ui(ui, |ui| {
+                        for size in [
+                            DiscSize::Bd25,
+                            DiscSize::Bd50,
+                            DiscSize::Bd100,
+                            DiscSize::Custom,
+                        ] {
+                            ui.selectable_value(
+                                &mut project.encoding.disc_size,
+                                size,
+                                size.label(),
+                            );
+                        }
+                    });
+                if project.encoding.disc_size != before {
+                    if project.encoding.disc_size == DiscSize::Custom {
+                        project.encoding.smart_bitrate = false;
+                    } else if before == DiscSize::Custom {
+                        project.encoding.smart_bitrate = true;
+                    }
+                    disc_or_smart_changed = true;
+                    changed = true;
+                }
+            });
+            let smart_enabled = project.encoding.disc_size != DiscSize::Custom;
+            let mut smart = project.encoding.smart_bitrate;
+            let resp = ui
+                .add_enabled(
+                    smart_enabled,
+                    egui::Checkbox::new(&mut smart, "Smart Bitrate"),
+                )
+                .on_hover_text(
+                    "Automatically pick the highest safe video bitrate for the selected disc. Editing the video bitrate manually switches this off.",
+                )
+                .on_disabled_hover_text(
+                    "Custom disc size uses a manual video bitrate with no capacity limit.",
+                );
+            if resp.changed() {
+                project.encoding.smart_bitrate = smart;
+                disc_or_smart_changed = true;
+                changed = true;
+            }
+            let smart_active =
+                project.encoding.smart_bitrate && project.encoding.disc_size != DiscSize::Custom;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Video bitrate").size(11.0).color(theme::MUTED));
+                let mut bitrate = project.encoding.video_bitrate.unwrap_or(20_000_000);
+                let response = ui
+                    .add(
+                        egui::DragValue::new(&mut bitrate)
+                            .range(1_000_000..=40_000_000)
+                            .speed(100_000)
+                            .suffix(" bit/s"),
+                    )
+                    .on_hover_text(if smart_active {
+                        "Calculated automatically for the selected disc. Editing switches to a manual bitrate."
+                    } else {
+                        "Manual video bitrate."
+                    });
+                if response.changed() {
+                    project.encoding.smart_bitrate = false;
+                    project.encoding.video_bitrate = Some(bitrate);
+                    changed = true;
+                }
+                if !smart_active
+                    && widgets::compact_button(
+                        ui,
+                        "Default",
+                        widgets::ButtonKind::Secondary,
+                        true,
+                    )
+                    .on_hover_text("Clear the manual override")
+                    .clicked()
+                {
+                    project.encoding.video_bitrate = None;
+                    changed = true;
+                }
+            });
+        });
+    }
+
+    if changed || disc_or_smart_changed {
+        state.notify_encoding_changed(ui.ctx());
+    }
+
+    ui.add_space(6.0);
+    let smart_active = state.project.encoding.smart_bitrate
+        && state.project.encoding.disc_size != DiscSize::Custom;
+    widgets::section(ui, "Bitrate Estimate", |ui| {
+        widgets::bitrate_details(
+            ui,
+            state.bitrate_estimate.as_ref(),
+            state.bitrate_error.as_deref(),
+            smart_active,
+        );
+    });
+}

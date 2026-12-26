@@ -1,0 +1,215 @@
+//! Bottom action & log dock: primary/secondary build actions, output folder,
+//! inline progress and status, a collapsible build log drawer, and the subtle
+//! status-bar studio quote when the toolbar version pill is clicked.
+
+use eframe::egui::{self, Align, Layout, RichText};
+
+use crate::gui::GuiState;
+use crate::ui::{theme, widgets};
+
+pub(crate) fn show_panel(root: &mut egui::Ui, state: &mut GuiState) {
+    egui::Panel::bottom("action-dock")
+        .resizable(false)
+        .frame(theme::dock_frame())
+        .show(root, |ui| show(ui, state));
+}
+
+fn show(ui: &mut egui::Ui, state: &mut GuiState) {
+    let blockers = state.build_blockers();
+    let building = state.building;
+    let can_build = !building && blockers.is_empty();
+    let blocked_hover = if building {
+        "A build is already in progress.".to_string()
+    } else if blockers.is_empty() {
+        "All project checks passed — ready to build.".to_string()
+    } else {
+        blockers
+            .iter()
+            .map(|reason| format!("• {reason}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let iso = widgets::button(
+            ui,
+            "Build BDMV + ISO",
+            widgets::ButtonKind::Primary,
+            can_build,
+        );
+        if iso.clicked() {
+            state.start_build(true);
+        }
+        let iso = if !can_build {
+            iso.on_disabled_hover_text(&blocked_hover)
+        } else {
+            iso.on_hover_text("Encode/cache all titles and write BDMV plus a UDF 2.50 ISO")
+        };
+        let _ = iso;
+
+        let bdmv = widgets::button(ui, "Build BDMV", widgets::ButtonKind::Secondary, can_build);
+        if bdmv.clicked() {
+            state.start_build(false);
+        }
+        let bdmv = if !can_build {
+            bdmv.on_disabled_hover_text(&blocked_hover)
+        } else {
+            bdmv.on_hover_text("Write the BDMV folder without an ISO")
+        };
+        let _ = bdmv;
+
+        if building {
+            if widgets::button(ui, "Cancel Build", widgets::ButtonKind::Danger, true)
+                .on_hover_text("Stop the current build; the previous output is preserved")
+                .clicked()
+            {
+                if let Some(cancel) = &state.cancel {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                state.status = "Cancelling build...".to_string();
+                state.log.push(state.status.clone());
+            }
+        }
+        let can_open = state.project.output.is_dir();
+        if widgets::button(
+            ui,
+            "Open Output Folder",
+            widgets::ButtonKind::Secondary,
+            can_open,
+        )
+        .on_hover_text(if can_open {
+            state.project.output.display().to_string()
+        } else {
+            "Output folder does not exist yet".to_string()
+        })
+        .clicked()
+        {
+            open_folder(&state.project.output);
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let log_label = format!(
+                "Build Log ({}) {}",
+                state.log.len(),
+                if state.log_open { "-" } else { "+" }
+            );
+            if widgets::compact_button(ui, &log_label, widgets::ButtonKind::Ghost, true)
+                .on_hover_text(if state.log_open {
+                    "Collapse the build log"
+                } else {
+                    "Expand the build log"
+                })
+                .clicked()
+            {
+                state.log_open = !state.log_open;
+            }
+        });
+    });
+
+    ui.add_space(4.0);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if building || state.progress > 0.0 {
+            let bar_width = (ui.available_width() * 0.34).clamp(110.0, 240.0);
+            ui.add(
+                egui::ProgressBar::new(state.progress)
+                    .desired_width(bar_width)
+                    .fill(theme::TWILIGHT_COBALT)
+                    .animate(building),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{:.0}%  {}",
+                    state.progress * 100.0,
+                    if state.progress_label.is_empty() {
+                        &state.status
+                    } else {
+                        &state.progress_label
+                    }
+                ))
+                .size(11.0)
+                .color(theme::TEXT),
+            );
+        } else if !blockers.is_empty() && state.status.trim() == "Ready" {
+            ui.label(
+                RichText::new("Blocked — fix validation issues to build")
+                    .size(11.5)
+                    .color(theme::WARNING),
+            );
+        } else {
+            ui.label(RichText::new(&state.status).size(11.5).color(theme::TEXT));
+        }
+        if !building && !blockers.is_empty() {
+            let hover = blocked_hover.clone();
+            widgets::badge(
+                ui,
+                &format!(
+                    "{} blocker{}",
+                    blockers.len(),
+                    if blockers.len() == 1 { "" } else { "s" }
+                ),
+                widgets::Tone::Danger,
+            )
+            .on_hover_text(&hover);
+            if let Some(first) = blockers.first() {
+                ui.label(
+                    RichText::new(widgets::truncate_chars(first, 56))
+                        .size(10.5)
+                        .color(theme::WARNING),
+                )
+                .on_hover_text(&hover);
+            }
+        }
+        if let Some(quote) = state.easter_egg_visible_quote() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("“{}”", widgets::truncate_chars(quote, 58)))
+                        .size(10.5)
+                        .color(theme::DJ_PON3_CYAN),
+                )
+                .on_hover_text(
+                    "Click the version pill in the toolbar to cycle a tiny studio quote.",
+                );
+            });
+        }
+    });
+
+    if state.log_open {
+        ui.add_space(4.0);
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("build-log")
+            .max_height(132.0)
+            .auto_shrink([false, true])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if state.log.is_empty() {
+                    widgets::hint(ui, "No build log output yet.");
+                } else {
+                    for line in &state.log {
+                        ui.label(
+                            RichText::new(line)
+                                .monospace()
+                                .size(11.0)
+                                .color(theme::MUTED),
+                        );
+                    }
+                }
+            });
+    }
+}
+
+fn open_folder(path: &std::path::Path) {
+    if !path.is_dir() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    let command = "xdg-open";
+    #[cfg(target_os = "macos")]
+    let command = "open";
+    #[cfg(target_os = "windows")]
+    let command = "explorer";
+    let _ = std::process::Command::new(command).arg(path).spawn();
+}

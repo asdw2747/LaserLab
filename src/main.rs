@@ -8,7 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Parser)]
-#[command(name = "laserlab", version, about)]
+#[command(
+    name = "laserlab",
+    display_name = "LaserLab",
+    version = laserlab::version::CLI_VERSION,
+    long_version = laserlab::version::CLI_VERSION,
+    about
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

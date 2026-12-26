@@ -1,7 +1,74 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.2.0) and is published on GitHub as an early preview.
+preview stage (0.3.0) and is published on GitHub as an early preview.
+
+## 0.3.0 - 2026-12-25 — LaserLab v0.3.0 "Twilight" (studio workstation UI)
+
+### Release codenames
+
+- Added `src/version.rs` with `pub const RELEASE_CODENAME: &str = "Twilight"`
+  and a documented Debian-style release-codename roadmap drawn from My Little
+  Pony characters leading up to `"Trixie"` for the planned 1.0.0 release.
+- `laserlab --version` now prints `LaserLab v0.3.0 "Twilight"`; the GUI top
+  toolbar shows a `v0.3.0 "Twilight"` pill, and README/CHANGELOG display the
+  same version label.
+- Added the clickable/hoverable version-badge Easter egg: clicking the pill
+  cycles subtle studio quotes (for example `"Authoring discs by the book—100%
+  HDMV spec-compliant."`, `"20% cooler Blu-ray menus."`, and `"Saving 'Trixie'
+  for v1.0.0!"`) in the status bar/tooltip without touching undo/redo or the
+  project dirty state.
+
+### Studio workstation GUI redesign (UI-only)
+
+- Replaced the single-column scrolling settings page with a three-pane
+  workstation built in new modules under `src/ui/`: `theme.rs`, `widgets.rs`,
+  `toolbar.rs`, `sidebar.rs`, `preview.rs`, `timeline.rs`, `inspector.rs`,
+  `dock.rs`, and `mod.rs`. Backend modules (encoding, tsMuxeR muxing, Smart
+  Bitrate, HDMV/menu generation, UDF/ISO) are unchanged.
+- **Custom cobalt-and-slate theme**: canvas `#10131A`, panels/cards `#171C26`,
+  interactive widgets `#1E2533`, hover `#273042`, hairline stroke `#2A3344`,
+  primary accent `TWILIGHT_COBALT` (`#2563EB`) with hover `TRIXIE_COBALT`
+  (`#3B82F6`) and secondary highlight `DJ_PON3_CYAN` (`#22D3EE`), crisp
+  `#F1F5F9`/`#94A3B8` text hierarchy, consistent 6px corners and card padding.
+- **Top toolbar**: LaserLab wordmark, clickable codename pill, New, Open,
+  Save, Save As, Undo, Redo, Recent, active project filename, dirty dot,
+  autosave hint, build-readiness pill (`Ready` / `Blocked · N` / `Building…`)
+  and building spinner.
+- **Left sidebar (~250px)**: compact Disc Summary card (Movie/TV Series
+  segmented toggle, Disc Size dropdown, live Smart Bitrate / Manual bitrate,
+  Estimated ISO, inline capacity bar and warning) above a scrollable
+  Titles/Episodes navigator with status dots, `+ Add`, `Remove`, and in TV
+  Series mode `Batch Add...` and `Apply Rules to All`.
+- **Center stage**: live 16:9 menu preview framed in a dark monitor bezel with
+  quick tabs (Movie: Main Menu / Scenes / Title List; Series: Main Menu /
+  Episode Grid with page chips + Detail toggle / Scenes), Refresh button and
+  stale pill, preserving the interactive button-layout overlay. Below it, a
+  dedicated Scenes & Timeline deck with draggable timeline scrubber, `+ Add
+  Scene` / `Auto Chapters` / `Sort`, and a horizontal strip of cached scene
+  thumbnail cards with time/±1s/remove controls and inline validation.
+- **Right inspector (~350px)**: 2×2 tab header showing one focused panel at a
+  time: `Title / Episode` (source picker, stream badges, identity, episode
+  metadata, movie title menu text, checks), `Audio & Subtitles` (track cards
+  with colored pills such as `COPY · DTS-HD MA`, `COPY · AC-3 5.1`, `ENCODE ·
+  AC-3`, `SRT → PGS`, source/mode/codec/bitrate/language controls and SRT
+  styling), `Menu & Branding` (disc/series identity, template/background/
+  music, styling overrides + reset, button layout editor), and `Encode &
+  Output` (output folder, resolution/FPS/fast encode, disc size, Smart
+  Bitrate, manual bitrate override, full bitrate estimate/warnings).
+- **Bottom action & log dock**: persistent `Build BDMV + ISO`, `Build BDMV`,
+  `Open Output Folder` (and `Cancel Build` while building), inline progress
+  bar/status, blocker count with warning summary, and a collapsible Build Log
+  drawer that auto-opens on build start.
+- Responsive/scrolling layout tuned down to a `1280×720` minimum window;
+  default window size is `1440×900`.
+- Added unit tests for release codename/quotes, theme palette constants, track
+  and subtitle badge labels, and 16:9 preview fitting.
+
+### Release packages
+
+- Bumped version to `0.3.0` ("Twilight") across Cargo metadata and docs and
+  rebuilt the Linux AppImage, Windows portable ZIP, and checksum manifests.
 
 ## 0.2.0 - 2026-12-25 (TV Series disc authoring)
 
