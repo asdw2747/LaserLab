@@ -5,7 +5,7 @@ use image::{RgbaImage, imageops};
 pub const LOGICAL_WIDTH: u32 = 1920;
 pub const LOGICAL_HEIGHT: u32 = 1080;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
     pub x: u16,
     pub y: u16,

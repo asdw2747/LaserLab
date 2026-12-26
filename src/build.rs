@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use crate::audio::{ResolvedAudio, resolve_title_audio};
 use crate::hdmv::{
     AudioAttr, Mark, PlayItem, VideoAttr, chapter_marks, clpi, index_bdmv, jump_object, jump_title,
-    movie_objects, mpls, play_pl, play_pl_mark,
+    movie_objects, mpls, play_pl, play_pl_mark, set_gpr,
 };
 use crate::ig::{Button, ig_stream};
 use crate::imagegen::Canvas;
@@ -16,11 +16,12 @@ use crate::media::{
     IG_PID, MediaInfo, MenuEncode, MovieEncode, PMT_PID, VIDEO_PID, encode_menu, encode_movie,
     probe, thumbnail,
 };
+use crate::menu::{self, DetailAction, PageNavKind};
 use crate::pgs;
 use crate::progress::Reporter;
 use crate::project::{
-    DiscSize, MAX_SUBTITLE_TRACKS, MAX_TITLES, OutputResolution, Project, TitleConfig,
-    language_bytes,
+    DiscMode, DiscSize, MAX_SERIES_EPISODES, MAX_SUBTITLE_TRACKS, MAX_TITLES, OutputResolution,
+    Project, TitleConfig, language_bytes,
 };
 use crate::template::{
     self, MenuTheme, Rect, TitleListLayout, main_layout_with_overrides, paint_main_background,
@@ -46,6 +47,11 @@ struct TitleRun {
 enum MenuButtonArt {
     Text,
     Scene(RgbaImage),
+    EpisodeCard {
+        thumbnail: RgbaImage,
+        title: String,
+        runtime: String,
+    },
 }
 
 struct MenuButtonSpec {
@@ -101,9 +107,19 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     if project.titles.is_empty() {
         bail!("the project has no titles");
     }
-    if project.titles.len() > MAX_TITLES {
+    let max_titles = match project.disc_mode {
+        DiscMode::Series => MAX_SERIES_EPISODES,
+        DiscMode::Movie => MAX_TITLES,
+    };
+    if project.titles.len() > max_titles {
         bail!(
-            "this version supports at most {MAX_TITLES} titles; got {}",
+            "{} mode supports at most {max_titles} {}; got {}",
+            project.disc_mode.as_str(),
+            if project.disc_mode == DiscMode::Series {
+                "episodes"
+            } else {
+                "titles"
+            },
             project.titles.len()
         );
     }
@@ -308,6 +324,20 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             &work,
             &title_runs[0],
             &video_attr,
+        );
+    }
+
+    if project.disc_mode == DiscMode::Series {
+        return build_series(
+            project,
+            options,
+            &output,
+            staging.path(),
+            &work,
+            &title_runs,
+            &video_attr,
+            fps,
+            reporter,
         );
     }
 
@@ -654,6 +684,417 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     Ok(output)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_series(
+    project: &Project,
+    options: &BuildOptions,
+    output: &Path,
+    staging: &Path,
+    work: &Path,
+    title_runs: &[TitleRun],
+    video_attr: &VideoAttr,
+    fps: (u32, u32),
+    reporter: &Reporter,
+) -> Result<PathBuf> {
+    let series = project
+        .series
+        .as_ref()
+        .context("series disc mode requires a [series] configuration block")?;
+    let n = project.titles.len();
+    if n == 0 {
+        bail!("series mode requires at least one episode");
+    }
+    let per_page = series.episodes_per_page;
+    let page_count = menu::page_count(n, per_page);
+    let submenus = series.episode_submenus;
+    let has_scenes: Vec<bool> = project
+        .titles
+        .iter()
+        .map(|title| !title.scene_chapters().is_empty())
+        .collect();
+    let ids = menu::allocate_series_ids(n, page_count, submenus, &has_scenes);
+    reporter.log(format!(
+        "Series mode: {} episode(s), {} page(s), {} per page, episode submenus {}",
+        n, page_count, per_page, submenus
+    ));
+
+    let bdmv = staging.join("BDMV");
+    let cert = staging.join("CERTIFICATE");
+    for dir in [
+        "PLAYLIST",
+        "CLIPINF",
+        "STREAM",
+        "AUXDATA",
+        "BDJO",
+        "JAR",
+        "META",
+        "BACKUP/PLAYLIST",
+        "BACKUP/CLIPINF",
+        "BACKUP/BDJO",
+    ] {
+        ensure_dir(&bdmv.join(dir))?;
+    }
+    ensure_dir(&cert.join("BACKUP"))?;
+    for (i, run) in title_runs.iter().enumerate() {
+        link_or_copy(
+            &run.movie_clip,
+            &bdmv.join(format!("STREAM/{:05}.m2ts", ids.episodes[i])),
+        )?;
+    }
+
+    let theme = MenuTheme::from_menu(&project.menu);
+    let template = theme.template;
+    let base_canvas = Canvas::background(project.menu.background.as_deref())?;
+    let menu_seconds = match project.menu.music.as_deref() {
+        Some(music) => crate::media::duration(music)?.clamp(1.0, 120.0),
+        None => 1.0,
+    };
+    let mut menu_audio = Vec::new();
+    if project.menu.music.is_some() {
+        menu_audio.push(AudioAttr::und_ac3(2));
+    }
+
+    let mut thumbs: Vec<RgbaImage> = Vec::with_capacity(n);
+    for (i, title) in project.titles.iter().enumerate() {
+        reporter.check_cancel()?;
+        thumbs.push(
+            thumbnail(&title.video, 0.0)
+                .with_context(|| format!("could not create episode {} thumbnail", i + 1))?,
+        );
+    }
+
+    // Build the MovieObject graph up front: scene playback helpers are
+    // referenced by scene-grid buttons while the menu specs are assembled.
+    let scene_counts: Vec<usize> = project
+        .titles
+        .iter()
+        .map(|title| title.scene_chapters().len())
+        .collect();
+    let graph = crate::series::build_series_graph(&ids, per_page, submenus, &scene_counts)?;
+    let scene_aux_indices = &graph.scene_aux_indices;
+
+    let runtime_of = |i: usize| {
+        let scan = &title_runs[i].movie_scan;
+        menu::format_runtime(scan.end_pts.saturating_sub(scan.first_pts) as f64 / 90_000.0)
+    };
+
+    let mut specs: Vec<MenuSpec> = Vec::new();
+
+    // Series Main Menu.
+    {
+        let layout = main_layout_with_overrides(template, false, &project.menu.layout);
+        let nav = menu::two_button_nav(template);
+        let buttons = vec![
+            MenuButtonSpec {
+                id: "play-all".to_string(),
+                label: "Play All".to_string(),
+                rect: layout.play,
+                art: MenuButtonArt::Text,
+                commands: crate::series::play_all_commands(ids.episodes[0]),
+                nav: nav[0],
+            },
+            MenuButtonSpec {
+                id: "episodes".to_string(),
+                label: "Episodes".to_string(),
+                rect: layout.scenes,
+                art: MenuButtonArt::Text,
+                commands: crate::series::normal_play_commands(ids.pages[0]),
+                nav: nav[1],
+            },
+        ];
+        specs.push(MenuSpec {
+            playlist_id: ids.series_main,
+            background: menu::series_main_background(theme, &base_canvas, series),
+            buttons,
+            default: 0,
+        });
+    }
+
+    // Episode Select pages.
+    for page in 0..page_count {
+        reporter.check_cancel()?;
+        let range = menu::episode_range(n, per_page, page);
+        let geometry = menu::page_geometry(per_page, range.len(), page > 0, page + 1 < page_count);
+        let navs = menu::page_navs(&geometry);
+        let mut buttons = Vec::with_capacity(range.len() + geometry.nav_buttons.len());
+        for (slot, ep_index) in range.clone().enumerate() {
+            let code_title = menu::episode_code_title(project, ep_index);
+            let runtime = runtime_of(ep_index);
+            let target = if submenus {
+                ids.details[ep_index].unwrap_or(ids.episodes[ep_index])
+            } else {
+                ids.episodes[ep_index]
+            };
+            buttons.push(MenuButtonSpec {
+                id: format!("episode-{ep_index}"),
+                label: code_title.clone(),
+                rect: geometry.cards[slot],
+                art: MenuButtonArt::EpisodeCard {
+                    thumbnail: thumbs[ep_index].clone(),
+                    title: code_title,
+                    runtime,
+                },
+                commands: crate::series::normal_play_commands(target),
+                nav: navs[slot],
+            });
+        }
+        for (j, button) in geometry.nav_buttons.iter().enumerate() {
+            let (id, label, target) = match button.kind {
+                PageNavKind::Prev => ("prev-page", "Prev Page", ids.pages[page - 1]),
+                PageNavKind::Next => ("next-page", "Next Page", ids.pages[page + 1]),
+                PageNavKind::Main => ("main-menu", "Main Menu", ids.series_main),
+            };
+            buttons.push(MenuButtonSpec {
+                id: id.to_string(),
+                label: label.to_string(),
+                rect: button.rect,
+                art: MenuButtonArt::Text,
+                commands: crate::series::normal_play_commands(target),
+                nav: navs[range.len() + j],
+            });
+        }
+        specs.push(MenuSpec {
+            playlist_id: ids.pages[page],
+            background: menu::page_background(theme, &base_canvas, series, page, page_count),
+            buttons,
+            default: 0,
+        });
+    }
+
+    // Optional episode detail submenus.
+    if submenus {
+        for i in 0..n {
+            reporter.check_cancel()?;
+            let title = &project.titles[i];
+            let detail_id = ids.details[i]
+                .ok_or_else(|| anyhow::anyhow!("missing episode detail playlist id"))?;
+            let episode_number = title.display_episode_number(i);
+            let episode_title = title.display_episode_title(i);
+            let runtime = runtime_of(i);
+            let geometry = menu::detail_geometry(has_scenes[i]);
+            let navs = menu::detail_navs(geometry.buttons.len());
+            let page_id = ids.pages[menu::page_of_episode(i, per_page)];
+            let mut buttons = Vec::with_capacity(geometry.buttons.len());
+            for (j, button) in geometry.buttons.iter().enumerate() {
+                let (id, label, target) = match button.action {
+                    DetailAction::Play => ("play-episode", "Play Episode", ids.episodes[i]),
+                    DetailAction::Scenes => (
+                        "episode-scenes",
+                        "Scenes / Chapters",
+                        ids.scene_grids[i].unwrap_or(detail_id),
+                    ),
+                    DetailAction::Back => ("back-episodes", "Back to Episodes", page_id),
+                };
+                buttons.push(MenuButtonSpec {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    rect: button.rect,
+                    art: MenuButtonArt::Text,
+                    commands: crate::series::normal_play_commands(target),
+                    nav: navs[j],
+                });
+            }
+            specs.push(MenuSpec {
+                playlist_id: detail_id,
+                background: menu::detail_background(
+                    theme,
+                    &base_canvas,
+                    series,
+                    episode_number,
+                    &episode_title,
+                    &runtime,
+                    title.synopsis.as_deref().unwrap_or(""),
+                    Some(&thumbs[i]),
+                ),
+                buttons,
+                default: 0,
+            });
+        }
+    }
+
+    // Optional per-episode scene grids (only reachable from detail submenus).
+    if submenus {
+        for i in 0..n {
+            if !has_scenes[i] {
+                continue;
+            }
+            reporter.check_cancel()?;
+            let title = &project.titles[i];
+            let scene_times: Vec<f64> = title.scene_chapters().to_vec();
+            let layout =
+                scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout);
+            let grid_id = ids.scene_grids[i]
+                .ok_or_else(|| anyhow::anyhow!("missing episode scene playlist id"))?;
+            let detail_id = ids.details[i]
+                .ok_or_else(|| anyhow::anyhow!("missing episode detail playlist id"))?;
+            let mut buttons = Vec::with_capacity(scene_times.len() + 1);
+            for (k, time) in scene_times.iter().enumerate() {
+                let thumb = thumbnail(&title.video, *time)?;
+                buttons.push(MenuButtonSpec {
+                    id: format!("episode-{i}-scene-{k}"),
+                    label: format!("Scene {}", k + 1),
+                    rect: layout.cell(k),
+                    art: MenuButtonArt::Scene(thumb),
+                    commands: vec![set_gpr(0, 0), jump_object(scene_aux_indices[i][k])],
+                    nav: scene_nav(k, &layout, scene_times.len()),
+                });
+            }
+            let back_index = buttons.len();
+            let mut back_nav = [Some(back_index); 4];
+            back_nav[0] = Some(if back_index > 0 {
+                back_index - 1
+            } else {
+                back_index
+            });
+            buttons.push(MenuButtonSpec {
+                id: "back".to_string(),
+                label: "Back".to_string(),
+                rect: layout.back,
+                art: MenuButtonArt::Text,
+                commands: crate::series::normal_play_commands(detail_id),
+                nav: back_nav,
+            });
+            let episode_subtitle = menu::episode_code_title(project, i);
+            specs.push(MenuSpec {
+                playlist_id: grid_id,
+                background: paint_scenes_background(
+                    theme,
+                    &base_canvas,
+                    "Scenes",
+                    &episode_subtitle,
+                ),
+                buttons,
+                default: 0,
+            });
+        }
+    }
+
+    reporter.log("Rendering menus...");
+    reporter.progress(0.57, "Rendering menu artwork");
+    let menu_total = specs.len() as f32;
+    let menu_progress_base = 0.57;
+    let menu_progress_span = 0.09 / menu_total.max(1.0);
+    let mut encoded_menus = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.into_iter().enumerate() {
+        let pb = menu_progress_base + index as f32 * menu_progress_span;
+        encoded_menus.push(build_menu_clip(
+            project,
+            &bdmv,
+            work,
+            video_attr,
+            spec,
+            theme,
+            project.resolution(),
+            menu_seconds,
+            project.menu.music.as_deref(),
+            &menu_audio,
+            fps,
+            reporter,
+            pb,
+            menu_progress_span,
+        )?);
+    }
+
+    reporter.log("Writing BDMV...");
+    reporter.progress(0.66, "Writing BDMV structure");
+
+    for (i, run) in title_runs.iter().enumerate() {
+        let playlist_id = ids.episodes[i];
+        let marks: Vec<Mark> = run
+            .movie_marks
+            .iter()
+            .map(|time| Mark {
+                item: 0,
+                time: *time,
+            })
+            .collect();
+        let item = PlayItem {
+            clip: format!("{playlist_id:05}"),
+            in_time: (run.movie_scan.first_pts / 2) as u32,
+            out_time: (run.movie_scan.end_pts / 2) as u32,
+            video: video_attr.clone(),
+            audio: run.audio_attrs.clone(),
+            pg: run.pg_langs.clone(),
+            ig: false,
+            still_mode: 0,
+            still_time: 0,
+            uo: 0,
+        };
+        write_pair(
+            &bdmv,
+            &format!("PLAYLIST/{playlist_id:05}.mpls"),
+            &mpls(&[item], &marks, 0),
+        )?;
+        write_pair(
+            &bdmv,
+            &format!("CLIPINF/{playlist_id:05}.clpi"),
+            &clpi(
+                &run.movie_scan,
+                video_attr,
+                &run.audio_attrs,
+                &run.pg_langs,
+                false,
+            ),
+        )?;
+    }
+    for menu in &encoded_menus {
+        let id = menu.playlist_id;
+        let mark = [Mark {
+            item: 0,
+            time: (menu.scan.first_pts / 2) as u32,
+        }];
+        write_pair(
+            &bdmv,
+            &format!("PLAYLIST/{id:05}.mpls"),
+            &mpls(&[menu.item.clone()], &mark, 0),
+        )?;
+        write_pair(
+            &bdmv,
+            &format!("CLIPINF/{id:05}.clpi"),
+            &clpi(&menu.scan, video_attr, &menu_audio, &[], true),
+        )?;
+    }
+
+    // MovieObjects come from the series graph: one slot per playlist/title
+    // number (1..total), plus First Play, Top Menu, cleanup and scene helpers.
+    if graph.objects.len() < graph.cleanup_object as usize + 1 {
+        bail!("internal error: series object count mismatch");
+    }
+    let title_objects: Vec<u16> = (0..ids.total_playlists).collect();
+    let interactive: Vec<usize> = (n..ids.total_playlists as usize).collect();
+    write_pair(
+        &bdmv,
+        "index.bdmv",
+        &index_bdmv(
+            &title_objects,
+            graph.first_play_object,
+            graph.top_menu_object,
+            video_attr,
+            &interactive,
+        ),
+    )?;
+    write_pair(&bdmv, "MovieObject.bdmv", &movie_objects(&graph.objects))?;
+
+    commit_staging(staging, output)?;
+    if options.keep_work {
+        reporter.log(format!("  work files kept in {}", work.display()));
+    } else {
+        std::fs::remove_dir_all(work).ok();
+    }
+    reporter.log(format!("Done: {}", output.join("BDMV").display()));
+    reporter.log(format!("  episodes: {}", n));
+    reporter.log(format!(
+        "  pages: {} ({} per page, submenus {})",
+        page_count, per_page, submenus
+    ));
+    if options.iso {
+        let iso = crate::iso::write_iso(output, &project.name, reporter)?;
+        reporter.log(format!("ISO: {}", iso.display()));
+    }
+    reporter.progress(1.0, "Done");
+    Ok(output.to_path_buf())
+}
+
 fn build_no_menu(
     project: &Project,
     options: &BuildOptions,
@@ -784,6 +1225,35 @@ fn build_menu_clip(
                     theme, &thumb, &b.label, true, b.rect, resolution,
                 ),
             ),
+            MenuButtonArt::EpisodeCard {
+                thumbnail,
+                title,
+                runtime,
+            } => {
+                let target = b.rect.scaled(resolution);
+                let render = |focused: bool| {
+                    let image = menu::render_episode_card(
+                        theme,
+                        &thumbnail,
+                        &title,
+                        &runtime,
+                        focused,
+                        b.rect.w as u32,
+                        b.rect.h as u32,
+                    );
+                    if target.w as u32 == image.width() && target.h as u32 == image.height() {
+                        image
+                    } else {
+                        image::imageops::resize(
+                            &image,
+                            target.w as u32,
+                            target.h as u32,
+                            image::imageops::FilterType::Lanczos3,
+                        )
+                    }
+                };
+                (render(false), render(true))
+            }
         };
         let mut button = Button::new(&b.id, rect.x, rect.y, normal, focus, b.commands);
         button.nav = b.nav;

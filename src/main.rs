@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use laserlab::build::{BuildOptions, build, build_diagnostic};
 use laserlab::progress::Reporter;
-use laserlab::project::{Project, write_demo_project};
+use laserlab::project::{DiscMode, Project, write_demo_project};
 use laserlab::{gui, media, util};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -122,21 +122,52 @@ fn run() -> Result<()> {
                     "off (manual bitrate)"
                 }
             );
+            println!("mode:    {}", project.disc_mode.as_str());
+            if let Some(series) = &project.series {
+                println!(
+                    "series:  {} ({} per page, episode submenus {})",
+                    series.series_title,
+                    series.episodes_per_page,
+                    if series.episode_submenus { "on" } else { "off" }
+                );
+                let subtitle = series.season_disc_subtitle();
+                if !subtitle.is_empty() {
+                    println!("         {subtitle}");
+                }
+            }
             for (i, title) in project.titles.iter().enumerate() {
                 let info = media::probe(&title.video)?;
-                println!(
-                    "title {}: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
-                    i + 1,
-                    title.name,
-                    info.width,
-                    info.height,
-                    info.fps.0 as f64 / info.fps.1 as f64,
-                    info.duration,
-                    title.audio.len(),
-                    title.subtitles.len()
-                );
+                if project.disc_mode == DiscMode::Series {
+                    println!(
+                        "episode {}: E{:02} · {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
+                        i + 1,
+                        title.display_episode_number(i),
+                        title.display_episode_title(i),
+                        info.width,
+                        info.height,
+                        info.fps.0 as f64 / info.fps.1 as f64,
+                        info.duration,
+                        title.audio.len(),
+                        title.subtitles.len()
+                    );
+                } else {
+                    println!(
+                        "title {}: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
+                        i + 1,
+                        title.name,
+                        info.width,
+                        info.height,
+                        info.fps.0 as f64 / info.fps.1 as f64,
+                        info.duration,
+                        title.audio.len(),
+                        title.subtitles.len()
+                    );
+                }
                 println!("  video:    {}", title.video.display());
                 println!("  chapters: {:?}", title.chapters);
+                if let Some(synopsis) = title.synopsis.as_deref().filter(|s| !s.trim().is_empty()) {
+                    println!("  synopsis: {synopsis}");
+                }
             }
             Ok(())
         }

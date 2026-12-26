@@ -1,4 +1,4 @@
-LaserLab 0.1.2 (Linux x86_64 AppImage, early preview)
+LaserLab 0.2.0 (Linux x86_64 AppImage, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.1.2-x86_64.AppImage
-  ./LaserLab-0.1.2-x86_64.AppImage
+  chmod +x LaserLab-0.2.0-x86_64.AppImage
+  ./LaserLab-0.2.0-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.1.2-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.2.0-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.1.2-x86_64.AppImage --version
-  ./LaserLab-0.1.2-x86_64.AppImage init mydisc
-  ./LaserLab-0.1.2-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.1.2-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.1.2-x86_64.AppImage --help
+  ./LaserLab-0.2.0-x86_64.AppImage --version
+  ./LaserLab-0.2.0-x86_64.AppImage init mydisc
+  ./LaserLab-0.2.0-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.2.0-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.2.0-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,11 +29,18 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.1.2-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.2.0-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
+- Movie mode (up to 9 titles) and TV Series mode (up to 24 episodes)
+- TV Series menus: Series Main (Play All + Episodes), paginated episode grids
+  (4 or 6 per page) with thumbnails and runtimes, optional episode detail
+  submenus (synopsis, Play Episode, Scenes/Chapters), episode scene grids, and
+  GPR0-based Play All / single-episode navigation
+- GUI Batch Add Episodes (natural sort, filename parsing, sidecar .srt/.sup
+  matching) and Apply Track & Chapter Rules to All Episodes
 - Multiple titles, scenes, audio tracks, and subtitles
 - AC-3, E-AC-3, DTS/DTS-HD, TrueHD/Atmos passthrough and LPCM/AC-3/E-AC-3/DTS
   encoding (hardware validation pending for several formats)
@@ -52,7 +59,8 @@ BD-J6300, Samsung UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420; full-length
 movie playback with DTS-HD MA passthrough.
 
 Pending hardware validation: SRT-to-PGS subtitles, new templates/branding,
-TrueHD/Atmos, E-AC-3, DTS-HD HR, and multichannel LPCM.
+TV Series menus and GPR0 Play All navigation, TrueHD/Atmos, E-AC-3, DTS-HD HR,
+and multichannel LPCM.
 
 License
 -------

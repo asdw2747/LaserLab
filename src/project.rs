@@ -10,6 +10,7 @@ use crate::scenes::{MAX_CHAPTERS, MAX_SCENES, MIN_SCENE_GAP};
 use crate::util::parse_fps;
 
 pub const MAX_TITLES: usize = 9;
+pub const MAX_SERIES_EPISODES: usize = 24;
 pub const MAX_AUDIO_TRACKS: usize = 8;
 pub const MAX_SUBTITLE_TRACKS: usize = 8;
 
@@ -92,6 +93,67 @@ impl MenuTemplate {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscMode {
+    #[default]
+    Movie,
+    Series,
+}
+
+impl DiscMode {
+    pub fn is_movie(&self) -> bool {
+        matches!(self, Self::Movie)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "series",
+        }
+    }
+}
+
+fn default_episodes_per_page() -> usize {
+    4
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SeriesConfig {
+    pub series_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<u32>,
+    #[serde(default = "default_episodes_per_page")]
+    pub episodes_per_page: usize,
+    #[serde(default)]
+    pub episode_submenus: bool,
+}
+
+impl SeriesConfig {
+    pub fn new(series_title: impl Into<String>) -> Self {
+        Self {
+            series_title: series_title.into(),
+            season_number: None,
+            disc_number: None,
+            episodes_per_page: 4,
+            episode_submenus: false,
+        }
+    }
+
+    pub fn season_disc_subtitle(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(season) = self.season_number {
+            parts.push(format!("Season {season}"));
+        }
+        if let Some(disc) = self.disc_number {
+            parts.push(format!("Disc {disc}"));
+        }
+        parts.join(" · ")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Project {
     pub name: String,
@@ -100,6 +162,10 @@ pub struct Project {
     pub menu: MenuConfig,
     #[serde(default)]
     pub encoding: EncodingConfig,
+    #[serde(default, skip_serializing_if = "DiscMode::is_movie")]
+    pub disc_mode: DiscMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<SeriesConfig>,
     #[serde(default)]
     pub titles: Vec<TitleConfig>,
 }
@@ -118,6 +184,12 @@ pub struct TitleConfig {
     pub menu_title: Option<String>,
     #[serde(default)]
     pub menu_subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synopsis: Option<String>,
 }
 
 impl TitleConfig {
@@ -131,7 +203,27 @@ impl TitleConfig {
             subtitles: Vec::new(),
             menu_title: Some(name),
             menu_subtitle: Some(String::new()),
+            episode_number: None,
+            episode_title: None,
+            synopsis: None,
         }
+    }
+
+    pub fn display_episode_number(&self, index: usize) -> u32 {
+        self.episode_number.unwrap_or(index as u32 + 1)
+    }
+
+    pub fn display_episode_title(&self, index: usize) -> String {
+        self.episode_title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| {
+                if self.name.trim().is_empty() {
+                    format!("Episode {}", index + 1)
+                } else {
+                    self.name.clone()
+                }
+            })
     }
 
     pub fn normalize_chapters(&mut self) -> Result<()> {
@@ -570,6 +662,10 @@ struct ProjectRaw {
     #[serde(default)]
     encoding: EncodingConfigRaw,
     #[serde(default)]
+    disc_mode: DiscMode,
+    #[serde(default)]
+    series: Option<SeriesConfig>,
+    #[serde(default)]
     titles: Vec<TitleConfig>,
     #[serde(default)]
     video: Option<PathBuf>,
@@ -588,6 +684,8 @@ impl Project {
             output: raw.output,
             menu: raw.menu,
             encoding: EncodingConfig::from_raw(raw.encoding),
+            disc_mode: raw.disc_mode,
+            series: raw.series,
             titles: raw.titles,
         };
         if project.titles.is_empty() {
@@ -608,6 +706,9 @@ impl Project {
                 subtitles: Vec::new(),
                 menu_title: project.menu.title.clone(),
                 menu_subtitle: project.menu.subtitle.clone(),
+                episode_number: None,
+                episode_title: None,
+                synopsis: None,
             });
         }
         project.normalize(path.parent().unwrap_or_else(|| Path::new(".")))?;
@@ -655,12 +756,7 @@ impl Project {
         if self.titles.is_empty() {
             bail!("the project has no titles");
         }
-        if self.titles.len() > MAX_TITLES {
-            bail!(
-                "this version supports at most {MAX_TITLES} titles; got {}",
-                self.titles.len()
-            );
-        }
+        self.validate_disc_mode()?;
         self.output = absolutize(base, &self.output);
         if let Some(p) = &self.menu.background {
             self.menu.background = Some(absolutize(base, p));
@@ -698,6 +794,40 @@ impl Project {
         Ok(())
     }
 
+    pub fn validate_disc_mode(&self) -> Result<()> {
+        match self.disc_mode {
+            DiscMode::Movie => {
+                if self.titles.len() > MAX_TITLES {
+                    bail!(
+                        "movie mode supports at most {MAX_TITLES} titles; got {}",
+                        self.titles.len()
+                    );
+                }
+            }
+            DiscMode::Series => {
+                if self.titles.len() > MAX_SERIES_EPISODES {
+                    bail!(
+                        "series mode supports at most {MAX_SERIES_EPISODES} episodes; got {}",
+                        self.titles.len()
+                    );
+                }
+                let Some(series) = &self.series else {
+                    bail!("series disc mode requires a [series] configuration block");
+                };
+                if series.series_title.trim().is_empty() {
+                    bail!("[series] series_title must not be empty");
+                }
+                if !matches!(series.episodes_per_page, 4 | 6) {
+                    bail!(
+                        "[series] episodes_per_page must be 4 or 6; got {}",
+                        series.episodes_per_page
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_for_build(&mut self, durations: &[f64]) -> Result<()> {
         if self.titles.is_empty() {
             bail!("the project has no titles");
@@ -705,12 +835,7 @@ impl Project {
         if durations.len() != self.titles.len() {
             bail!("internal error: title duration count does not match project titles");
         }
-        if self.titles.len() > MAX_TITLES {
-            bail!(
-                "this version supports at most {MAX_TITLES} titles; got {}",
-                self.titles.len()
-            );
-        }
+        self.validate_disc_mode()?;
         if let Some(background) = &self.menu.background {
             if !background.is_file() {
                 bail!(
@@ -900,6 +1025,8 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             disc_size: DiscSize::Bd25,
             smart_bitrate: false,
         },
+        disc_mode: DiscMode::Movie,
+        series: None,
         titles: vec![TitleConfig {
             name: "My Blu-ray".to_string(),
             video: PathBuf::from("feature.mp4"),
@@ -908,6 +1035,9 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             subtitles: Vec::new(),
             menu_title: Some("My Blu-ray".to_string()),
             menu_subtitle: Some("A personal disc".to_string()),
+            episode_number: None,
+            episode_title: None,
+            synopsis: None,
         }],
     };
     let path = dir.join("project.toml");
@@ -925,6 +1055,8 @@ mod tests {
         Project {
             name: "test".to_string(),
             output: PathBuf::from("out"),
+            disc_mode: DiscMode::Movie,
+            series: None,
             titles: vec![title],
             menu: MenuConfig::default(),
             encoding: EncodingConfig::default(),
@@ -982,6 +1114,145 @@ fps = "24000/1001"
         assert_eq!(p.titles.len(), 1);
         assert_eq!(p.titles[0].video, dir.path().join("movie.mp4"));
         assert_eq!(p.titles[0].chapters, vec![0.0, 3.0]);
+        assert_eq!(p.disc_mode, DiscMode::Movie);
+        assert!(p.series.is_none());
+        assert_eq!(p.titles[0].episode_number, None);
+        assert_eq!(p.titles[0].episode_title, None);
+        assert_eq!(p.titles[0].synopsis, None);
+    }
+
+    #[test]
+    fn series_project_round_trips_episode_metadata_and_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.toml");
+        std::fs::write(
+            &path,
+            r#"
+name = "Series"
+output = "out"
+disc_mode = "series"
+
+[series]
+series_title = "My Show"
+season_number = 2
+disc_number = 1
+episodes_per_page = 6
+episode_submenus = true
+
+[encoding]
+fps = "24000/1001"
+
+[[titles]]
+name = "Episode One"
+video = "ep1.mkv"
+chapters = [0.0, 5.0]
+episode_number = 1
+episode_title = "Pilot"
+synopsis = "It begins."
+
+[[titles]]
+name = "Episode Two"
+video = "ep2.mkv"
+episode_number = 7
+"#,
+        )
+        .unwrap();
+        let mut p = Project::load(&path).unwrap();
+        assert_eq!(p.disc_mode, DiscMode::Series);
+        let series = p.series.as_ref().unwrap();
+        assert_eq!(series.series_title, "My Show");
+        assert_eq!(series.season_number, Some(2));
+        assert_eq!(series.disc_number, Some(1));
+        assert_eq!(series.episodes_per_page, 6);
+        assert!(series.episode_submenus);
+        assert_eq!(series.season_disc_subtitle(), "Season 2 · Disc 1");
+        assert_eq!(p.titles[0].episode_number, Some(1));
+        assert_eq!(p.titles[0].episode_title.as_deref(), Some("Pilot"));
+        assert_eq!(p.titles[0].synopsis.as_deref(), Some("It begins."));
+        assert_eq!(p.titles[0].video, dir.path().join("ep1.mkv"));
+        assert_eq!(p.titles[1].display_episode_number(1), 7);
+        assert_eq!(p.titles[1].display_episode_title(1), "Episode Two");
+        p.validate_disc_mode().unwrap();
+
+        p.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("disc_mode = \"series\""));
+        assert!(saved.contains("series_title = \"My Show\""));
+        assert!(saved.contains("episodes_per_page = 6"));
+        assert!(saved.contains("episode_submenus = true"));
+        assert!(saved.contains("episode_number = 7"));
+        assert!(saved.contains("episode_title = \"Pilot\""));
+        assert!(saved.contains("synopsis = \"It begins.\""));
+        let reloaded = Project::load(&path).unwrap();
+        assert_eq!(reloaded, p);
+    }
+
+    #[test]
+    fn series_mode_validates_configuration_and_episode_limits() {
+        let mut p = project(vec![0.0]);
+        p.disc_mode = DiscMode::Series;
+        // Series mode requires a [series] block.
+        assert!(p.validate_disc_mode().is_err());
+        p.series = Some(SeriesConfig::new("Show"));
+        p.validate_disc_mode().unwrap();
+
+        for i in 1..MAX_SERIES_EPISODES {
+            p.titles.push(TitleConfig::new(
+                format!("Episode {}", i + 1),
+                format!("ep{i}.mp4"),
+            ));
+        }
+        assert_eq!(p.titles.len(), 24);
+        p.validate_disc_mode().unwrap();
+        let durations = vec![12.0; p.titles.len()];
+        p.validate_for_build(&durations).unwrap();
+
+        p.titles.push(TitleConfig::new("Episode 25", "ep25.mp4"));
+        assert!(p.validate_disc_mode().is_err());
+        assert!(p.validate_for_build(&vec![12.0; p.titles.len()]).is_err());
+        p.titles.pop();
+
+        p.series.as_mut().unwrap().episodes_per_page = 5;
+        assert!(p.validate_disc_mode().is_err());
+        p.series.as_mut().unwrap().episodes_per_page = 4;
+        p.series.as_mut().unwrap().series_title = "   ".to_string();
+        assert!(p.validate_disc_mode().is_err());
+        p.series = None;
+        assert!(p.validate_for_build(&durations).is_err());
+
+        // Movie mode still allows at most nine titles.
+        let mut movie = project(vec![0.0]);
+        for i in 1..MAX_TITLES {
+            movie.titles.push(TitleConfig::new(
+                format!("Title {}", i + 1),
+                format!("t{i}.mp4"),
+            ));
+        }
+        assert_eq!(movie.titles.len(), MAX_TITLES);
+        movie.validate_disc_mode().unwrap();
+        movie
+            .validate_for_build(&vec![12.0; movie.titles.len()])
+            .unwrap();
+        movie.titles.push(TitleConfig::new("Too many", "t10.mp4"));
+        assert!(movie.validate_disc_mode().is_err());
+        assert!(
+            movie
+                .validate_for_build(&vec![12.0; movie.titles.len()])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn series_subtitle_omits_missing_season_or_disc() {
+        let mut series = SeriesConfig::new("Show");
+        assert_eq!(series.season_disc_subtitle(), "");
+        series.season_number = Some(3);
+        assert_eq!(series.season_disc_subtitle(), "Season 3");
+        series.season_number = None;
+        series.disc_number = Some(2);
+        assert_eq!(series.season_disc_subtitle(), "Disc 2");
+        series.season_number = Some(1);
+        assert_eq!(series.season_disc_subtitle(), "Season 1 · Disc 2");
     }
 
     #[test]
@@ -998,6 +1269,13 @@ fps = "24000/1001"
         assert_eq!(loaded.titles[1].name, "Extra");
         assert_eq!(loaded.encoding.resolution, OutputResolution::P720);
         assert_eq!(loaded.menu.template, MenuTemplate::Cinema);
+        // Movie projects keep the pre-0.2.0 file shape: new keys are omitted.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("disc_mode"));
+        assert!(!text.contains("[series]"));
+        assert!(!text.contains("episode_number"));
+        assert!(!text.contains("episode_title"));
+        assert!(!text.contains("synopsis"));
     }
 
     fn load_encoding_snippet(encoding_body: &str) -> EncodingConfig {

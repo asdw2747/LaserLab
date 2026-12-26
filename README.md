@@ -1,18 +1,19 @@
 # LaserLab
 
-**Early preview (0.1.2).** LaserLab is published as an early preview and is
+**Early preview (0.2.0).** LaserLab is published as an early preview and is
 still under active development. Features, project-file options, generated disc
 layouts, and packaging may still change. Test discs on your own players and
 keep backups before relying on a build.
 
 LaserLab is a small, cross-platform **HDMV** Blu-ray authoring tool written in
-Rust: video titles, chapter/scene menus, a background picture, background
-music, multiple audio tracks, imported PGS subtitles or authored SRT-to-PGS
-subtitles, and Play / Scenes / Titles buttons. It does not use Java or BD-J.
+Rust: movie and TV-series discs, video titles/episodes, chapter/scene menus, a
+background picture, background music, multiple audio tracks, imported PGS
+subtitles or authored SRT-to-PGS subtitles, and Play / Scenes / Titles buttons.
+It does not use Java or BD-J.
 
 ## Status
 
-LaserLab 0.1.2 is an early-preview release. See [CHANGELOG.md](CHANGELOG.md) for
+LaserLab 0.2.0 is an early-preview release. See [CHANGELOG.md](CHANGELOG.md) for
 what is included and [FEATURE_MAP.md](FEATURE_MAP.md) for the complete picture
 of implemented, hardware-validated, pending, and planned work.
 
@@ -27,6 +28,9 @@ of implemented, hardware-validated, pending, and planned work.
 
 - SRT-to-PGS authored subtitles (rendering, colors, positioning, switching).
 - New menu templates/branding and title-list menus.
+- TV Series mode: Series Main menu, paginated episode grids (4 or 6 per page),
+  Play All and episode-end navigation through the HDMV `GPR0` state machine,
+  episode detail submenus, and per-episode scene grids.
 - TrueHD/Atmos with generated AC-3 core, E-AC-3, DTS-HD HR/plain DTS, and
   multichannel LPCM playback on target players/receivers.
 
@@ -42,6 +46,13 @@ of implemented, hardware-validated, pending, and planned work.
 - **Multiple titles**, each with its own video, chapters/scenes, audio tracks,
   subtitles, and menu text; a shared title-selection menu appears when there
   is more than one title
+- **TV Series discs** (`disc_mode = "series"`): up to 24 episodes with a Series
+  Main menu (`Play All` + `Episodes`), paginated episode grids of 4 (2×2) or 6
+  (3×2) cards showing cached thumbnails, `E01 · Title` and `MM:SS` runtime,
+  Prev/Next/Main navigation, and optional episode detail submenus with
+  thumbnail, synopsis, Play Episode, Scenes/Chapters, and Back to Episodes.
+  Play All chains every episode through an HDMV `GPR0` state machine; a single
+  episode returns to its own page, and Top Menu/First Play reset to Series Main
 - **Multiple audio tracks** per title, selectable with the player's Audio button:
   - **Auto passthrough** copies compatible streams bit-for-bit: AC-3, E-AC-3,
     DTS / DTS-HD MA/HR, and TrueHD/Atmos
@@ -77,7 +88,10 @@ of implemented, hardware-validated, pending, and planned work.
   open/save, recent projects, undo/redo, autosave crash recovery, native file
   pickers, source probing, validation, template/resolution selection, menu
   styling, interactive button-layout editing, visual scene editing, multi-title
-  editing, SRT subtitle styling, menu previews, live build log, progress and
+  and TV-series editing (Disc mode selector, Series settings, per-episode
+  metadata, Batch Add Episodes with natural sort/filename parsing/sidecar
+  matching, Apply Track & Chapter Rules, Series Main/page/detail previews),
+  SRT subtitle styling, menu previews, live build log, progress and
   cancellation
 - portable Windows ZIP packaging with bundled `ffmpeg.exe`, `ffprobe.exe`, and `tsmuxer.exe`
 
@@ -188,6 +202,7 @@ cargo test
 ./scripts/smoke-audio.sh    # tsMuxeR title mux: AC-3/E-AC-3/DTS/TrueHD copy, FLAC->LPCM, AAC->AC-3
 ./scripts/smoke-menus.sh    # all six menu templates with branding overrides
 ./scripts/smoke-subtitles.sh # SRT -> PGS authoring, tsMuxeR mux, FFmpeg decode check
+./scripts/smoke-series.sh   # TV Series: pagination, detail submenus, scene grids, GPR0 graph, Smart Bitrate
 ```
 
 The output is a `BDMV` folder; with `--iso`, a UDF 2.50 image is written next
@@ -334,10 +349,11 @@ video = "bonus.mp4"
 chapters = [0.0, 30.0]
 ```
 
-- `chapters` are seconds; the first point is the start of the title. Up to 9
-  scene buttons per title and up to 9 titles are supported. Scene markers must
-  be at least 0.25s apart and before the end of the title; the editor timeline
-  and scene cards enforce and display these rules.
+- `chapters` are seconds; the first point is the start of the title. Movie
+  mode supports up to 9 titles, TV Series mode supports up to 24 episodes, and
+  up to 9 scene buttons per title/episode are supported. Scene markers must be
+  at least 0.25s apart and before the end of the title; the editor timeline and
+  scene cards enforce and display these rules.
 - If a title has no `audio` entries, its first source audio track is used in
   Auto mode (or a silent AC-3 track if the video has no audio).
 - Audio modes: `auto` copies compatible streams unchanged and otherwise uses
@@ -387,6 +403,63 @@ chapters = [0.0, 30.0]
 - Old single-title project files with top-level `video` and `chapters` fields
   are still loaded automatically and converted to the new format when saved.
 
+### TV Series projects
+
+Set `disc_mode = "series"` and add a `[series]` block to author a TV-series
+disc instead of a movie disc. Movie projects keep the exact pre-0.2.0 file
+shape and title limit; `disc_mode` defaults to `"movie"` and is omitted when
+saving movie projects.
+
+```toml
+disc_mode = "series"        # movie (default) | series
+
+[series]
+series_title = "My Show"
+season_number = 1            # optional; shown as "Season 1"
+disc_number = 1              # optional; shown as "Disc 1"
+episodes_per_page = 4        # 4 (2x2) or 6 (3x2); default 4
+episode_submenus = true      # optional episode detail pages + scene grids
+
+[[titles]]
+name = "Pilot"
+video = "Show.S01E01.mp4"
+chapters = [0.0, 60.0, 300.0]
+episode_number = 1           # optional; defaults to list position
+episode_title = "Pilot"      # optional; defaults to the title name
+synopsis = "The crew wakes up."  # optional; shown on detail pages
+```
+
+- The **Series Main** menu shows `series_title`, a `Season X · Disc Y`
+  subtitle (missing parts are omitted), the project background/music, the
+  selected template and styling, and **Play All** + **Episodes** buttons.
+- **Episodes** opens paginated grids of 4 cards (2x2) or 6 cards (3x2). Each
+  card shows a cached thumbnail, `E01 · Episode Title`, and `MM:SS` runtime;
+  **Prev Page**/**Next Page** appear only when a previous/next page exists,
+  and **Main Menu** is always available. D-pad neighbor wiring follows the
+  card grid and navigation bar.
+- `episode_submenus = true` adds a detail page per episode with thumbnail,
+  title, runtime, synopsis, **Play Episode**, **Scenes / Chapters** (when the
+  episode has scene markers), and **Back to Episodes**. Scene buttons reuse
+  the episode scene grid and return to the detail page.
+- **HDMV `GPR0` navigation**: Play All sets `GPR0 = 1` and starts Episode 1;
+  episode cards and detail/Play Episode/Scenes buttons set `GPR0 = 0`. When an
+  episode ends, `GPR0 = 1` continues to the next episode (after the final
+  episode a cleanup object resets `GPR0 = 0` and returns to Series Main) while
+  `GPR0 = 0` returns to the Episode Select page containing that episode. First
+  Play, Top Menu, and every Main Menu button reset `GPR0 = 0`.
+- In the **GUI**, switch **Disc mode** to **TV Series**, fill in Series
+  settings and per-episode metadata, or use **Batch Add Episodes...** to pick
+  multiple videos: filenames are sorted naturally, episode numbers/titles are
+  parsed and cleaned, streams are probed, and same-basename `.srt`/`.sup`
+  sidecars (including `.en.srt`-style language suffixes) are attached
+  automatically. **Apply Track & Chapter Rules to All Episodes** copies
+  Episode 1's audio configuration, propagates subtitle language/style rules
+  while keeping each episode's subtitle files, and scales chapter points
+  proportionally to each episode's runtime. The preview selector switches
+  between Series Main, each episode page, and episode detail pages.
+- Smart Bitrate and disc-size estimates sum every episode and its audio tracks,
+  exactly like multiple movie titles.
+
 ## What is implemented
 
 - Title `.m2ts` output: FFmpeg/x264 produces raw elementary streams and
@@ -405,6 +478,12 @@ chapters = [0.0, 30.0]
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
+- TV Series mode with up to 24 episodes: Series Main, paginated episode grids
+  (4 or 6 per page), optional episode detail submenus and per-episode scene
+  grids, and `GPR0`-driven Play All / single-episode navigation
+- GUI TV-series workflow: Batch Add Episodes (natural sort, filename parsing,
+  sidecar matching) and Apply Track & Chapter Rules (audio configs, subtitle
+  styling/languages, proportional chapters)
 - multiple AC-3 / E-AC-3 / DTS / TrueHD / LPCM audio tracks with bit-exact
   passthrough for compatible codecs and multichannel lossless/lossy fallbacks
 - subtitle tracks from imported PGS `.sup` files or authored from `.srt` text
@@ -422,7 +501,8 @@ See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
 - **Menus and navigation**: custom layouts, per-title backgrounds, popup/setup
-  pages, motion menus, and pagination beyond 9 titles/scenes.
+  pages, motion menus, and movie-mode pagination beyond 9 titles/scenes (TV
+  Series pagination up to 24 episodes is implemented in 0.2.0).
 - **Platform work**: Linux packaging, macOS, Windows installer/signing, and
   eventual UHD/HDR and BD-J considerations.
 - **Release work**: GitHub publication and CI, packaging and release automation,

@@ -1,4 +1,4 @@
-LaserLab 0.1.2 (Windows portable, early preview)
+LaserLab 0.2.0 (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -21,6 +21,17 @@ Quick start
    Scenes menus. Under Encoding choose Disc size (BD-25/BD-50/BD-100/Custom)
    and keep Smart Bitrate enabled to auto-calculate a safe video bitrate and
    see the estimated ISO size/warnings live.
+   For a TV series, change Disc mode to "TV Series": add episodes with
+   "+ Add episode" or "Batch Add Episodes..." (natural filename sorting,
+   episode number/title parsing, stream probing, and automatic same-basename
+   .srt/.sup sidecar subtitles), fill in Series title plus optional
+   Season/Disc, choose 4 or 6 episodes per page and optional Episode submenus,
+   and edit each episode's Episode #, Episode title, and Synopsis. "Apply Track
+   & Chapter Rules to All Episodes" copies Episode 1's audio setup, propagates
+   subtitle language/style rules (keeping each episode's own subtitle files),
+   and scales chapter points to each episode's runtime. The preview selector
+   switches between Series Main, each episode page, and detail pages. Play All
+   plays every episode through the HDMV GPR0 state machine.
 5. Add one or more audio tracks (source stream, 3-letter language, mode:
    Auto / Copy passthrough / Convert, target codec/bitrate when converting).
    Auto copies compatible AC-3/E-AC-3/DTS/TrueHD bitstreams unchanged; FLAC/PCM
@@ -50,7 +61,10 @@ Disc features
 - 1080p or 720p H.264 video; passthrough for AC-3, E-AC-3, DTS/DTS-HD,
   TrueHD/Atmos with tsMuxeR Blu-ray primary-audio PES framing; lossless LPCM
   and multichannel AC-3/E-AC-3/DTS fallbacks
-- Up to 9 titles, each with up to 9 scene buttons
+- Movie mode supports up to 9 titles; TV Series mode supports up to 24 episodes
+  with paginated 4- or 6-card episode grids, optional episode detail pages
+  (thumbnail, synopsis, Play Episode, Scenes/Chapters), and per-episode scene
+  grids. Every title/episode supports up to 9 scene buttons.
 - Visual timeline/scene editor with thumbnails, draggable markers, and inline
   validation (scene times at least 0.25s apart and before the title end)
 - Up to 8 audio tracks and 8 PGS subtitle tracks per title
@@ -63,8 +77,8 @@ Disc features
 - Audio/subtitle selection is done with the Blu-ray player's remote buttons;
   imported subtitles start in the off state on most players.
 - Software-verified but pending hardware validation: SRT-to-PGS authored
-  subtitles, new menu templates/branding, TrueHD/Atmos, E-AC-3, DTS-HD HR, and
-  multichannel LPCM.
+  subtitles, new menu templates/branding, TV Series menus and GPR0 Play All
+  navigation, TrueHD/Atmos, E-AC-3, DTS-HD HR, and multichannel LPCM.
 - Still menus are used (no infinite VM loop) for broad Blu-ray player support.
 
 Projects

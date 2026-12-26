@@ -13,14 +13,16 @@ use crate::bitrate::{self, BitrateStatus, SmartBitrateEstimate};
 use crate::build::{BuildOptions, build};
 use crate::imagegen::Canvas;
 use crate::media::{self, MediaInfo};
+use crate::menu as series_menu;
 use crate::pgs::{self, SubtitlePosition};
 use crate::progress::{BuildEvent, Reporter};
 use crate::project::{
-    AudioCodec, AudioMode, AudioTrackConfig, DiscSize, EncodingConfig, MAX_AUDIO_TRACKS,
-    MAX_SUBTITLE_TRACKS, MAX_TITLES, MenuConfig, MenuTemplate, OutputResolution, Project,
-    SubtitleTrackConfig, TitleConfig,
+    AudioCodec, AudioMode, AudioTrackConfig, DiscMode, DiscSize, EncodingConfig, MAX_AUDIO_TRACKS,
+    MAX_SERIES_EPISODES, MAX_SUBTITLE_TRACKS, MAX_TITLES, MenuConfig, MenuTemplate,
+    OutputResolution, Project, SeriesConfig, SubtitleTrackConfig, TitleConfig,
 };
 use crate::scenes::{self, MAX_SCENES};
+use crate::series;
 use crate::template::{
     self, MenuTheme, Rect, main_layout_with_overrides, paint_main_background,
     paint_scenes_background, scenes_layout_with_overrides, title_list_layout,
@@ -78,6 +80,13 @@ enum PreviewTab {
     Main,
     Scenes,
     Titles,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeriesPreviewKind {
+    Main,
+    Page,
+    Detail,
 }
 
 #[derive(Clone)]
@@ -221,6 +230,10 @@ struct GuiState {
     preview_main: Option<egui::TextureHandle>,
     preview_scenes: Option<egui::TextureHandle>,
     preview_titles: Option<egui::TextureHandle>,
+    preview_series: Option<egui::TextureHandle>,
+    series_preview_kind: SeriesPreviewKind,
+    series_preview_page: usize,
+    series_preview_episode: usize,
     preview_stale: bool,
     preview_auto_pending: bool,
     preview_refresh_at: Option<std::time::Instant>,
@@ -450,6 +463,10 @@ impl GuiState {
             preview_main: None,
             preview_scenes: None,
             preview_titles: None,
+            preview_series: None,
+            series_preview_kind: SeriesPreviewKind::Main,
+            series_preview_page: 0,
+            series_preview_episode: 0,
             preview_stale: true,
             preview_auto_pending: true,
             preview_refresh_at: None,
@@ -704,6 +721,25 @@ impl GuiState {
             }
         });
         let _ = output_changed;
+        let mut requested_mode = self.project.disc_mode;
+        ui.horizontal(|ui| {
+            ui.label("Disc mode");
+            egui::ComboBox::from_id_salt("disc-mode-select")
+                .selected_text(match self.project.disc_mode {
+                    DiscMode::Movie => "Movie",
+                    DiscMode::Series => "TV Series",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut requested_mode, DiscMode::Movie, "Movie");
+                    ui.selectable_value(&mut requested_mode, DiscMode::Series, "TV Series");
+                });
+        });
+        if requested_mode != self.project.disc_mode {
+            self.change_disc_mode(requested_mode);
+        }
+        if self.project.disc_mode == DiscMode::Series {
+            self.series_settings_ui(ui);
+        }
 
         ui.add_space(6.0);
         ui.separator();
@@ -718,9 +754,150 @@ impl GuiState {
         self.encoding_settings_ui(ui);
     }
 
+    fn change_disc_mode(&mut self, new_mode: DiscMode) {
+        if self.building || new_mode == self.project.disc_mode {
+            return;
+        }
+        if new_mode == DiscMode::Movie && self.project.titles.len() > MAX_TITLES {
+            self.status = format!(
+                "Cannot switch to Movie mode with {} titles (limit {}); remove episodes first or keep TV Series mode.",
+                self.project.titles.len(),
+                MAX_TITLES
+            );
+            self.log.push(self.status.clone());
+            return;
+        }
+        self.project.disc_mode = new_mode;
+        if new_mode == DiscMode::Series {
+            if self.project.series.is_none() {
+                let title = self
+                    .project
+                    .menu
+                    .title
+                    .clone()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| self.project.name.clone());
+                self.project.series = Some(SeriesConfig::new(if title.trim().is_empty() {
+                    "TV Series".to_string()
+                } else {
+                    title
+                }));
+            }
+            self.series_preview_kind = SeriesPreviewKind::Main;
+            self.series_preview_page = 0;
+            self.series_preview_episode = self.selected();
+        } else {
+            self.preview_tab = PreviewTab::Main;
+        }
+        self.dirty = true;
+        self.preview_stale = true;
+        self.preview_auto_pending = true;
+        self.preview_refresh_at = None;
+        self.preview_main = None;
+        self.preview_scenes = None;
+        self.preview_titles = None;
+        self.preview_series = None;
+        self.revalidate_all();
+    }
+
+    fn series_settings_ui(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        if let Some(series) = self.project.series.as_mut() {
+            ui.add_space(4.0);
+            ui.strong("Series");
+            ui.horizontal(|ui| {
+                ui.label("Series title");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut series.series_title)
+                            .desired_width(300.0)
+                            .text_color(egui::Color32::from_rgb(232, 236, 244)),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut has_season = series.season_number.is_some();
+                let mut season = series.season_number.unwrap_or(1);
+                if ui.checkbox(&mut has_season, "Season").changed() {
+                    series.season_number = has_season.then_some(season);
+                    changed = true;
+                }
+                if ui
+                    .add_enabled(has_season, egui::DragValue::new(&mut season).range(1..=999))
+                    .changed()
+                {
+                    if has_season {
+                        series.season_number = Some(season);
+                    }
+                    changed = true;
+                }
+                ui.separator();
+                let mut has_disc = series.disc_number.is_some();
+                let mut disc = series.disc_number.unwrap_or(1);
+                if ui.checkbox(&mut has_disc, "Disc").changed() {
+                    series.disc_number = has_disc.then_some(disc);
+                    changed = true;
+                }
+                if ui
+                    .add_enabled(has_disc, egui::DragValue::new(&mut disc).range(1..=999))
+                    .changed()
+                {
+                    if has_disc {
+                        series.disc_number = Some(disc);
+                    }
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Episodes per page");
+                egui::ComboBox::from_id_salt("series-per-page")
+                    .selected_text(format!("{} per page", series.episodes_per_page))
+                    .show_ui(ui, |ui| {
+                        for count in [4usize, 6] {
+                            if ui
+                                .selectable_value(
+                                    &mut series.episodes_per_page,
+                                    count,
+                                    format!("{count} per page"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                if ui
+                    .checkbox(&mut series.episode_submenus, "Episode submenus")
+                    .on_hover_text(
+                        "Show an episode detail page with Play Episode, Scenes / Chapters, and Back to Episodes.",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+        }
+        if changed {
+            self.dirty = true;
+            self.preview_stale = true;
+            self.preview_auto_pending = true;
+            self.preview_refresh_at = None;
+            self.revalidate_all();
+        }
+    }
+
     fn titles_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Titles");
-        let idx = self.selected();
+        let series_mode = self.project.disc_mode == DiscMode::Series;
+        ui.heading(if series_mode { "Episodes" } else { "Titles" });
+        let max_titles = if series_mode {
+            MAX_SERIES_EPISODES
+        } else {
+            MAX_TITLES
+        };
+        let mut idx = self.selected();
         let mut new_selection = None;
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("title-select")
@@ -728,36 +905,68 @@ impl GuiState {
                     self.project
                         .titles
                         .get(idx)
-                        .map(|t| t.name.as_str())
-                        .unwrap_or("Title"),
+                        .map(|title| {
+                            if series_mode {
+                                format!(
+                                    "E{:02} - {}",
+                                    title.display_episode_number(idx),
+                                    title.display_episode_title(idx)
+                                )
+                            } else {
+                                title.name.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| "Title".to_string()),
                 )
                 .show_ui(ui, |ui| {
                     for (i, title) in self.project.titles.iter().enumerate() {
-                        if ui
-                            .selectable_label(i == idx, format!("{}: {}", i + 1, title.name))
-                            .clicked()
-                        {
+                        let label = if series_mode {
+                            format!(
+                                "E{:02}: {}",
+                                title.display_episode_number(i),
+                                title.display_episode_title(i)
+                            )
+                        } else {
+                            format!("{}: {}", i + 1, title.name)
+                        };
+                        if ui.selectable_label(i == idx, label).clicked() {
                             new_selection = Some(i);
                         }
                     }
                 });
             if ui
                 .add_enabled(
-                    self.project.titles.len() < MAX_TITLES,
-                    egui::Button::new("+ Add title"),
+                    self.project.titles.len() < max_titles,
+                    egui::Button::new(if series_mode {
+                        "+ Add episode"
+                    } else {
+                        "+ Add title"
+                    }),
                 )
                 .clicked()
             {
-                let name = format!("Title {}", self.project.titles.len() + 1);
-                self.project
-                    .titles
-                    .push(TitleConfig::new(name, PathBuf::new()));
+                let number = self.project.titles.len() + 1;
+                let name = if series_mode {
+                    format!("Episode {number}")
+                } else {
+                    format!("Title {number}")
+                };
+                let mut new_title = TitleConfig::new(name.clone(), PathBuf::new());
+                if series_mode {
+                    new_title.episode_number = Some(number as u32);
+                    new_title.episode_title = Some(name);
+                }
+                self.project.titles.push(new_title);
                 new_selection = Some(self.project.titles.len() - 1);
             }
             if ui
                 .add_enabled(
                     self.project.titles.len() > 1,
-                    egui::Button::new("Remove title"),
+                    egui::Button::new(if series_mode {
+                        "Remove episode"
+                    } else {
+                        "Remove title"
+                    }),
                 )
                 .clicked()
             {
@@ -785,7 +994,106 @@ impl GuiState {
             }
             self.revalidate_all();
         }
-        let idx = self.selected();
+        idx = self.selected();
+        let Some(_) = self.project.titles.get(idx) else {
+            return;
+        };
+
+        let mut batch_add = false;
+        let mut apply_rules = false;
+        if series_mode {
+            ui.horizontal(|ui| {
+                if ui.button("Batch Add Episodes...").clicked() {
+                    batch_add = true;
+                }
+                let can_apply = self.project.titles.len() > 1;
+                if ui
+                    .add_enabled(
+                        can_apply,
+                        egui::Button::new("Apply Track & Chapter Rules to All Episodes"),
+                    )
+                    .on_hover_text(
+                        "Copy Episode 1 audio rules, subtitle style/language rules (keeping each episode's subtitle files), and proportional chapter markers to every episode.",
+                    )
+                    .clicked()
+                {
+                    apply_rules = true;
+                }
+            });
+            ui.small("Batch add sorts filenames naturally, fills episode numbers/titles, probes streams, and attaches same-basename .srt/.sup sidecars.");
+        }
+        if batch_add {
+            if let Some(paths) = rfd::FileDialog::new()
+                .add_filter(
+                    "Episode videos",
+                    &["mp4", "mkv", "mov", "m4v", "ts", "m2ts", "avi", "webm"],
+                )
+                .pick_files()
+            {
+                let remaining = MAX_SERIES_EPISODES.saturating_sub(self.project.titles.len());
+                if paths.len() > remaining {
+                    self.status = format!(
+                        "Cannot add {} episode(s): only {remaining} of the {MAX_SERIES_EPISODES}-episode limit remain.",
+                        paths.len()
+                    );
+                    self.log.push(self.status.clone());
+                } else if !paths.is_empty() {
+                    let existing = self.project.titles.len();
+                    let new_episodes = series::build_episode_titles(&paths, existing);
+                    let added = new_episodes.len();
+                    self.project.titles.extend(new_episodes);
+                    self.selected_title = existing;
+                    self.selected_scene = 0;
+                    self.dragging_scene = None;
+                    self.dirty = true;
+                    self.preview_stale = true;
+                    self.preview_auto_pending = true;
+                    self.preview_refresh_at = None;
+                    self.ensure_source_vecs();
+                    for i in existing..self.project.titles.len() {
+                        self.probe_title_info(i);
+                    }
+                    self.status = format!("Batch-added {added} episode(s)");
+                    self.log.push(self.status.clone());
+                    self.revalidate_all();
+                }
+            }
+        }
+        if apply_rules {
+            let durations: Vec<Option<f64>> = (0..self.project.titles.len())
+                .map(|i| {
+                    self.media_infos
+                        .get(i)
+                        .and_then(|info| info.as_ref())
+                        .map(|info| info.duration)
+                })
+                .collect();
+            match series::apply_episode_rules(&mut self.project, &durations) {
+                Ok(report) => {
+                    for warning in &report.warnings {
+                        self.log.push(format!("warning: {warning}"));
+                    }
+                    self.status = format!(
+                        "Applied Episode 1 rules to {} episode(s): {} subtitle track(s) updated, {} chapter set(s) applied.",
+                        report.audio_episodes,
+                        report.subtitle_tracks_updated,
+                        report.chapter_episodes
+                    );
+                    self.log.push(self.status.clone());
+                    self.dirty = true;
+                    self.preview_stale = true;
+                    self.preview_auto_pending = true;
+                    self.preview_refresh_at = None;
+                    self.revalidate_all();
+                }
+                Err(err) => {
+                    self.status = format!("Could not apply Episode 1 rules: {err:#}");
+                    self.log.push(self.status.clone());
+                }
+            }
+        }
+        idx = self.selected();
+        let series_mode = self.project.disc_mode == DiscMode::Series;
         let Some(_) = self.project.titles.get(idx) else {
             return;
         };
@@ -855,6 +1163,51 @@ impl GuiState {
                 if Some(err) != self.media_errors.get(idx).and_then(|e| e.as_ref()) {
                     ui.colored_label(egui::Color32::from_rgb(255, 150, 150), err);
                 }
+            }
+
+            if series_mode {
+                ui.add_space(4.0);
+                ui.strong("Episode metadata");
+                ui.horizontal(|ui| {
+                    ui.label("Episode #");
+                    let mut number = title.episode_number.unwrap_or((idx + 1) as u32);
+                    if ui
+                        .add(egui::DragValue::new(&mut number).range(1..=9999).speed(1))
+                        .changed()
+                    {
+                        title.episode_number = Some(number);
+                        title_changed = true;
+                    }
+                    ui.label("Episode title");
+                    let mut episode_title = title.episode_title.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut episode_title)
+                                .desired_width(240.0)
+                                .text_color(egui::Color32::from_rgb(232, 236, 244)),
+                        )
+                        .changed()
+                    {
+                        title.episode_title = Some(episode_title);
+                        title_changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Synopsis");
+                    let mut synopsis = title.synopsis.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(&mut synopsis)
+                                .desired_width(430.0)
+                                .desired_rows(2)
+                                .text_color(egui::Color32::from_rgb(232, 236, 244)),
+                        )
+                        .changed()
+                    {
+                        title.synopsis = Some(synopsis);
+                        title_changed = true;
+                    }
+                });
             }
 
             ui.add_space(4.0);
@@ -1167,41 +1520,43 @@ impl GuiState {
                 add_subtitle = true;
             }
 
-            ui.add_space(4.0);
-            ui.strong("Title menu text");
-            let mut heading = initial_heading.clone();
-            ui.horizontal(|ui| {
-                ui.label("Heading");
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut heading)
-                            .desired_width(240.0)
-                            .text_color(egui::Color32::from_rgb(232, 236, 244)),
-                    )
-                    .changed()
-                {
-                    title_changed = true;
+            if !series_mode {
+                ui.add_space(4.0);
+                ui.strong("Title menu text");
+                let mut heading = initial_heading.clone();
+                ui.horizontal(|ui| {
+                    ui.label("Heading");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut heading)
+                                .desired_width(240.0)
+                                .text_color(egui::Color32::from_rgb(232, 236, 244)),
+                        )
+                        .changed()
+                    {
+                        title_changed = true;
+                    }
+                });
+                if heading != initial_heading {
+                    title.menu_title = Some(heading);
                 }
-            });
-            if heading != initial_heading {
-                title.menu_title = Some(heading);
-            }
-            let mut subtitle = initial_subtitle.clone();
-            ui.horizontal(|ui| {
-                ui.label("Subtitle");
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut subtitle)
-                            .desired_width(240.0)
-                            .text_color(egui::Color32::from_rgb(232, 236, 244)),
-                    )
-                    .changed()
-                {
-                    title_changed = true;
+                let mut subtitle = initial_subtitle.clone();
+                ui.horizontal(|ui| {
+                    ui.label("Subtitle");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut subtitle)
+                                .desired_width(240.0)
+                                .text_color(egui::Color32::from_rgb(232, 236, 244)),
+                        )
+                        .changed()
+                    {
+                        title_changed = true;
+                    }
+                });
+                if subtitle != initial_subtitle {
+                    title.menu_subtitle = Some(subtitle);
                 }
-            });
-            if subtitle != initial_subtitle {
-                title.menu_subtitle = Some(subtitle);
             }
             if let Some(i) = remove_audio {
                 if i < title.audio.len() {
@@ -1715,7 +2070,132 @@ impl GuiState {
         }
     }
 
+    fn series_preview_ui(&mut self, ui: &mut egui::Ui) {
+        let episode_count = self.project.titles.len();
+        let per_page = self
+            .project
+            .series
+            .as_ref()
+            .map(|series| series.episodes_per_page)
+            .unwrap_or(4);
+        let pages = series_menu::page_count(episode_count, per_page);
+        let has_submenus = self
+            .project
+            .series
+            .as_ref()
+            .is_some_and(|series| series.episode_submenus);
+        self.series_preview_page = self.series_preview_page.min(pages.saturating_sub(1));
+        self.series_preview_episode = self
+            .series_preview_episode
+            .min(episode_count.saturating_sub(1));
+        if !has_submenus && self.series_preview_kind == SeriesPreviewKind::Detail {
+            self.series_preview_kind = SeriesPreviewKind::Main;
+        }
+        ui.heading("Series menu preview");
+        let mut selection_changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Preview");
+            let current = match self.series_preview_kind {
+                SeriesPreviewKind::Main => "Series Main Menu".to_string(),
+                SeriesPreviewKind::Page => {
+                    format!("Episodes — Page {}/{}", self.series_preview_page + 1, pages)
+                }
+                SeriesPreviewKind::Detail => format!(
+                    "Episode E{:02} Detail",
+                    self.project
+                        .titles
+                        .get(self.series_preview_episode)
+                        .map(|title| title.display_episode_number(self.series_preview_episode))
+                        .unwrap_or(self.series_preview_episode as u32 + 1)
+                ),
+            };
+            egui::ComboBox::from_id_salt("series-preview-select")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            self.series_preview_kind == SeriesPreviewKind::Main,
+                            "Series Main Menu",
+                        )
+                        .clicked()
+                    {
+                        self.series_preview_kind = SeriesPreviewKind::Main;
+                        selection_changed = true;
+                    }
+                    for page in 0..pages {
+                        if ui
+                            .selectable_label(
+                                self.series_preview_kind == SeriesPreviewKind::Page
+                                    && self.series_preview_page == page,
+                                format!("Episodes — Page {}/{}", page + 1, pages),
+                            )
+                            .clicked()
+                        {
+                            self.series_preview_kind = SeriesPreviewKind::Page;
+                            self.series_preview_page = page;
+                            selection_changed = true;
+                        }
+                    }
+                    if has_submenus {
+                        for ep in 0..episode_count {
+                            let number = self.project.titles[ep].display_episode_number(ep);
+                            let title = self.project.titles[ep].display_episode_title(ep);
+                            let label = format!("E{number:02} Detail — {title}");
+                            if ui
+                                .selectable_label(
+                                    self.series_preview_kind == SeriesPreviewKind::Detail
+                                        && self.series_preview_episode == ep,
+                                    label,
+                                )
+                                .clicked()
+                            {
+                                self.series_preview_kind = SeriesPreviewKind::Detail;
+                                self.series_preview_episode = ep;
+                                selection_changed = true;
+                            }
+                        }
+                    }
+                });
+            if ui.button("Refresh preview").clicked() {
+                self.preview_refresh_at = None;
+                self.refresh_preview(ui.ctx());
+            }
+            if self.preview_stale {
+                ui.colored_label(
+                    egui::Color32::from_rgb(230, 190, 110),
+                    "Preview is out of date",
+                );
+            }
+        });
+        if selection_changed {
+            self.preview_refresh_at = None;
+            self.refresh_preview(ui.ctx());
+        }
+        if let Some(texture) = &self.preview_series {
+            ui.add(
+                egui::Image::new(egui::load::SizedTexture::new(
+                    texture.id(),
+                    egui::vec2(640.0, 360.0),
+                ))
+                .corner_radius(4.0),
+            );
+        } else {
+            ui.allocate_ui(egui::vec2(640.0, 360.0), |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Choose episode videos and refresh the preview");
+                });
+            });
+        }
+        ui.label(
+            "Series previews use the active template, styling, episode metadata, and cached episode thumbnails.",
+        );
+    }
+
     fn preview_ui(&mut self, ui: &mut egui::Ui) {
+        if self.project.disc_mode == DiscMode::Series {
+            self.series_preview_ui(ui);
+            return;
+        }
         if self.preview_tab == PreviewTab::Titles && !self.has_titles() {
             self.preview_tab = PreviewTab::Main;
         }
@@ -2010,6 +2490,9 @@ impl GuiState {
         if let Err(err) = self.project.menu.validate_branding() {
             self.global_error = Some(format!("{err:#}"));
         }
+        if let Err(err) = self.project.validate_disc_mode() {
+            self.global_error = Some(format!("{err:#}"));
+        }
         let mut probe_project = self.project.clone();
         for i in 0..self.project.titles.len() {
             self.validation_errors[i] = None;
@@ -2131,6 +2614,34 @@ impl GuiState {
 
     fn refresh_preview(&mut self, ctx: &egui::Context) {
         self.preview_stale = false;
+        if self.project.disc_mode == DiscMode::Series {
+            let result = render_series_preview(
+                &self.project,
+                self.series_preview_kind,
+                self.series_preview_page,
+                self.series_preview_episode,
+                self.scene_thumbs.as_ref(),
+                &self.media_infos,
+            );
+            match result {
+                Ok(image) => {
+                    self.preview_series = Some(ctx.load_texture(
+                        "preview-series",
+                        color_image(template::scale_preview(&image, 640, 360)),
+                        egui::TextureOptions::LINEAR,
+                    ));
+                    self.preview_main = None;
+                    self.preview_scenes = None;
+                    self.preview_titles = None;
+                }
+                Err(err) => {
+                    self.preview_series = None;
+                    self.status = format!("Preview failed: {err:#}");
+                }
+            }
+            return;
+        }
+        self.preview_series = None;
         let result = render_previews(&self.project, self.selected(), self.scene_thumbs.as_ref());
         match result {
             Ok((main_image, scenes_image, titles_image)) => {
@@ -2393,6 +2904,10 @@ impl GuiState {
         self.preview_main = None;
         self.preview_scenes = None;
         self.preview_titles = None;
+        self.preview_series = None;
+        self.series_preview_kind = SeriesPreviewKind::Main;
+        self.series_preview_page = 0;
+        self.series_preview_episode = 0;
         self.preview_stale = true;
         self.preview_auto_pending = true;
         self.preview_refresh_at = None;
@@ -2444,6 +2959,10 @@ impl GuiState {
                 self.preview_main = None;
                 self.preview_scenes = None;
                 self.preview_titles = None;
+                self.preview_series = None;
+                self.series_preview_kind = SeriesPreviewKind::Main;
+                self.series_preview_page = 0;
+                self.series_preview_episode = 0;
                 self.preview_stale = true;
                 self.preview_auto_pending = true;
                 self.preview_refresh_at = None;
@@ -3184,6 +3703,8 @@ fn new_project() -> Project {
     Project {
         name: "My Blu-ray".to_string(),
         output,
+        disc_mode: crate::project::DiscMode::Movie,
+        series: None,
         menu: MenuConfig {
             background: None,
             music: None,
@@ -3365,6 +3886,148 @@ fn render_previews(
         preview_size(&scenes),
         titles_preview.as_ref().map(preview_size),
     ))
+}
+
+fn series_preview_runtime(
+    project: &Project,
+    index: usize,
+    media_infos: &[Option<MediaInfo>],
+) -> String {
+    let duration = media_infos
+        .get(index)
+        .and_then(|info| info.as_ref())
+        .map(|info| info.duration)
+        .or_else(|| {
+            project
+                .titles
+                .get(index)
+                .and_then(|title| media::duration(&title.video).ok())
+        })
+        .unwrap_or(0.0);
+    series_menu::format_runtime(duration)
+}
+
+fn series_preview_thumbnail(
+    project: &Project,
+    index: usize,
+    thumbs: Option<&SceneThumbCache>,
+) -> RgbaImage {
+    let Some(title) = project.titles.get(index) else {
+        return image::RgbaImage::new(16, 9);
+    };
+    thumbs
+        .and_then(|cache| cache.cached_image(&title.video, 0.0))
+        .or_else(|| media::thumbnail(&title.video, 0.0).ok())
+        .unwrap_or_else(|| image::RgbaImage::from_pixel(16, 9, image::Rgba([22, 28, 40, 255])))
+}
+
+fn render_series_preview(
+    project: &Project,
+    kind: SeriesPreviewKind,
+    page: usize,
+    episode_index: usize,
+    thumbs: Option<&SceneThumbCache>,
+    media_infos: &[Option<MediaInfo>],
+) -> Result<RgbaImage> {
+    let base = Canvas::background(project.menu.background.as_deref())?;
+    let theme = MenuTheme::from_menu(&project.menu);
+    let series = project
+        .series
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("series configuration is missing"))?;
+    let n = project.titles.len();
+    let per_page = series.episodes_per_page;
+    let pages = series_menu::page_count(n, per_page);
+    Ok(match kind {
+        SeriesPreviewKind::Main => {
+            let mut canvas = series_menu::series_main_background(theme, &base, series);
+            let layout = main_layout_with_overrides(theme.template, false, &project.menu.layout);
+            for (label, rect) in [("Play All", layout.play), ("Episodes", layout.scenes)] {
+                let img =
+                    template::render_button(theme, label, false, rect.w as u32, rect.h as u32);
+                overlay_rect(&mut canvas.image, &img, rect);
+            }
+            canvas.image
+        }
+        SeriesPreviewKind::Page => {
+            let page = page.min(pages.saturating_sub(1));
+            let range = series_menu::episode_range(n, per_page, page);
+            let geometry =
+                series_menu::page_geometry(per_page, range.len(), page > 0, page + 1 < pages);
+            let mut canvas = series_menu::page_background(theme, &base, series, page, pages);
+            for (slot, ep_index) in range.enumerate() {
+                let rect = geometry.cards[slot];
+                let thumbnail = series_preview_thumbnail(project, ep_index, thumbs);
+                let title = series_menu::episode_code_title(project, ep_index);
+                let runtime = series_preview_runtime(project, ep_index, media_infos);
+                let card = series_menu::render_episode_card(
+                    theme,
+                    &thumbnail,
+                    &title,
+                    &runtime,
+                    false,
+                    rect.w as u32,
+                    rect.h as u32,
+                );
+                overlay_rect(&mut canvas.image, &card, rect);
+            }
+            for button in &geometry.nav_buttons {
+                let label = match button.kind {
+                    series_menu::PageNavKind::Prev => "Prev Page",
+                    series_menu::PageNavKind::Next => "Next Page",
+                    series_menu::PageNavKind::Main => "Main Menu",
+                };
+                let img = template::render_button(
+                    theme,
+                    label,
+                    false,
+                    button.rect.w as u32,
+                    button.rect.h as u32,
+                );
+                overlay_rect(&mut canvas.image, &img, button.rect);
+            }
+            canvas.image
+        }
+        SeriesPreviewKind::Detail => {
+            let Some(ep_index) = (!project.titles.is_empty()).then(|| episode_index.min(n - 1))
+            else {
+                return Ok(base.image);
+            };
+            let title = &project.titles[ep_index];
+            let number = title.display_episode_number(ep_index);
+            let episode_title = title.display_episode_title(ep_index);
+            let runtime = series_preview_runtime(project, ep_index, media_infos);
+            let thumbnail = series_preview_thumbnail(project, ep_index, thumbs);
+            let has_scenes = !title.scene_chapters().is_empty();
+            let geometry = series_menu::detail_geometry(has_scenes);
+            let mut canvas = series_menu::detail_background(
+                theme,
+                &base,
+                series,
+                number,
+                &episode_title,
+                &runtime,
+                title.synopsis.as_deref().unwrap_or(""),
+                Some(&thumbnail),
+            );
+            for button in &geometry.buttons {
+                let label = match button.action {
+                    series_menu::DetailAction::Play => "Play Episode",
+                    series_menu::DetailAction::Scenes => "Scenes / Chapters",
+                    series_menu::DetailAction::Back => "Back to Episodes",
+                };
+                let img = template::render_button(
+                    theme,
+                    label,
+                    false,
+                    button.rect.w as u32,
+                    button.rect.h as u32,
+                );
+                overlay_rect(&mut canvas.image, &img, button.rect);
+            }
+            canvas.image
+        }
+    })
 }
 
 fn open_folder(path: &Path) {

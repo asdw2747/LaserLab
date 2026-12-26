@@ -1,7 +1,74 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.1.2) and is published on GitHub as an early preview.
+preview stage (0.2.0) and is published on GitHub as an early preview.
+
+## 0.2.0 - 2026-12-25 (TV Series disc authoring)
+
+### Project format
+
+- Added `disc_mode = "movie" | "series"` (default `"movie"`, omitted when
+  saving movie projects so existing project files keep their pre-0.2.0 shape).
+- Added optional `[series]` settings: `series_title`, `season_number`,
+  `disc_number`, `episodes_per_page` (`4` or `6`, default `4`), and
+  `episode_submenus` (default `false`).
+- Added optional per-episode `[[titles]]` fields: `episode_number`,
+  `episode_title`, and `synopsis`.
+- Movie mode keeps its 9-title limit and unchanged playlist/object graph;
+  series mode supports up to 24 episodes (`MAX_SERIES_EPISODES = 24`).
+
+### Series menus and navigation
+
+- Added Series Main menu with `series_title`, a `Season X · Disc Y` subtitle
+  (missing parts omitted), project background/music, template/branding, and
+  `Play All` + `Episodes` buttons.
+- Added paginated episode grids: 4 cards (2x2) or 6 cards (3x2) per page with
+  cached thumbnails, `E01 · Episode Title`, `MM:SS` runtime, Prev/Next only
+  when available, Main Menu, and D-pad neighbor wiring across cards and
+  navigation buttons.
+- Added optional episode detail submenus with thumbnail, title, runtime,
+  synopsis, `Play Episode`, `Scenes / Chapters` (when the episode has scene
+  points), and `Back to Episodes`. Scene grids reuse the existing scene-card
+  layout and return to the episode's detail page.
+- Added HDMV `GPR0` navigation: `0` = single-episode playback, `1` = Play All.
+  Play All sets `GPR0 = 1` and jumps to Episode 1; an episode object plays its
+  playlist then uses `cmp_eq GPR0, 1` plus a skipped jump to continue to the
+  next episode (or, after the final episode, a cleanup object that resets
+  `GPR0 = 0` and returns to Series Main). With `GPR0 = 0` the episode returns
+  to its own Episode Select page. First Play, Top Menu, Main Menu, grid cards,
+  and detail Play/Scenes/Back buttons reset or set `GPR0` accordingly.
+
+### Editor workflow
+
+- Added **Disc mode** selector (`Movie` / `TV Series`), Series settings UI, and
+  per-episode metadata fields (`Episode #`, `Episode title`, `Synopsis`).
+- Added **Batch Add Episodes...**: natural filename sorting, episode-number
+  and cleaned title parsing (e.g. `Show.S01E02.Name.1080p...`), stream
+  probing, and automatic same-basename `.srt`/`.sup` sidecar subtitle matching
+  (including `.en.srt`-style language suffixes).
+- Added **Apply Track & Chapter Rules to All Episodes**: copies Episode 1's
+  audio track configuration to every episode, propagates subtitle language
+  and style rules while preserving each episode's own subtitle files, and
+  scales Episode 1's chapter points proportionally by each episode's runtime.
+- Added series preview selector for Series Main, each episode grid page, and
+  episode detail pages; Smart Bitrate and size estimates sum every episode and
+  audio track.
+- Added series metadata to `laserlab info` output.
+
+### Tests and packaging
+
+- Added unit tests for `GPR0` bytecode encodings, series object graphs and
+  pagination (1, 4, 6, 10, 24 episodes), navigation/layout geometry, natural
+  sorting, filename parsing, sidecar matching, rule propagation, series
+  project loading/round-trip/limits, legacy movie loading, and series Smart
+  Bitrate.
+- Added `scripts/smoke-series.sh` (5 episodes across 2 pages with detail
+  submenus and scene grids, bytecode graph check, optional `hdmv-menus` /
+  `bd_info` checks) and included it in `scripts/release-check.sh`.
+- Rebuilt Linux AppImage and Windows portable ZIP with updated docs and
+  checksums.
+- TV Series menus and `GPR0` navigation are software-verified; hardware
+  validation on physical players is still pending.
 
 ## 0.1.2 - 2026-12-25 (early-preview disc size targeting and smart bitrate)
 

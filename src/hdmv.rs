@@ -576,8 +576,22 @@ pub fn play_pl_mark(playlist: u16, mark: u16) -> [u8; 12] {
     cmd(0x42, 0xC2, 0, 0, playlist as u32, mark as u32)
 }
 
+/// Set a general-purpose register to an immediate unsigned value.
+pub fn set_gpr(reg: u16, value: u32) -> [u8; 12] {
+    // SET group / SET sub-group / MOVE option.
+    cmd(0x50, 0x40, 0x00, 0x01, reg as u32, value)
+}
+
+/// Compare GPR == immediate. The immediately following command executes only
+/// when the comparison is true; otherwise it is skipped.
+pub fn if_gpr_equal(reg: u16, value: u32) -> [u8; 12] {
+    // COMPARE group / EQ option.
+    cmd(0x48, 0x40, 0x02, 0x00, reg as u32, value)
+}
+
 pub fn set_button(button: u16) -> [u8; 12] {
-    cmd(0x51, 0xC0, 0x03, 0, 0x8000_0000 | button as u32, 0)
+    // SETSYSTEM / SET_BUTTON_PAGE option lives in the low 5 bits of byte 3.
+    cmd(0x51, 0xC0, 0x00, 0x03, 0x8000_0000 | button as u32, 0)
 }
 
 pub fn set_streams(audio: Option<u8>, subtitle: Option<u8>) -> [u8; 12] {
@@ -592,7 +606,7 @@ pub fn set_streams(audio: Option<u8>, subtitle: Option<u8>) -> [u8; 12] {
             0xC000 | subtitle as u32
         };
     }
-    cmd(0x51, 0xC0, 0x01, 0, dst, 0)
+    cmd(0x51, 0xC0, 0x00, 0x01, dst, 0)
 }
 
 pub fn goto(pc: u16) -> [u8; 12] {
@@ -723,5 +737,40 @@ mod tests {
         assert_eq!((sd.video_format, sd.frame_rate), (5, 1));
         let sd25 = VideoAttr::from_fps_resolution((25, 1), OutputResolution::P720).unwrap();
         assert_eq!((sd25.video_format, sd25.frame_rate), (5, 3));
+    }
+
+    #[test]
+    fn gpr_commands_match_hdmv_bytecode_layout() {
+        assert_eq!(
+            set_gpr(0, 1),
+            [0x50, 0x40, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+        assert_eq!(
+            set_gpr(5, 0x1234),
+            [0x50, 0x40, 0x00, 0x01, 0, 0, 0, 5, 0, 0, 0x12, 0x34]
+        );
+        assert_eq!(
+            if_gpr_equal(0, 1),
+            [0x48, 0x40, 0x02, 0x00, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+    }
+
+    #[test]
+    fn navigation_commands_place_options_in_the_right_header_byte() {
+        assert_eq!(play_pl(7), [0x22, 0x80, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0]);
+        assert_eq!(jump_title(7), [0x21, 0x81, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0]);
+        assert_eq!(jump_object(13), [0x21, 0x80, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0]);
+        assert_eq!(
+            play_pl_mark(2, 3),
+            [0x42, 0xC2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 3]
+        );
+        assert_eq!(
+            set_button(5),
+            [0x51, 0xC0, 0x00, 0x03, 0x80, 0, 0, 5, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            set_streams(Some(1), Some(2)),
+            [0x51, 0xC0, 0x00, 0x01, 0x80, 0x01, 0xC0, 0x02, 0, 0, 0, 0]
+        );
     }
 }

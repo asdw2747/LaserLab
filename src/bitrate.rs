@@ -482,6 +482,8 @@ mod tests {
             output: "/tmp/out".into(),
             menu: Default::default(),
             encoding: Default::default(),
+            disc_mode: Default::default(),
+            series: None,
             titles: vec![first, second],
         };
         let infos = vec![
@@ -629,5 +631,78 @@ mod tests {
         assert!(!estimate.mux_fits);
         assert_eq!(estimate.status, BitrateStatus::Overflow);
         assert!(estimate.warnings.iter().any(|w| w.contains("mux limit")));
+    }
+
+    #[test]
+    fn series_smart_bitrate_sums_every_episode_and_audio_track() {
+        use crate::project::{
+            AudioCodec, AudioMode, AudioTrackConfig, DiscMode, Project, SeriesConfig, TitleConfig,
+        };
+
+        fn cfg(source: usize, bitrate: u64) -> AudioTrackConfig {
+            AudioTrackConfig {
+                source,
+                language: "eng".to_string(),
+                bitrate: Some(bitrate),
+                mode: AudioMode::Encode,
+                codec: AudioCodec::Ac3,
+            }
+        }
+
+        let durations = [7200.0_f64, 10_800.0, 3600.0];
+        let mut titles = Vec::new();
+        let mut infos = Vec::new();
+        for (i, duration) in durations.iter().copied().enumerate() {
+            let mut title = TitleConfig::new(format!("Episode {}", i + 1), format!("ep{i}.mkv"));
+            title.audio = if i == 1 {
+                vec![cfg(0, 448_000)]
+            } else {
+                vec![cfg(0, 448_000), cfg(1, 192_000)]
+            };
+            titles.push(title);
+            infos.push(Some(test_info(
+                duration,
+                vec![test_stream("ac3", 6, None), test_stream("ac3", 2, None)],
+            )));
+        }
+        let project = Project {
+            name: "Series Budget".to_string(),
+            output: "/tmp/out".into(),
+            menu: Default::default(),
+            encoding: Default::default(),
+            disc_mode: DiscMode::Series,
+            series: Some(SeriesConfig::new("Show")),
+            titles,
+        };
+
+        let budgets = project_budgets(&project, &infos).unwrap();
+        assert_eq!(budgets.len(), 3);
+        assert_eq!(budgets[0].audio_bps, 448_000 + 192_000);
+        assert_eq!(budgets[0].audio_tracks, 2);
+        assert_eq!(budgets[1].audio_bps, 448_000);
+        assert_eq!(budgets[1].audio_tracks, 1);
+        assert_eq!(budgets[2].audio_bps, 448_000 + 192_000);
+        assert_eq!(budgets[2].audio_tracks, 2);
+
+        let estimate = calculate_smart_bitrate(&project, &infos).unwrap();
+        assert_eq!(estimate.total_duration, 21_600.0);
+        assert_eq!(estimate.audio_track_count, 5);
+        assert_eq!(estimate.peak_audio_bps, 640_000);
+        let equivalent = calculate_smart_bitrate_from_budgets(
+            DiscSize::Bd25,
+            &[
+                budget(7200.0, 640_000),
+                budget(10_800.0, 448_000),
+                budget(3600.0, 640_000),
+            ],
+        )
+        .unwrap();
+        assert_eq!(estimate.video_bitrate, equivalent.video_bitrate);
+        assert_eq!(estimate.status, equivalent.status);
+        // Summing episodes gives a lower bitrate than budgeting only Episode 1.
+        let first_only =
+            calculate_smart_bitrate_from_budgets(DiscSize::Bd25, &[budget(7200.0, 640_000)])
+                .unwrap();
+        assert!(estimate.video_bitrate < first_only.video_bitrate);
     }
 }
