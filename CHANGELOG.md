@@ -1,9 +1,9 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.1.1) and is published on GitHub as an early preview.
+preview stage (0.1.2) and is published on GitHub as an early preview.
 
-## Unreleased
+## 0.1.2 - 2026-12-25 (early-preview disc size targeting and smart bitrate)
 
 ### Disc size targeting and smart bitrate
 
@@ -19,6 +19,8 @@ preview stage (0.1.1) and is published on GitHub as an early preview.
   Bitrate field, and live calculated-bitrate/ISO-size summary with amber/red
   warnings. Manual bitrate edits uncheck Smart Bitrate; Custom disc size is
   manual with no capacity limit.
+- Rebuilt Linux AppImage and Windows portable ZIP for 0.1.2 with updated docs
+  and checksums.
 
 ## 0.1.1 - 2026-12-24 (early-preview editor and menu polish)
 

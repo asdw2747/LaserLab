@@ -1,6 +1,6 @@
 # LaserLab Feature Map
 
-**Status: early preview (0.1.1).** LaserLab is published as an early preview
+**Status: early preview (0.1.2).** LaserLab is published as an early preview
 on GitHub. This file tracks what is implemented, what has been validated on
 real players, and what remains to be built.
 
@@ -98,7 +98,7 @@ Legend:
 | macOS build and packaging | Planned | Not tested/packaged. |
 | Windows installer and code signing | Planned | Current distribution is a portable ZIP. |
 | DejaVu font license in package | Done | Full license and notice included in `LICENSES/`. |
-| GitHub publication and releases | Done | Public repository at https://github.com/asdw2747/LaserLab; early-preview releases v0.1.0 and v0.1.1 include Windows ZIP and Linux AppImage assets. |
+| GitHub publication and releases | Done | Public repository at https://github.com/asdw2747/LaserLab; early-preview releases v0.1.0, v0.1.1, and v0.1.2 include Windows ZIP and Linux AppImage assets. |
 | GitHub Actions CI and automated releases | Planned | Release builds are currently produced by local scripts. |
 | Localization and accessibility | Planned | UI is English-only; keyboard navigation/accessibility review pending. |
 
@@ -115,7 +115,7 @@ Legend:
 
 ## Current known limitations
 
-- Early-stage 0.1.1 software; project formats and behavior may change.
+- Early-stage 0.1.2 software; project formats and behavior may change.
 - HDMV only: no BD-J, no Java applications, no UHD/HDR, no 3D.
 - Still menus only; no motion menus, popup menus, or in-menu audio/subtitle pages.
 - Layout editing moves main-menu buttons and the Scenes Back button only; title-list grids and button sizes are template-controlled.

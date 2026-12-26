@@ -1,4 +1,4 @@
-LaserLab 0.1.1 (Linux x86_64 AppImage, early preview)
+LaserLab 0.1.2 (Linux x86_64 AppImage, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.1.1-x86_64.AppImage
-  ./LaserLab-0.1.1-x86_64.AppImage
+  chmod +x LaserLab-0.1.2-x86_64.AppImage
+  ./LaserLab-0.1.2-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.1.1-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.1.2-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.1.1-x86_64.AppImage --version
-  ./LaserLab-0.1.1-x86_64.AppImage init mydisc
-  ./LaserLab-0.1.1-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.1.1-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.1.1-x86_64.AppImage --help
+  ./LaserLab-0.1.2-x86_64.AppImage --version
+  ./LaserLab-0.1.2-x86_64.AppImage init mydisc
+  ./LaserLab-0.1.2-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.1.2-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.1.2-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,7 +29,7 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.1.1-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.1.2-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------

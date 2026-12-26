@@ -1,4 +1,4 @@
-LaserLab 0.1.1 (Windows portable, early preview)
+LaserLab 0.1.2 (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under

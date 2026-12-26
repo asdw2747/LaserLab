@@ -1,6 +1,6 @@
 # LaserLab
 
-**Early preview (0.1.1).** LaserLab is published as an early preview and is
+**Early preview (0.1.2).** LaserLab is published as an early preview and is
 still under active development. Features, project-file options, generated disc
 layouts, and packaging may still change. Test discs on your own players and
 keep backups before relying on a build.
@@ -12,7 +12,7 @@ subtitles, and Play / Scenes / Titles buttons. It does not use Java or BD-J.
 
 ## Status
 
-LaserLab 0.1.1 is an early-preview release. See [CHANGELOG.md](CHANGELOG.md) for
+LaserLab 0.1.2 is an early-preview release. See [CHANGELOG.md](CHANGELOG.md) for
 what is included and [FEATURE_MAP.md](FEATURE_MAP.md) for the complete picture
 of implemented, hardware-validated, pending, and planned work.
 

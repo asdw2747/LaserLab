@@ -13,9 +13,22 @@ if [[ "${1:-}" == "--skip-build" ]]; then
   SKIP_BUILD=1
 fi
 
+APPIMAGETOOL_URL="https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
+APPIMAGETOOL_SHA256="b90f4a8b18967545fda78a445b27680a1642f1ef9488ced28b65398f2be7add2"
 if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
-  echo "appimagetool not found (set APPIMAGETOOL or install appimagetool)" >&2
-  exit 1
+  TOOL_CACHE="${APPIMAGE_TOOL_CACHE:-$ROOT/vendor/appimagetool}"
+  TOOL_CANDIDATE="$TOOL_CACHE/appimagetool-x86_64.AppImage"
+  if [[ ! -x "$TOOL_CANDIDATE" ]]; then
+    mkdir -p "$TOOL_CACHE"
+    echo "Downloading appimagetool..."
+    curl -fL --retry 3 -o "$TOOL_CANDIDATE" "$APPIMAGETOOL_URL"
+    chmod +x "$TOOL_CANDIDATE"
+    if [[ "$(sha256sum "$TOOL_CANDIDATE" | awk '{print $1}')" != "$APPIMAGETOOL_SHA256" ]]; then
+      echo "SHA-256 mismatch for appimagetool" >&2
+      exit 1
+    fi
+  fi
+  APPIMAGETOOL="$TOOL_CANDIDATE"
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
