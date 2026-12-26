@@ -1,24 +1,29 @@
 # LaserLab
 
-**LaserLab v0.3.0 "Twilight" — early preview.** LaserLab is published as an
+**LaserLab v0.4.0 "Rarity" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
 
 LaserLab is a small, cross-platform **HDMV** Blu-ray authoring tool written in
 Rust: movie and TV-series discs, video titles/episodes, chapter/scene menus, a
-background picture, background music, multiple audio tracks, imported PGS
-subtitles or authored SRT-to-PGS subtitles, and Play / Scenes / Titles buttons.
+background picture with pan/zoom framing, background music, multiple audio
+tracks, imported PGS subtitles or authored SRT-to-PGS subtitles, Play / Scenes /
+Titles buttons, a toggleable Special Features bonus-clip menu, and an
+interactive Audio & Subtitles setup screen driven by HDMV `SetStream`.
 It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.3.0 "Twilight" is an early-preview release. Releases follow a
+LaserLab v0.4.0 "Rarity" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
-`laserlab --version` and the GUI toolbar. See [CHANGELOG.md](CHANGELOG.md) for
-what is included and [FEATURE_MAP.md](FEATURE_MAP.md) for the complete picture
-of implemented, hardware-validated, pending, and planned work.
+`laserlab --version` and the GUI toolbar. The 0.4.0 release is `"Rarity"`,
+0.3.0 was `"Twilight"`, and all past/current/planned codenames stay visible in
+the in-app **Release Codenames** timeline (right-click or double-click the
+version pill, or use the hover tooltip link). See [CHANGELOG.md](CHANGELOG.md)
+for what is included and [FEATURE_MAP.md](FEATURE_MAP.md) for the complete
+picture of implemented, hardware-validated, pending, and planned work.
 
 **Validated on hardware**
 
@@ -36,6 +41,19 @@ of implemented, hardware-validated, pending, and planned work.
   episode detail submenus, and per-episode scene grids.
 - TrueHD/Atmos with generated AC-3 core, E-AC-3, DTS-HD HR/plain DTS, and
   multichannel LPCM playback on target players/receivers.
+- v0.4.0 Special Features menu (paginated 2×2 bonus-clip pages with return
+  routing), interactive Audio & Subtitles Setup menu (`SetStream` PSR1/PSR2),
+  custom background framing (zoom/pan sliders and preview drag), and the
+  Release Codenames timeline modal.
+
+## Release codenames
+
+| Version | Codename | Milestone | Status |
+| --- | --- | --- | --- |
+| 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
+| 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
+| 0.4.0 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, toggleable Special Features menu with bonus clips, and Release Codenames timeline modal | Current |
+| 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 
 ## Features
 
@@ -48,7 +66,30 @@ of implemented, hardware-validated, pending, and planned work.
   and `fake-interlaced` 25/29.97 1080p output
 - **Multiple titles**, each with its own video, chapters/scenes, audio tracks,
   subtitles, and menu text; a shared title-selection menu appears when there
-  is more than one title
+  is more than one main title
+- **Special Features menu**: set top-level `special_features = true` and mark
+  bonus clips with `kind = "special_feature"` (up to 12, separate from the main
+  feature/episode limit). Bonus clips are excluded from main title lists,
+  episode grids, episode counts, and Play All, and open a dedicated paginated
+  Special Features menu (4 cards per page in a 2×2 grid with thumbnail, title,
+  runtime, Prev/Next Page, and Main Menu) from the Main Menu when at least one
+  clip exists. Playing a bonus clip returns to the Special Features page that
+  contains it, and bonus clips still count toward Smart Bitrate.
+- **Interactive Audio & Subtitles Setup menu**: top-level
+  `setup_menu = "auto" | "on" | "off"` (default `auto`) adds an Audio &
+  Subtitles button to the Main Menu when enabled. `auto` enables it when any
+  main feature/episode has more than one audio track or at least one subtitle
+  track. The dedicated screen offers HDMV `SetStream` buttons for each audio
+  stream (selects PSR1 audio and turns subtitles off) and subtitle option
+  (PSR2 off or 1..N without disturbing audio), re-enters the Setup page after
+  each selection, and provides Back to Main Menu.
+- **Background framing**: `[menu] bg_scale` (0.5–3.0, default 1.0 cover fit)
+  and normalized `bg_offset_x` / `bg_offset_y` (−1.0–1.0, positive moves the
+  image right/down) pan and zoom the background before `bg_dim`, text, cards,
+  and buttons in both live previews and burned menus. When zoomed out below
+  cover size the exposed area uses the `#10131A` canvas color. Adjust with
+  Menu & Branding sliders, Reset Framing, the Pan Background in Preview
+  toggle, or Shift-drag in the preview.
 - **TV Series discs** (`disc_mode = "series"`): up to 24 episodes with a Series
   Main menu (`Play All` + `Episodes`), paginated episode grids of 4 (2×2) or 6
   (3×2) cards showing cached thumbnails, `E01 · Title` and `MM:SS` runtime,
@@ -87,22 +128,27 @@ of implemented, hardware-validated, pending, and planned work.
 - BDMV folder output
 - **native UDF 2.50 ISO writer in Rust** (no Python `udfkit` or `genisoimage`
   dependency)
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`): cobalt-and-
-  slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` / `DJ_PON3_CYAN` palette), top
-  toolbar with clickable `v0.3.0 "Twilight"` release badge, three-pane layout
-  (Disc Summary + Titles/Episodes navigator, center live 16:9 menu monitor with
-  preview tabs and a horizontal Scenes & Timeline deck, right 2x2-tab
-  inspector), and bottom build-action/log dock. Tabs: **Title / Episode**,
-  **Audio & Subtitles**, **Menu & Branding**, **Encode & Output**. Responsive
-  down to 1280×720. Includes project open/save, recent projects, undo/redo,
-  autosave crash recovery, native file pickers, source probing, validation,
-  template/resolution selection, menu styling, interactive button-layout
-  editing, visual scene editing, multi-title and TV-series editing (Disc mode
-  toggle, Series settings, per-episode metadata, Batch Add Episodes with
-  natural sort/filename parsing/sidecar matching, Apply Track & Chapter Rules,
-  Series Main/Episode Grid/Scenes previews), SRT subtitle styling, colored
-  track/readiness badges, live build log, progress and cancellation. Clicking
-  the version pill cycles subtle studio quotes without touching project state.
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.4.0
+  "Rarity"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
+  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.4.0 "Rarity"` release
+  badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
+  Special Features section and `+ Add Special Feature`, center live 16:9 menu
+  monitor with preview tabs and a horizontal Scenes & Timeline deck, right
+  2x2-tab inspector), and bottom build-action/log dock. Tabs: **Title /
+  Episode**, **Audio & Subtitles**, **Menu & Branding**, **Encode & Output**.
+  Responsive down to 1280×720. Includes project open/save, recent projects,
+  undo/redo, autosave crash recovery, native file pickers, source probing,
+  validation, template/resolution selection, menu styling, background framing
+  controls, interactive button-layout editing, visual scene editing,
+  multi-title and TV-series editing (Disc mode toggle, Series settings,
+  per-episode metadata, Batch Add Episodes with natural sort/filename
+  parsing/sidecar matching, Apply Track & Chapter Rules, Series Main/Episode
+  Grid/Scenes previews), Special Features and Setup preview tabs, bonus-clip
+  type selection, SRT subtitle styling, colored track/readiness badges, live
+  build log, progress and cancellation. The version pill cycles Rarity studio
+  quotes on click; right-click or double-click (or the hover-tooltip Codename
+  Timeline link) opens the Release Codenames modal without touching project
+  state.
 - portable Windows ZIP packaging with bundled `ffmpeg.exe`, `ffprobe.exe`, and `tsmuxer.exe`
 
 Burning is intentionally left to ImgBurn (or another reliable burner): LaserLab
@@ -195,14 +241,33 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   Scenes preview. **Reset layout** removes custom positions. Title-list buttons
   keep the automatic template grid, and dragging moves buttons without resizing
   them. Custom positions are saved in 1080p logical coordinates under
-  `[menu.layout]` and apply to authored menus as well as previews.
-- **Preview tabs**: Movie mode offers **Main Menu**, **Scenes**, and **Title
-  List** (when multiple titles exist); TV Series mode offers **Main Menu**,
-  **Episode Grid** (page chips plus a **Detail** toggle), and **Scenes** (the
-  selected episode's scene grid).
-- **Studio quotes**: clicking the `v0.3.0 "Twilight"` pill in the top toolbar
-  cycles a short status-bar quote (also previewed on hover) without creating
-  undo history or dirtying the project.
+  `[menu.layout]` and apply to authored menus as well as previews. When
+  Special Features / Audio & Subtitles buttons are present, the Main Menu
+  reflows and those extra buttons are template/geometry-positioned rather than
+  dragged.
+- **Background framing**: with a background picture selected, use **Menu &
+  Branding → Background Framing** sliders (Scale, Horizontal Pan, Vertical
+  Pan) and **Reset Framing**. Enable **Pan Background in Preview** or hold
+  **Shift** and drag inside the live preview monitor to pan; layout-editor
+  handles keep priority while editing buttons.
+- **Preview tabs**: Movie mode offers **Main Menu**, **Scenes**, **Title
+  List** (when more than one main title exists), plus **Special Features**
+  and **Setup** when those menus are enabled and authored; TV Series mode
+  offers **Main Menu**, **Episode Grid** (page chips plus a **Detail** toggle),
+  **Scenes** (the selected episode's scene grid), plus **Special Features**
+  and **Setup** when active. Special Features previews include page chips for
+  the 2×2 bonus-clip pages.
+- **Special Features authoring**: enable **Special Features** in **Menu &
+  Branding → Special Features & Setup**, then use the sidebar's **+ Add
+  Special Feature** picker or switch a clip's **Clip type** between **Main
+  feature/episode** and **Special feature** in **Title / Episode**. Selecting a
+  bonus clip shows a compact clip placeholder in the timeline deck (scenes are
+  authored only for main features/episodes).
+- **Studio quotes and Release Codenames**: left-clicking the `v0.4.0 "Rarity"`
+  pill cycles a short Rarity status-bar quote (also previewed on hover) without
+  creating undo history or dirtying the project. Right-click or double-click
+  the pill — or click **Codename Timeline** in the hover tooltip — to open the
+  **Release Codenames** modal, showing past, current, and planned codenames.
 
 ## Tests
 
@@ -222,11 +287,17 @@ cargo test
 ./scripts/smoke-menus.sh    # all six menu templates with branding overrides
 ./scripts/smoke-subtitles.sh # SRT -> PGS authoring, tsMuxeR mux, FFmpeg decode check
 ./scripts/smoke-series.sh   # TV Series: pagination, detail submenus, scene grids, GPR0 graph, Smart Bitrate
+./scripts/smoke-v04.sh      # v0.4.0 Movie + Series: Special Features pagination/return routing, Setup SetStream menus, background framing, bytecode graph
 ```
 
-`cargo test` also covers the release codename/quotes (`src/version.rs`), theme
-palette constants, track/subtitle badge labels, and 16:9 preview fitting. The
-GUI is visually checked in Movie and TV Series modes down to `1280×720`.
+`cargo test` (116 tests) covers the release codename quotes and
+`RELEASE_TIMELINE` (`src/version.rs`), background transform clamping/math,
+`SetStream` bytecode, Movie and Series Special Features/Play All exclusion and
+navigation graphs, project schema defaults/validation/round-trips, template
+reflow and extra-button navigation, theme palette constants, track/subtitle
+badge labels, and 16:9 preview fitting. The GUI is visually checked in Movie
+and TV Series modes down to `1280×720` (including Special Features, Setup,
+framing sliders/drag, and the Release Codenames modal).
 
 The output is a `BDMV` folder; with `--iso`, a UDF 2.50 image is written next
 to it. `--keep-work` keeps the menu images, `.sup` IG streams and encoded
@@ -306,6 +377,9 @@ in the package for full texts and notices.
 ```toml
 name = "My Disc"
 output = "out"
+# Optional v0.4.0 disc-level extras (defaults omit them when saving):
+special_features = true    # author Special Features menu when bonus clips exist
+setup_menu = "auto"        # auto | on | off (interactive Audio & Subtitles page)
 
 [menu]
 background = "background.png"
@@ -319,6 +393,10 @@ template = "cinema"        # classic | minimal | cinema | noir | ocean | forest
 # background_dim = 0.10    # 0.0 to 0.75
 # heading_scale = 1.0      # 0.75 to 1.35
 # button_radius = 8        # 0 to 40 pixels
+# Optional background framing (defaults = legacy cover fit):
+# bg_scale = 1.0           # 0.50 to 3.00; 1.0 = cover fit
+# bg_offset_x = 0.0        # -1.0 to 1.0; positive moves image right
+# bg_offset_y = 0.0        # -1.0 to 1.0; positive moves image down
 
 # Optional custom button positions in 1080p logical pixels [x, y, w, h]:
 # [menu.layout]
@@ -370,13 +448,41 @@ language = "eng"
 name = "Bonus Feature"
 video = "bonus.mp4"
 chapters = [0.0, 30.0]
+kind = "special_feature"   # "feature" (default) | "special_feature"
 ```
 
 - `chapters` are seconds; the first point is the start of the title. Movie
-  mode supports up to 9 titles, TV Series mode supports up to 24 episodes, and
-  up to 9 scene buttons per title/episode are supported. Scene markers must be
-  at least 0.25s apart and before the end of the title; the editor timeline and
-  scene cards enforce and display these rules.
+  mode supports up to 9 main feature titles, TV Series mode supports up to 24
+  main episodes, and up to 9 scene buttons per title/episode are supported.
+  Special Features clips are tracked separately (up to 12, `MAX_SPECIAL_FEATURES`)
+  and do not count against the main feature/episode limits. Scene markers must
+  be at least 0.25s apart and before the end of the title; the editor timeline
+  and scene cards enforce and display these rules.
+- `special_features` defaults to `false`; `kind` on each `[[titles]]` entry
+  defaults to `"feature"` and accepts `"feature"` or `"special_feature"`.
+  Marking any clip `"special_feature"` while `special_features = false` is a
+  validation error. Bonus clips are excluded from the Main title list, episode
+  grids/counts, and Play All, appear on paginated Special Features pages (4
+  cards per 2×2 page with thumbnail, title, runtime, Prev/Next Page, and Main
+  Menu) reachable from the Main Menu only when the feature is enabled and at
+  least one bonus clip exists, return to their Special Features page after
+  playback, and are included in Smart Bitrate duration/audio budgets.
+- `setup_menu` defaults to `"auto"` (`"auto" | "on" | "off"`). `auto` includes
+  the **Audio & Subtitles** Setup menu when any main feature/episode has more
+  than one audio track or at least one subtitle track; `on` always includes it
+  and `off` never does. Bonus clips do not trigger `auto`. Setup buttons encode
+  HDMV `SetStream`: audio buttons select PSR1 audio (streams 1..N) and turn
+  subtitles off; subtitle buttons select PSR2 subtitles (0 = off, 1..N) without
+  changing PSR1 audio. Each selection returns to the Setup page; **Back to Main
+  Menu** jumps to the Main Menu root. The Main Menu gets an Audio & Subtitles
+  button when the Setup page is active.
+- Background framing keys under `[menu]`: `bg_scale` (0.5–3.0, default 1.0;
+  1.0 matches the legacy cover fit), `bg_offset_x` and `bg_offset_y` (−1.0–1.0,
+  default 0.0, positive moves the image right/down). The deterministic
+  transform runs before `background_dim`, headings, cards, and buttons in both
+  previews and burned menu clips; zooming below cover size exposes the
+  `#10131A` canvas color. Out-of-range or non-finite values are rejected. All
+  v0.4.0 defaults are omitted when saving so legacy projects keep their shape.
 - If a title has no `audio` entries, its first source audio track is used in
   Auto mode (or a silent AC-3 track if the video has no audio).
 - Audio modes: `auto` copies compatible streams unchanged and otherwise uses
@@ -480,8 +586,13 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   while keeping each episode's subtitle files, and scales chapter points
   proportionally to each episode's runtime. The preview selector switches
   between Series Main, each episode page, and episode detail pages.
-- Smart Bitrate and disc-size estimates sum every episode and its audio tracks,
-  exactly like multiple movie titles.
+- Smart Bitrate and disc-size estimates sum every episode, bonus clip, and
+  their audio tracks, exactly like multiple movie titles.
+- Special Features and the Setup menu work in Series mode too. Bonus clips
+  (`kind = "special_feature"`) are excluded from the episode grid, detail
+  pages, episode counts, and Play All; Series Main gets Special Features /
+  Audio & Subtitles buttons, bonus-clip playback returns to the Special
+  Features page, and Setup `auto` considers only main episodes.
 
 ## What is implemented
 
@@ -501,14 +612,28 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.3.0): cobalt-and-slate theme with named
-  `TWILIGHT_COBALT` / `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar,
-  250px Disc Summary + Titles/Episodes navigator, live 16:9 monitor preview,
-  horizontal Scenes & Timeline deck, 350px four-tab inspector, bottom build
-  action bar with collapsible log drawer, track/readiness pills, and a
-  clickable release-codename version badge with subtle studio quotes
-- Debian-style release-codename system (`src/version.rs`): 0.3.0 is
-  `"Twilight"` on the MLP-character roadmap leading to `"Trixie"` for 1.0.0
+- Studio workstation GUI (v0.4.0 "Rarity", building on the v0.3.0 three-pane
+  redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
+  `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
+  Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
+  Special Features/Setup tabs and background panning, horizontal Scenes &
+  Timeline deck (with bonus-clip placeholder), 350px four-tab inspector with
+  clip-type, Special Features/Setup policy, and background framing controls,
+  bottom build action bar with collapsible log drawer, track/readiness pills,
+  clickable release-codename version badge with Rarity studio quotes, and the
+  Release Codenames timeline modal
+- Debian-style release-codename system (`src/version.rs`): 0.4.0 is
+  `"Rarity"`, 0.3.0 was `"Twilight"`, and planned 1.0.0 is `"Trixie"`; past
+  codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables
+- Toggleable Special Features menu with paginated 2×2 bonus-clip cards,
+  Prev/Next/Main navigation, return-to-page playback routing, exclusion from
+  main title lists/episode grids/Play All, and Smart Bitrate inclusion
+- Interactive Audio & Subtitles Setup menu with HDMV `SetStream` buttons for
+  PSR1 audio and PSR2 subtitles/off plus Back to Main Menu, controlled by
+  `setup_menu = "auto" | "on" | "off"`
+- Deterministic background framing (`bg_scale`, `bg_offset_x`, `bg_offset_y`)
+  shared by previews and burned menus, with GUI sliders, Reset Framing, and
+  Pan Background toggle/Shift-drag
 - TV Series mode with up to 24 episodes: Series Main, paginated episode grids
   (4 or 6 per page), optional episode detail submenus and per-episode scene
   grids, and `GPR0`-driven Play All / single-episode navigation
@@ -527,13 +652,16 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 
 See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 
-- **Next validation work**: SRT-to-PGS playback, new menu templates, and remaining
-  audio formats on physical players.
+- **Next validation work**: Special Features pages/return routing, the
+  interactive Audio & Subtitles Setup page (`SetStream`), background framing,
+  SRT-to-PGS playback, new menu templates, and remaining audio formats on
+  physical players.
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
-- **Menus and navigation**: custom layouts, per-title backgrounds, popup/setup
-  pages, motion menus, and movie-mode pagination beyond 9 titles/scenes (TV
-  Series pagination up to 24 episodes is implemented in 0.3.0).
+- **Menus and navigation**: per-title backgrounds, deeper custom layouts,
+  motion menus, and movie-mode pagination beyond 9 main titles/scenes (the
+  interactive Setup and Special Features pages landed in 0.4.0; TV Series
+  pagination up to 24 episodes landed in 0.2.0/0.3.0).
 - **Platform work**: Linux packaging, macOS, Windows installer/signing, and
   eventual UHD/HDR and BD-J considerations.
 - **Release work**: GitHub publication and CI, packaging and release automation,

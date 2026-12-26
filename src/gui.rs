@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use crate::audio::resolve_audio_track;
 use crate::bitrate::{self, BitrateStatus, SmartBitrateEstimate};
 use crate::build::{BuildOptions, build};
+use crate::features;
 use crate::media::{self, MediaInfo};
 use crate::progress::{BuildEvent, Reporter};
 use crate::project::{
-    DiscMode, DiscSize, EncodingConfig, MAX_SERIES_EPISODES, MAX_TITLES, MenuConfig, MenuTemplate,
-    Project, SeriesConfig, TitleConfig,
+    ClipKind, DiscMode, DiscSize, EncodingConfig, MAX_SERIES_EPISODES, MAX_SPECIAL_FEATURES,
+    MAX_TITLES, MenuConfig, MenuTemplate, Project, SeriesConfig, TitleConfig,
 };
 use crate::scenes;
 use crate::series;
@@ -21,7 +22,7 @@ use crate::ui;
 use crate::ui::inspector::InspectorTab;
 use crate::ui::preview::{
     PreviewTab, SceneThumbCache, SeriesPreviewTab, SeriesPreviewTarget, color_image,
-    render_previews, render_series_target,
+    render_previews, render_series_target, render_setup_preview, render_special_features_preview,
 };
 use crate::util;
 use crate::version;
@@ -199,9 +200,14 @@ pub(crate) struct GuiState {
     pub(crate) preview_scenes: Option<egui::TextureHandle>,
     pub(crate) preview_titles: Option<egui::TextureHandle>,
     pub(crate) preview_series: Option<egui::TextureHandle>,
+    pub(crate) preview_special: Option<egui::TextureHandle>,
+    pub(crate) preview_setup: Option<egui::TextureHandle>,
     pub(crate) series_preview_tab: SeriesPreviewTab,
     pub(crate) series_preview_detail: bool,
     pub(crate) series_preview_page: usize,
+    pub(crate) special_preview_page: usize,
+    pub(crate) pan_background: bool,
+    pub(crate) codename_modal_open: bool,
     pub(crate) preview_stale: bool,
     pub(crate) preview_auto_pending: bool,
     pub(crate) preview_refresh_at: Option<std::time::Instant>,
@@ -279,9 +285,14 @@ impl GuiState {
             preview_scenes: None,
             preview_titles: None,
             preview_series: None,
+            preview_special: None,
+            preview_setup: None,
             series_preview_tab: SeriesPreviewTab::Main,
             series_preview_detail: false,
             series_preview_page: 0,
+            special_preview_page: 0,
+            pan_background: false,
+            codename_modal_open: false,
             preview_stale: true,
             preview_auto_pending: true,
             preview_refresh_at: None,
@@ -386,10 +397,10 @@ impl GuiState {
         if self.building || new_mode == self.project.disc_mode {
             return;
         }
-        if new_mode == DiscMode::Movie && self.project.titles.len() > MAX_TITLES {
+        if new_mode == DiscMode::Movie && self.project.feature_count() > MAX_TITLES {
             self.status = format!(
-                "Cannot switch to Movie mode with {} titles (limit {}); remove episodes first or keep TV Series mode.",
-                self.project.titles.len(),
+                "Cannot switch to Movie mode with {} main features (limit {}); convert or remove features first.",
+                self.project.feature_count(),
                 MAX_TITLES
             );
             self.log.push(self.status.clone());
@@ -414,6 +425,8 @@ impl GuiState {
         self.series_preview_tab = SeriesPreviewTab::Main;
         self.series_preview_detail = false;
         self.series_preview_page = 0;
+        self.special_preview_page = 0;
+        self.pan_background = false;
         self.dirty = true;
         self.preview_stale = true;
         self.preview_auto_pending = true;
@@ -422,6 +435,8 @@ impl GuiState {
         self.preview_scenes = None;
         self.preview_titles = None;
         self.preview_series = None;
+        self.preview_special = None;
+        self.preview_setup = None;
         self.revalidate_all();
         ctx.request_repaint();
     }
@@ -452,10 +467,10 @@ impl GuiState {
         } else {
             MAX_TITLES
         };
-        if self.project.titles.len() >= max_titles {
+        if self.project.feature_count() >= max_titles {
             return;
         }
-        let number = self.project.titles.len() + 1;
+        let number = self.project.feature_count() + 1;
         let name = if series_mode {
             format!("Episode {number}")
         } else {
@@ -481,11 +496,73 @@ impl GuiState {
         ctx.request_repaint();
     }
 
+    pub(crate) fn action_add_special_feature(&mut self, ctx: &egui::Context) {
+        if self.building || !self.project.special_features {
+            return;
+        }
+        if self.project.special_feature_count() >= MAX_SPECIAL_FEATURES {
+            self.status =
+                format!("At most {MAX_SPECIAL_FEATURES} special feature clips are supported.");
+            self.log.push(self.status.clone());
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "Bonus clip video",
+                &["mp4", "mkv", "mov", "m4v", "ts", "m2ts", "avi", "webm"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let ordinal = self.project.special_feature_count();
+        let (_, cleaned) = series::parse_episode_filename(&path);
+        let name = if cleaned.trim().is_empty() {
+            format!("Special Feature {}", ordinal + 1)
+        } else {
+            cleaned
+        };
+        let mut title = TitleConfig::new(name.clone(), path.clone());
+        title.kind = ClipKind::SpecialFeature;
+        title.menu_title = Some(name.clone());
+        title.menu_subtitle = Some(String::new());
+        title.subtitles = series::sidecar_subtitles_for(&path);
+        self.project.titles.push(title);
+        let idx = self.project.titles.len() - 1;
+        self.selected_title = idx;
+        self.selected_scene = 0;
+        self.dragging_scene = None;
+        self.dirty = true;
+        self.preview_stale = true;
+        self.preview_auto_pending = true;
+        self.preview_refresh_at = None;
+        self.ensure_source_vecs();
+        self.probe_title_info(idx);
+        self.status = format!("Added special feature: {name}");
+        self.log.push(self.status.clone());
+        self.revalidate_all();
+        ctx.request_repaint();
+    }
+
     pub(crate) fn action_remove_title(&mut self, ctx: &egui::Context) {
-        if self.building || self.project.titles.len() <= 1 {
+        if self.building {
             return;
         }
         let remove = self.selected();
+        let removing_feature = self
+            .project
+            .titles
+            .get(remove)
+            .is_some_and(|title| title.kind == ClipKind::Feature);
+        if removing_feature && self.project.feature_count() <= 1 {
+            return;
+        }
+        if !removing_feature && self.project.feature_count() == 0 {
+            return;
+        }
+        if self.project.titles.len() <= 1 {
+            return;
+        }
         self.project.titles.remove(remove);
         self.selected_title = remove.min(self.project.titles.len() - 1);
         self.selected_scene = 0;
@@ -529,7 +606,7 @@ impl GuiState {
         else {
             return;
         };
-        let remaining = MAX_SERIES_EPISODES.saturating_sub(self.project.titles.len());
+        let remaining = MAX_SERIES_EPISODES.saturating_sub(self.project.feature_count());
         if paths.len() > remaining {
             self.status = format!(
                 "Cannot add {} episode(s): only {remaining} of the {MAX_SERIES_EPISODES}-episode limit remain.",
@@ -538,7 +615,7 @@ impl GuiState {
             self.log.push(self.status.clone());
         } else if !paths.is_empty() {
             let existing = self.project.titles.len();
-            let new_episodes = series::build_episode_titles(&paths, existing);
+            let new_episodes = series::build_episode_titles(&paths, self.project.feature_count());
             let added = new_episodes.len();
             self.project.titles.extend(new_episodes);
             self.selected_title = existing;
@@ -560,7 +637,7 @@ impl GuiState {
     }
 
     pub(crate) fn action_apply_episode_rules(&mut self, ctx: &egui::Context) {
-        if self.building || self.project.titles.len() < 2 {
+        if self.building || self.project.feature_count() < 2 {
             return;
         }
         let durations: Vec<Option<f64>> = (0..self.project.titles.len())
@@ -617,6 +694,7 @@ impl GuiState {
         if background_changed {
             self.preview_auto_pending = true;
             self.preview_refresh_at = None;
+            ctx.request_repaint();
         } else if !self.building {
             self.schedule_preview_refresh(ctx);
         }
@@ -669,17 +747,57 @@ impl GuiState {
                     .as_ref()
                     .is_some_and(|series| series.episode_submenus);
                 if self.series_preview_detail && has_submenus {
-                    SeriesPreviewTarget::Detail(self.selected())
+                    SeriesPreviewTarget::Detail(self.selected_feature_ordinal())
                 } else {
                     SeriesPreviewTarget::Page(self.series_preview_page)
                 }
             }
-            SeriesPreviewTab::Scenes => SeriesPreviewTarget::Scenes(self.selected()),
+            SeriesPreviewTab::Scenes => {
+                SeriesPreviewTarget::Scenes(self.selected_feature_ordinal())
+            }
+            SeriesPreviewTab::SpecialFeatures => {
+                if features::special_features_active(&self.project) {
+                    SeriesPreviewTarget::SpecialFeatures(self.special_preview_page)
+                } else {
+                    SeriesPreviewTarget::Main
+                }
+            }
+            SeriesPreviewTab::Setup => {
+                if features::setup_menu_active(&self.project) {
+                    SeriesPreviewTarget::Setup
+                } else {
+                    SeriesPreviewTarget::Main
+                }
+            }
         }
     }
 
+    /// 0-based ordinal among main features/episodes for previews and
+    /// scene editing. Bonus clips fall back to the first main feature.
+    pub(crate) fn selected_feature_ordinal(&self) -> usize {
+        let idx = self.selected();
+        if self
+            .project
+            .titles
+            .get(idx)
+            .is_some_and(|title| title.kind == ClipKind::Feature)
+        {
+            features::feature_ordinal(&self.project, idx)
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn selected_feature_index(&self) -> usize {
+        let ordinal = self.selected_feature_ordinal();
+        features::feature_indices(&self.project)
+            .get(ordinal)
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub(crate) fn has_titles(&self) -> bool {
-        self.project.titles.len() > 1
+        self.project.feature_count() > 1
     }
 
     pub(crate) fn ensure_source_vecs(&mut self) {
@@ -948,6 +1066,8 @@ impl GuiState {
                     self.preview_main = None;
                     self.preview_scenes = None;
                     self.preview_titles = None;
+                    self.preview_special = None;
+                    self.preview_setup = None;
                 }
                 Err(err) => {
                     self.preview_series = None;
@@ -982,6 +1102,41 @@ impl GuiState {
                 self.status = format!("Preview failed: {err:#}");
             }
         }
+        self.preview_special = if features::special_features_active(&self.project) {
+            match render_special_features_preview(
+                &self.project,
+                self.special_preview_page,
+                self.scene_thumbs.as_ref(),
+                &self.media_infos,
+            ) {
+                Ok(image) => Some(ctx.load_texture(
+                    "preview-special",
+                    color_image(image),
+                    egui::TextureOptions::LINEAR,
+                )),
+                Err(err) => {
+                    self.status = format!("Preview failed: {err:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.preview_setup = if features::setup_menu_active(&self.project) {
+            match render_setup_preview(&self.project) {
+                Ok(image) => Some(ctx.load_texture(
+                    "preview-setup",
+                    color_image(image),
+                    egui::TextureOptions::LINEAR,
+                )),
+                Err(err) => {
+                    self.status = format!("Preview failed: {err:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
     }
 
     pub(crate) fn schedule_preview_refresh(&mut self, ctx: &egui::Context) {
@@ -1220,10 +1375,15 @@ impl GuiState {
         self.preview_scenes = None;
         self.preview_titles = None;
         self.preview_series = None;
+        self.preview_special = None;
+        self.preview_setup = None;
         self.preview_tab = PreviewTab::Main;
         self.series_preview_tab = SeriesPreviewTab::Main;
         self.series_preview_detail = false;
         self.series_preview_page = 0;
+        self.special_preview_page = 0;
+        self.pan_background = false;
+        self.codename_modal_open = false;
         self.inspector_tab = InspectorTab::TitleEpisode;
         self.log_open = false;
         self.preview_stale = true;
@@ -1278,10 +1438,15 @@ impl GuiState {
                 self.preview_scenes = None;
                 self.preview_titles = None;
                 self.preview_series = None;
+                self.preview_special = None;
+                self.preview_setup = None;
                 self.preview_tab = PreviewTab::Main;
                 self.series_preview_tab = SeriesPreviewTab::Main;
                 self.series_preview_detail = false;
                 self.series_preview_page = 0;
+                self.special_preview_page = 0;
+                self.pan_background = false;
+                self.codename_modal_open = false;
                 self.inspector_tab = InspectorTab::TitleEpisode;
                 self.log_open = false;
                 self.preview_stale = true;
@@ -1515,6 +1680,8 @@ fn new_project() -> Project {
         output,
         disc_mode: crate::project::DiscMode::Movie,
         series: None,
+        special_features: false,
+        setup_menu: crate::project::SetupMenuMode::Auto,
         menu: MenuConfig {
             background: None,
             music: None,
@@ -1527,6 +1694,9 @@ fn new_project() -> Project {
             heading_scale: None,
             button_radius: None,
             layout: Default::default(),
+            bg_scale: 1.0,
+            bg_offset_x: 0.0,
+            bg_offset_y: 0.0,
         },
         encoding: EncodingConfig::default(),
         titles: vec![title],

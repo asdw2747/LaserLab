@@ -333,6 +333,157 @@ pub fn main_layout(template: MenuTemplate, has_titles: bool) -> MainLayout {
     }
 }
 
+/// Main-menu layout with the optional Special Features and Audio & Subtitles
+/// buttons used by v0.4.0 discs. When both are absent this delegates to
+/// [`main_layout_with_overrides`] so existing menus keep their exact rects.
+#[derive(Debug, Clone, Copy)]
+pub struct FullMainLayout {
+    pub play: Rect,
+    pub scenes: Rect,
+    pub titles: Option<Rect>,
+    pub special: Option<Rect>,
+    pub setup: Option<Rect>,
+}
+
+fn main_layout_reflow(template: MenuTemplate, m: usize) -> Vec<Rect> {
+    let m = m.max(1) as i32;
+    match template {
+        MenuTemplate::Cinema => {
+            let gap = 22i32;
+            let region_x = 100i32;
+            let region_w = 1720i32;
+            let width = ((region_w - (m - 1) * gap) / m).clamp(240, 420) as u32;
+            let total = m * width as i32 + (m - 1) * gap;
+            let x0 = region_x + (region_w - total) / 2;
+            (0..m)
+                .map(|i| Rect::new(x0 + i * (width as i32 + gap), 770, width, 86))
+                .collect()
+        }
+        _ => {
+            let (x, w, h, gap, top, bottom) = match template {
+                MenuTemplate::Classic => (750, 420, 84, 18, 470, 990),
+                MenuTemplate::Minimal => (140, 420, 72, 14, 500, 990),
+                MenuTemplate::Noir => (700, 520, 82, 16, 480, 990),
+                MenuTemplate::Ocean => (140, 460, 78, 14, 490, 990),
+                MenuTemplate::Forest => (1260, 480, 84, 14, 480, 990),
+                MenuTemplate::Cinema => unreachable!(),
+            };
+            let total = m * h + (m - 1) * gap;
+            let y0 = top + (bottom - top - total).max(0) / 2;
+            (0..m)
+                .map(|i| Rect::new(x, y0 + i * (h + gap), w as u32, h as u32))
+                .collect()
+        }
+    }
+}
+
+pub fn main_layout_full(
+    template: MenuTemplate,
+    has_titles: bool,
+    has_special: bool,
+    has_setup: bool,
+    overrides: &MenuLayoutOverrides,
+) -> FullMainLayout {
+    if !has_special && !has_setup {
+        let base = main_layout_with_overrides(template, has_titles, overrides);
+        return FullMainLayout {
+            play: base.play,
+            scenes: base.scenes,
+            titles: base.titles,
+            special: None,
+            setup: None,
+        };
+    }
+    let m = 2 + usize::from(has_titles) + usize::from(has_special) + usize::from(has_setup);
+    let rects = main_layout_reflow(template, m);
+    let mut full = FullMainLayout {
+        play: rects[0],
+        scenes: rects[1],
+        titles: None,
+        special: None,
+        setup: None,
+    };
+    let mut index = 2usize;
+    if has_titles {
+        full.titles = Some(rects[index]);
+        index += 1;
+    }
+    if has_special {
+        full.special = Some(rects[index]);
+        index += 1;
+    }
+    if has_setup {
+        full.setup = Some(rects[index]);
+    }
+    if let Some(rect) = overrides.play {
+        full.play = rect_from_override(rect);
+    }
+    if let Some(rect) = overrides.scenes {
+        full.scenes = rect_from_override(rect);
+    }
+    if full.titles.is_some() {
+        if let Some(rect) = overrides.titles {
+            full.titles = Some(rect_from_override(rect));
+        }
+    }
+    full
+}
+
+/// Extra buttons shown on the multi-title root list (bottom row).
+pub fn title_list_extras_layout(
+    has_special: bool,
+    has_setup: bool,
+) -> (Option<Rect>, Option<Rect>) {
+    match (has_special, has_setup) {
+        (true, true) => (
+            Some(Rect::new(588, 900, 360, 68)),
+            Some(Rect::new(972, 900, 360, 68)),
+        ),
+        (true, false) => (Some(Rect::new(770, 900, 380, 68)), None),
+        (false, true) => (None, Some(Rect::new(770, 900, 380, 68))),
+        (false, false) => (None, None),
+    }
+}
+
+/// Geometry-based D-pad neighbors for arbitrary rectangles (setup grids,
+/// main menus with extra buttons, special-feature page buttons).
+pub fn rect_navs(rects: &[Rect]) -> Vec<[Option<usize>; 4]> {
+    let centers: Vec<(i32, i32)> = rects
+        .iter()
+        .map(|r| (r.x as i32 * 2 + r.w as i32, r.y as i32 * 2 + r.h as i32))
+        .collect();
+    let mut out = vec![[None; 4]; rects.len()];
+    for i in 0..rects.len() {
+        for d in 0..4 {
+            let mut best = i;
+            let mut best_score = f32::INFINITY;
+            for j in 0..rects.len() {
+                if i == j {
+                    continue;
+                }
+                let dx = centers[j].0 - centers[i].0;
+                let dy = centers[j].1 - centers[i].1;
+                let (primary, secondary) = match d {
+                    0 => (-dy, dx.abs()), // up
+                    1 => (dy, dx.abs()),  // down
+                    2 => (-dx, dy.abs()), // left
+                    _ => (dx, dy.abs()),  // right
+                };
+                if primary <= 0 {
+                    continue;
+                }
+                let score = primary as f32 + 2.0 * secondary as f32;
+                if score < best_score {
+                    best_score = score;
+                    best = j;
+                }
+            }
+            out[i][d] = Some(best);
+        }
+    }
+    out
+}
+
 pub fn scenes_layout(template: MenuTemplate, count: usize) -> ScenesLayout {
     let n = count.max(1);
     match template {
@@ -2271,5 +2422,105 @@ mod tests {
         let scenes = scenes_layout_with_overrides(MenuTemplate::Classic, 3, &overrides);
         assert_eq!(scenes.back.x, 800);
         assert_eq!(scenes.back.w, 320);
+    }
+
+    #[test]
+    fn full_main_layout_reflows_extras_within_frame_and_navs_are_valid() {
+        for template in MenuTemplate::ALL {
+            for has_titles in [false, true] {
+                for has_special in [false, true] {
+                    for has_setup in [false, true] {
+                        let full = main_layout_full(
+                            template,
+                            has_titles,
+                            has_special,
+                            has_setup,
+                            &MenuLayoutOverrides::default(),
+                        );
+                        let mut rects = vec![full.play, full.scenes];
+                        if let Some(rect) = full.titles {
+                            rects.push(rect);
+                        }
+                        if let Some(rect) = full.special {
+                            rects.push(rect);
+                        }
+                        if let Some(rect) = full.setup {
+                            rects.push(rect);
+                        }
+                        let expected = 2
+                            + usize::from(has_titles)
+                            + usize::from(has_special)
+                            + usize::from(has_setup);
+                        assert_eq!(rects.len(), expected, "{template:?}");
+                        for rect in &rects {
+                            assert!(
+                                rect.x as u32 + rect.w as u32 <= LOGICAL_WIDTH,
+                                "{template:?} rect out of width: {rect:?}"
+                            );
+                            assert!(
+                                rect.y as u32 + rect.h as u32 <= LOGICAL_HEIGHT,
+                                "{template:?} rect out of height: {rect:?}"
+                            );
+                        }
+                        let navs = rect_navs(&rects);
+                        assert_eq!(navs.len(), rects.len());
+                        for nav in navs {
+                            for target in nav.into_iter().flatten() {
+                                assert!(target < rects.len());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Without extras, full layout matches the legacy layout exactly.
+        let legacy = main_layout_with_overrides(
+            MenuTemplate::Classic,
+            true,
+            &MenuLayoutOverrides::default(),
+        );
+        let full = main_layout_full(
+            MenuTemplate::Classic,
+            true,
+            false,
+            false,
+            &MenuLayoutOverrides::default(),
+        );
+        assert_eq!(full.play, legacy.play);
+        assert_eq!(full.scenes, legacy.scenes);
+        assert_eq!(full.titles, legacy.titles);
+        assert!(full.special.is_none());
+        assert!(full.setup.is_none());
+    }
+
+    #[test]
+    fn full_main_layout_applies_overrides_and_extras_ignore_them() {
+        let overrides = MenuLayoutOverrides {
+            play: Some([100, 200, 500, 90]),
+            scenes: Some([700, 200, 500, 90]),
+            titles: Some([1300, 200, 500, 90]),
+            back: Some([800, 950, 320, 70]),
+        };
+        let full = main_layout_full(MenuTemplate::Classic, false, true, true, &overrides);
+        assert_eq!(full.play.x, 100);
+        assert_eq!(full.scenes.x, 700);
+        assert!(full.titles.is_none());
+        let special = full.special.expect("special rect");
+        let setup = full.setup.expect("setup rect");
+        assert_ne!(special, setup);
+        assert!(special.x as u32 + special.w as u32 <= LOGICAL_WIDTH);
+        assert!(setup.x as u32 + setup.w as u32 <= LOGICAL_WIDTH);
+
+        for has_special in [false, true] {
+            for has_setup in [false, true] {
+                let (special_extra, setup_extra) = title_list_extras_layout(has_special, has_setup);
+                assert_eq!(special_extra.is_some(), has_special);
+                assert_eq!(setup_extra.is_some(), has_setup);
+                for rect in [special_extra, setup_extra].into_iter().flatten() {
+                    assert!(rect.x as u32 + rect.w as u32 <= LOGICAL_WIDTH);
+                    assert!(rect.y as u32 + rect.h as u32 <= LOGICAL_HEIGHT);
+                }
+            }
+        }
     }
 }

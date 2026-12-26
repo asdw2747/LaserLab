@@ -1,4 +1,4 @@
-LaserLab 0.3.0 "Twilight" (Linux x86_64 AppImage, early preview)
+LaserLab 0.4.0 "Rarity" (Linux x86_64 AppImage, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.3.0-x86_64.AppImage
-  ./LaserLab-0.3.0-x86_64.AppImage
+  chmod +x LaserLab-0.4.0-x86_64.AppImage
+  ./LaserLab-0.4.0-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.3.0-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.4.0-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.3.0-x86_64.AppImage --version
-  ./LaserLab-0.3.0-x86_64.AppImage init mydisc
-  ./LaserLab-0.3.0-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.3.0-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.3.0-x86_64.AppImage --help
+  ./LaserLab-0.4.0-x86_64.AppImage --version
+  ./LaserLab-0.4.0-x86_64.AppImage init mydisc
+  ./LaserLab-0.4.0-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.4.0-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.4.0-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,18 +29,32 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.3.0-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.4.0-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
-- v0.3.0 "Twilight" studio workstation GUI: cobalt-and-slate theme, top toolbar
-  with clickable codename pill and studio quotes, ~250px Disc Summary +
-  Titles/Episodes sidebar, live 16:9 monitor preview + Scenes & Timeline deck,
-  ~350px four-tab inspector (Title / Episode, Audio & Subtitles, Menu &
-  Branding, Encode & Output), and bottom build action bar with collapsible log
-  drawer; responsive down to 1280x720
-- Movie mode (up to 9 titles) and TV Series mode (up to 24 episodes)
+- v0.4.0 "Rarity" studio workstation GUI: cobalt-and-slate theme, top toolbar
+  with clickable codename pill (Rarity studio quotes; right-click/double-click
+  or tooltip link opens the Release Codenames modal), ~250px Disc Summary +
+  Titles/Episodes + Special Features sidebar, live 16:9 monitor preview with
+  Special Features/Setup tabs + Scenes & Timeline deck, ~350px four-tab
+  inspector (Title / Episode, Audio & Subtitles, Menu & Branding, Encode &
+  Output) with background framing controls, and bottom build action bar with
+  collapsible log drawer; responsive down to 1280x720
+- Toggleable Special Features menu: mark bonus clips `kind = "special_feature"`
+  (up to 12), paginated 2x2 pages (4 clips/page) with thumbnails, titles,
+  runtimes, Prev/Next/Main, return-to-page playback, excluded from main title
+  lists/episode grids/Play All and counted by Smart Bitrate; sidebar
+  `+ Add Special Feature` and clip type selector
+- Interactive Audio & Subtitles Setup menu (`setup_menu = "auto" | "on" | "off"`):
+  HDMV SetStream buttons select PSR1 audio (subtitles off) or PSR2 subtitles/off,
+  re-enter Setup, and Back returns to the Main Menu; `auto` activates when a
+  main feature/episode has >1 audio track or any subtitle track
+- Background framing (`[menu] bg_scale`, `bg_offset_x`, `bg_offset_y`): 0.5-3.0
+  zoom and normalized pan applied before dim/artwork in previews and burned
+  menus; GUI sliders, Reset Framing, Pan Background toggle, and Shift-drag preview
+- Movie mode (up to 9 main feature titles) and TV Series mode (up to 24 episodes)
 - TV Series menus: Series Main (Play All + Episodes), paginated episode grids
   (4 or 6 per page) with thumbnails and runtimes, optional episode detail
   submenus (synopsis, Play Episode, Scenes/Chapters), episode scene grids, and
@@ -54,7 +68,7 @@ Disc features
 - Six menu templates and menu styling overrides
 - Disc size targeting (BD-25/BD-50/BD-100/Custom) with Smart Bitrate calculator and live ISO size/warnings
 - Interactive button-layout editor (Menu & Branding > Button Layout: drag
-  Play/Scenes/Titles and Back)
+  Play/Scenes/Titles and Back; Special Features/Setup extras are template-positioned)
 - Visual timeline/scene editor with Alt+Left/Right scene nudging
 - Undo/redo (Ctrl+Z / Ctrl+Y), Ctrl+S, autosave recovery, and Recent projects
 - ISO output for burning with ImgBurn or another disc burner
@@ -65,9 +79,10 @@ Validated on hardware: original HDMV menu/Play/Scenes pipeline on Samsung
 BD-J6300, Samsung UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420; full-length
 movie playback with DTS-HD MA passthrough.
 
-Pending hardware validation: SRT-to-PGS subtitles, new templates/branding,
-TV Series menus and GPR0 Play All navigation, TrueHD/Atmos, E-AC-3, DTS-HD HR,
-and multichannel LPCM.
+Pending hardware validation: Special Features pages/return routing, the Setup
+menu SetStream audio/subtitle controls, background framing, SRT-to-PGS
+subtitles, new templates/branding, TV Series menus and GPR0 Play All
+navigation, TrueHD/Atmos, E-AC-3, DTS-HD HR, and multichannel LPCM.
 
 License
 -------

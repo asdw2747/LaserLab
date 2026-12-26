@@ -1,6 +1,6 @@
 # LaserLab Feature Map
 
-**Status: early preview (0.3.0 "Twilight").** LaserLab is published as an
+**Status: early preview (0.4.0 "Rarity").** LaserLab is published as an
 early preview on GitHub. This file tracks what is implemented, what has been validated on
 real players, and what remains to be built.
 
@@ -22,10 +22,10 @@ Legend:
 | `index.bdmv`, `MovieObject.bdmv`, MPLS, CLPI | Done + Hardware-validated | Rust-authored navigation and clip metadata. |
 | Native UDF 2.50 ISO writer | Done | Pure Rust, no Python/`udfkit` dependency. |
 | BDMV staging and atomic output swap | Done | Failed/cancelled rebuilds leave the previous output intact. |
-| Multi-title discs and title-list menu | Done | Up to 9 titles in movie mode. Needs hardware validation for the new templates/branding. |
-| TV Series mode (up to 24 episodes) | Done, needs hardware validation | `disc_mode = "series"` + `[series]`; Series Main (`Play All` + `Episodes`), paginated 4-card (2x2) or 6-card (3x2) episode grids with thumbnails, `E01 · Title`, `MM:SS` runtime and Prev/Next/Main navigation, optional episode detail submenus (thumbnail, synopsis, Play Episode, Scenes/Chapters, Back to Episodes), per-episode scene grids, `Season X · Disc Y` subtitle. Unit tests and `smoke-series.sh` pass; player validation pending. |
+| Multi-title discs and title-list menu | Done | Up to 9 main feature titles in movie mode; special feature clips are excluded from main title lists and counts. Needs hardware validation for the new templates/branding. |
+| TV Series mode (up to 24 episodes) | Done, needs hardware validation | `disc_mode = "series"` + `[series]`; Series Main (`Play All` + `Episodes`, plus optional `Special Features` / `Audio & Subtitles`), paginated 4-card (2x2) or 6-card (3x2) episode grids with thumbnails, `E01 · Title`, `MM:SS` runtime and Prev/Next/Main navigation, optional episode detail submenus (thumbnail, synopsis, Play Episode, Scenes/Chapters, Back to Episodes), per-episode scene grids, `Season X · Disc Y` subtitle. Bonus clips are excluded from episode grids, counts, and Play All. Unit tests, `smoke-series.sh`, and `smoke-v04.sh` pass; player validation pending. |
 | Series `GPR0` playback state machine | Done, needs hardware validation | `GPR0 = 1` Play All chains every episode and resets after the finale; `GPR0 = 0` returns to the episode's own page; First Play, Top Menu, Main Menu and Play/Scenes buttons reset/set `GPR0 = 0`. Bytecode, graph, simulator and smoke checks pass; player validation pending. |
-| Series authoring workflow | Done | GUI Disc mode selector, Series settings, per-episode metadata, Batch Add Episodes (natural sort, filename parsing/cleaning, probing, same-basename `.srt`/`.sup` sidecar matching), Apply Track & Chapter Rules (Episode 1 audio configs; subtitle language/style while keeping files; proportional chapter points), Series Main/page/detail previews; Smart Bitrate sums all episodes and audio tracks. |
+| Series authoring workflow | Done | GUI Disc mode selector, Series settings, per-episode metadata, Batch Add Episodes (natural sort, filename parsing/cleaning, probing, same-basename `.srt`/`.sup` sidecar matching), Apply Track & Chapter Rules (Episode 1 audio configs; subtitle language/style while keeping files; proportional chapter points; bonus clips untouched), Series Main/page/detail/Special Features/Setup previews; Smart Bitrate sums all episodes, bonus clips, and audio tracks. |
 | 4K UHD Blu-ray (HEVC, HDR10/HLG/Dolby Vision) | Planned | Requires 2160p pipeline, HDR handling, and AACS licensing considerations. |
 | 3D Blu-ray / MVC | Planned | Not started. |
 | 50/60 fps, interlaced sources, deinterlacing | Planned | Current fps set is limited and source handling assumes 8-bit SDR progressive-compatible input. |
@@ -44,7 +44,7 @@ Legend:
 | DTS encode | Done | Core DTS encode path exists; quality tuning possible. |
 | Audio delay/trim, gains, custom downmix | Planned | Auto fallback downmixes only when a codec limit is exceeded. |
 | Explicit default-audio-track selection | Planned | Player/order behavior could be made user-configurable. |
-| Audio/subtitle setup menu page | Planned | Currently relies on player remote Audio/Subtitle buttons. |
+| Audio/subtitle setup menu page | Done, needs hardware validation | Top-level `setup_menu = "auto" / "on" / "off"` (default `auto`): `auto` includes it when any main feature/episode has more than one audio track or at least one subtitle track; bonus clips do not trigger `auto`. Dedicated **Audio & Subtitles** page adds a Main Menu button, HDMV `SetStream` buttons for PSR1 audio (selects audio + subtitles off) and PSR2 subtitles/off (`0` or 1..N without disturbing PSR1), re-enters Setup after each choice, and **Back to Main Menu**. Movie + Series; GUI controls, preview tab, bytecode/Rust tests, and `smoke-v04.sh` cover it. |
 
 ## 3. Subtitles and captions
 
@@ -70,24 +70,26 @@ Legend:
 | Scenes menu with thumbnails | Done + Hardware-validated | Original grid validated on hardware; new template layouts pending hardware check. |
 | Visual scene/timeline editor | Done | Draggable timeline markers, cached thumbnails, ±1s nudges, add/remove/sort, auto chapters, inline validation. |
 | Background picture + menu music | Done + Hardware-validated | Original pipeline validated; new templates pending check. |
+| Background framing (`bg_scale`, `bg_offset_x/y`) | Done, needs hardware validation | Deterministic cover-fit × scale (0.5–3.0) plus normalized pan (−1..1, positive moves right/down), applied before `background_dim`/text/buttons in previews, burned Movie/Series menus, Setup/Special Features pages, and diagnostic builds; zoom-out exposes `#10131A`. Default `1.0/0.0/0.0` matches legacy cover crop. GUI sliders, Reset Framing, Pan Background toggle, and Shift-drag preview panning; `smoke-v04.sh` builds framed Movie/Series discs. |
+| Special Features menu + bonus clips | Done, needs hardware validation | Top-level `special_features = true`, `kind = "special_feature"` on up to 12 bonus clips (separate from feature/episode limits). Bonus clips are excluded from main title lists, episode grids/counts, and Play All, still count toward Smart Bitrate, and play from paginated Special Features pages (4 cards/page, 2×2 grid, thumbnail/title/runtime, Prev/Next/Main). Playback returns to the clip's page (Movie and Series, no `GPR0` chain). Main Menu gets Special Features when enabled with clips; GUI sidebar section/`+ Add Special Feature`, clip type selector, timeline placeholder, preview tabs. |
 | Still HDMV menus | Done + Hardware-validated | Stops after the menu clip instead of running an infinite VM loop. |
-| Custom button layout editor | Done | Drag Play/Scenes/Titles on the Main preview and Back on the Scenes preview; saved as `[menu.layout]` logical rects; Reset restores template positions. Moving only (no resize); title-list buttons stay on the automatic grid. |
+| Custom button layout editor | Done | Drag Play/Scenes/Titles on the Main preview and Back on the Scenes preview; saved as `[menu.layout]` logical rects; Reset restores template positions. Moving only (no resize); title-list buttons and v0.4.0 Special Features / Audio & Subtitles extras stay template/geometry-positioned. |
 | TV Series menus | Done, needs hardware validation | Series Main (title + `Season X · Disc Y`), paginated episode grid (4 or 6 cards per page, cached thumbnails, `E01 · Title`, `MM:SS` runtime, Prev/Next only when valid, Main Menu), optional episode detail pages (thumbnail, runtime, synopsis, Play Episode, Scenes/Chapters, Back to Episodes) and per-episode scene grids. D-pad wiring covered by layout/graph tests. |
 | Per-title backgrounds/styles | Planned | Menu settings are currently project-wide. |
 | Motion/animated menus, looping/fades | Planned | Menus are still-image clips with optional music. |
-| Pagination beyond movie limits | Planned | TV Series mode paginates up to 24 episodes in 4- or 6-card pages. Movie mode still allows at most 9 titles and every title/episode still allows at most 9 scene buttons (8 audio tracks, 8 subtitle tracks). |
+| Pagination beyond movie limits | Planned | TV Series mode paginates up to 24 episodes in 4- or 6-card pages and Special Features paginate 4 clips per page (up to 12 bonus clips). Movie mode still allows at most 9 main feature titles and every title/episode still allows at most 9 scene buttons (8 audio tracks, 8 subtitle tracks). |
 | Chapter/scene names and custom thumbnails | Planned | Scenes are shown as “Scene N” with automatic thumbnails. |
 
 ## 5. Editor and workflow
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Studio workstation UI (v0.3.0) | Done | Three-pane redesign built in `src/ui/` (theme, widgets, toolbar, sidebar, preview, timeline, inspector, dock). Cobalt-and-slate palette with named `TWILIGHT_COBALT` / `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, 6px corners, generous card padding. Top toolbar, ~250px Disc Summary + Titles/Episodes navigator, flexible 16:9 monitor preview + Scenes & Timeline deck, ~350px 2x2-tab inspector, bottom Action + collapsible Build Log dock. Visually checked in Movie and TV Series modes down to 1280×720. |
+| Studio workstation UI (v0.4.0 "Rarity") | Done | Three-pane workstation built in `src/ui/` (theme, widgets, toolbar, sidebar, preview, timeline, inspector, modal, dock). Cobalt-and-slate palette with named `TWILIGHT_COBALT` / `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, 6px corners, generous card padding. Top toolbar, ~250px Disc Summary + Titles/Episodes + Special Features navigator (`+ Add Special Feature`), flexible 16:9 monitor preview (Main/Scenes/Title List/Episode Grid/Special Features/Setup tabs, page chips) + Scenes & Timeline deck (bonus-clip placeholder), ~350px 2x2-tab inspector (clip type, Special Features/Setup policy, background framing sliders, Pan Background toggle), bottom Action + collapsible Build Log dock, and Release Codenames modal. Visually checked in Movie and TV Series modes at 1440×900 and 1280×720. |
 | Track & readiness badges | Done | Colored pills for audio (`COPY · DTS-HD MA`, `COPY · AC-3 5.1`, `ENCODE · AC-3`, etc.), subtitles (`SRT → PGS`, `PGS · .sup`), and build readiness (`Ready`, `Blocked · N`, `Building…`) derived from existing resolved audio plans and validation results. |
-| Clickable release badge | Done | Top-toolbar `v0.3.0 "Twilight"` pill is hoverable and clickable; it cycles subtle studio quotes in the dock status bar/tooltip without creating undo history or dirtying the project. |
+| Clickable release badge + codename modal | Done | Top-toolbar `v0.4.0 "Rarity"` pill cycles subtle Rarity studio quotes on left-click without creating undo history or dirtying the project; hover shows the quote plus a clickable **Codename Timeline** link, and right-click or double-click opens the **Release Codenames** modal. The modal lists past/current/planned milestones (`Foundations`, `"Twilight"`, `"Rarity"`, planned `"Trixie"`) with Shipped/Current/Planned badges. |
 | Desktop GUI (New/Open/Save/Save As) | Done | Native file pickers, probing, validation, previews, progress, cancellation. Toolbar shows project filename, dirty dot, autosave hint, and readiness pill. |
-| Menu previews | Done | Dark monitor bezel framing 16:9 previews; quick tabs (Movie: Main Menu / Scenes / Title List; Series: Main Menu / Episode Grid with page chips + Detail toggle / Scenes); Refresh + stale pill; interactive layout editor overlays draggable button handles. TV Series mode previews Series Main, episode pages, detail pages, and per-episode scene grids. |
-| Scene timeline deck | Done | Horizontal scrubber with draggable markers plus a horizontal strip of cached thumbnail cards (time drag, ±1s, remove) and `+ Add Scene` / `Auto Chapters` / `Sort` controls with inline validation. |
+| Menu previews | Done | Dark monitor bezel framing 16:9 previews using the same framing transform as burned menus; quick tabs (Movie: Main Menu / Scenes / Title List / Special Features / Setup; Series: Main Menu / Episode Grid with page chips + Detail toggle / Scenes / Special Features / Setup), with tabs shown only when applicable; Refresh + stale pill; pan-background drag in preview; interactive layout editor overlays draggable button handles. Special Features previews include page chips; Setup previews show audio/subtitle SetStream options. |
+| Scene timeline deck | Done | Horizontal scrubber with draggable markers plus a horizontal strip of cached thumbnail cards (time drag, ±1s, remove) and `+ Add Scene` / `Auto Chapters` / `Sort` controls with inline validation. Selecting a Special Feature clip shows a compact bonus-clip placeholder instead of scene editing controls. |
 | TV Series workflow | Done | Sidebar Movie/TV Series segmented toggle and navigator actions, Series settings + layout options in Menu & Branding, per-episode metadata in Title / Episode, Batch Add Episodes (natural sort, filename parsing/cleaning, probing, sidecar subtitles), Apply Track & Chapter Rules, and series preview tabs. |
 | Scene thumbnail cache | Done | Background worker avoids blocking the UI. |
 | Undo/redo and editor shortcuts | Done | Snapshot undo/redo (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z), Ctrl+S save, Alt+Left/Right scene nudging (Shift for 0.1s). |
@@ -107,8 +109,8 @@ Legend:
 | macOS build and packaging | Planned | Not tested/packaged. |
 | Windows installer and code signing | Planned | Current distribution is a portable ZIP. |
 | DejaVu font license in package | Done | Full license and notice included in `LICENSES/`. |
-| Release codenames | Done | Debian-style MLP-character roadmap in `src/version.rs`: 0.3.0 is `RELEASE_CODENAME = "Twilight"`, planned 1.0.0 is `"Trixie"`. `laserlab --version` prints `LaserLab v0.3.0 "Twilight"`; GUI toolbar pill, README/CHANGELOG match. |
-| GitHub publication and releases | Done | Public repository at https://github.com/asdw2747/LaserLab; early-preview releases v0.1.0, v0.1.1, v0.1.2, v0.2.0, and v0.3.0 include Windows ZIP and Linux AppImage assets. |
+| Release codenames | Done | Debian-style MLP-character roadmap in `src/version.rs`: 0.4.0 is `RELEASE_CODENAME = "Rarity"` (0.3.0 was `"Twilight"`, 0.1.0–0.2.0 grouped as `Foundations`), planned 1.0.0 is `"Trixie"`. `RELEASE_TIMELINE` drives the in-app **Release Codenames** modal; `laserlab --version` prints `LaserLab v0.4.0 "Rarity"`; GUI toolbar pill and README/CHANGELOG tables match. |
+| GitHub publication and releases | Done | Public repository at https://github.com/asdw2747/LaserLab; early-preview releases v0.1.0, v0.1.1, v0.1.2, v0.2.0, v0.3.0, and v0.4.0 include Windows ZIP and Linux AppImage assets with checksums. |
 | GitHub Actions CI and automated releases | Planned | Release builds are currently produced by local scripts. |
 | Localization and accessibility | Planned | UI is English-only; keyboard navigation/accessibility review pending. |
 
@@ -116,20 +118,20 @@ Legend:
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Unit tests | Done | 96 Rust tests cover project validation (including legacy and TV Series schemas), HDMV bits (including `GPR0` set/compare and navigation encodings), series graph/pagination (1, 4, 6, 10, 24 episodes), natural sorting/sidecar matching/rule propagation, series Smart Bitrate, audio planning, PGS/SRT, layout/theme fitting, UDF, plus v0.3.0 release codename/quotes, palette constants, track/subtitle badge labels, and 16:9 preview fitting. |
-| Smoke scripts | Done | `smoke.sh`, `smoke-features.sh`, `smoke-audio.sh`, `smoke-menus.sh`, `smoke-subtitles.sh`, `smoke-series.sh` (two pages, detail submenus, scene grids, bytecode graph, optional libbluray/hdmv-menus checks). |
-| Release check script | Done | `scripts/release-check.sh` runs formatting, tests, and all six smoke scripts. GUI visually verified in Movie and TV Series modes at default size and 1280×720 (inspector tabs, preview tabs, build log, blocked state, Easter egg). |
-| Hardware matrix for new features | Planned | Validate SRT→PGS rendering/switching, new templates/branding, and TV Series menus/`GPR0` Play All navigation on the four known players. |
+| Unit tests | Done | 116 Rust tests cover project validation (including legacy, TV Series, v0.4 framing/Special Features/Setup schemas), HDMV bits (including `GPR0` set/compare, navigation encodings, and `SetStream` PSR1/PSR2 bytecode), Movie/Series graphs and pagination (including Special Features return routing and Play All exclusion), background transform clamping/legacy cover match, template reflow/extra-button nav, natural sorting/sidecar matching/rule propagation (skipping bonus clips), Smart Bitrate (including bonus clips), audio planning, PGS/SRT, layout/theme fitting, UDF, `RELEASE_TIMELINE`/quotes, palette constants, badge labels, and 16:9 preview fitting. |
+| Smoke scripts | Done | `smoke.sh`, `smoke-features.sh`, `smoke-audio.sh`, `smoke-menus.sh`, `smoke-subtitles.sh`, `smoke-series.sh` (two pages, detail submenus, scene grids, bytecode graph), and `smoke-v04.sh` (Movie + Series with background framing, 5 bonus clips over 2 pages, Special Features return routing, Setup `SetStream` menus, bytecode/menu command checks, optional libbluray/hdmv-menus checks). |
+| Release check script | Done | `scripts/release-check.sh` runs formatting, tests, and all seven smoke scripts. GUI visually verified in Movie and TV Series modes at 1440×900 and 1280×720 (inspector tabs, new Special Features/Setup previews, framing sliders/drag, codename quotes/modal, build log, blocked state). |
+| Hardware matrix for new features | Planned | Validate Special Features pages/return routing, Setup `SetStream` menu (PSR1 audio/PSR2 subtitles), background framing, SRT→PGS rendering/switching, new templates/branding, and TV Series menus/`GPR0` Play All navigation on the four known players. |
 | Audio hardware matrix | Planned | TrueHD/Atmos, E-AC-3, DTS-HD HR, and multichannel LPCM on receivers/players. |
 | Stress/fuzz testing | Planned | Large projects, long subtitles, malformed inputs, disk-full/IO errors. |
 
 ## Current known limitations
 
-- Early-stage 0.3.0 ("Twilight") software; project formats and behavior may change.
+- Early-stage 0.4.0 ("Rarity") software; project formats and behavior may change.
 - HDMV only: no BD-J, no Java applications, no UHD/HDR, no 3D.
-- Still menus only; no motion menus, popup menus, or in-menu audio/subtitle pages.
-- Layout editing moves main-menu buttons and the Scenes Back button only; title-list/series grids and button sizes are template-controlled.
-- Movie mode supports up to 9 titles; TV Series mode supports up to 24 episodes (4 or 6 per page). Every title/episode supports up to 9 scene buttons, 8 audio tracks, and 8 subtitle tracks.
+- HDMV menus are still-image clips with optional music; no motion/animated menus. Interactive Setup (`SetStream`) and Special Features pages are implemented and pending hardware validation.
+- Layout editing moves main-menu Play/Scenes/Titles buttons and the Scenes Back button only; title-list/series grids, Special Features/Setup extras, and button sizes are template/geometry-controlled.
+- Movie mode supports up to 9 main feature titles; TV Series mode supports up to 24 episodes (4 or 6 per page) and up to 12 Special Feature bonus clips can be authored alongside either mode. Every title/episode supports up to 9 scene buttons, 8 audio tracks, and 8 subtitle tracks; bonus clips play from the Special Features menu rather than authored scene submenus.
 - SRT authoring supports plain text styling only (tags stripped); overlapping cues are rejected.
 - Burning is external via ImgBurn.
-- Hardware validation is still pending for SRT-authored PGS, several audio formats, the newer menu templates/branding, and TV Series menus/`GPR0` navigation.
+- Hardware validation is still pending for Special Features pages/return routing, Setup `SetStream` audio/subtitle selections, background framing, SRT-authored PGS, several audio formats, the newer menu templates/branding, and TV Series menus/`GPR0` navigation.

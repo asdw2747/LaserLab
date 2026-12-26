@@ -9,14 +9,15 @@ use anyhow::Result;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Stroke, vec2};
 use image::RgbaImage;
 
+use crate::features::{self, SPECIAL_FEATURES_PER_PAGE};
 use crate::gui::GuiState;
 use crate::imagegen::Canvas;
 use crate::media::{self, MediaInfo};
 use crate::menu as series_menu;
-use crate::project::{DiscMode, Project};
+use crate::project::{ClipKind, DiscMode, Project};
 use crate::template::{
-    self, MenuTheme, Rect, main_layout_with_overrides, paint_main_background,
-    paint_scenes_background, scenes_layout_with_overrides, title_list_layout,
+    self, MenuTheme, Rect, main_layout_full, paint_main_background, paint_scenes_background,
+    scenes_layout_with_overrides, title_list_extras_layout, title_list_layout,
 };
 use crate::ui::{theme, widgets};
 
@@ -27,6 +28,8 @@ pub enum PreviewTab {
     Main,
     Scenes,
     Titles,
+    SpecialFeatures,
+    Setup,
 }
 
 /// Series-mode quick preview tabs.
@@ -36,6 +39,8 @@ pub enum SeriesPreviewTab {
     Main,
     EpisodeGrid,
     Scenes,
+    SpecialFeatures,
+    Setup,
 }
 
 /// Concrete series menu preview to render.
@@ -45,6 +50,8 @@ pub enum SeriesPreviewTarget {
     Page(usize),
     Detail(usize),
     Scenes(usize),
+    SpecialFeatures(usize),
+    Setup,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -238,7 +245,7 @@ fn overlay_rect(dst: &mut RgbaImage, src: &RgbaImage, rect: Rect) {
 }
 
 fn scene_preview_subtitle(project: &Project, index: usize) -> String {
-    if project.titles.len() > 1 {
+    if project.feature_count() > 1 {
         project.title_heading(index)
     } else {
         "Select a scene".to_string()
@@ -250,44 +257,50 @@ pub(crate) fn render_previews(
     selected_title: usize,
     thumbs: Option<&SceneThumbCache>,
 ) -> Result<(RgbaImage, RgbaImage, Option<RgbaImage>)> {
-    let idx = selected_title.min(project.titles.len().saturating_sub(1));
-    let base = Canvas::background(project.menu.background.as_deref())?;
+    let feature_indices = features::feature_indices(project);
+    let special_active = features::special_features_active(project);
+    let setup_active = features::setup_menu_active(project);
+    let idx = if project
+        .titles
+        .get(selected_title)
+        .is_some_and(|title| title.kind == ClipKind::Feature)
+    {
+        selected_title
+    } else {
+        feature_indices.first().copied().unwrap_or(0)
+    };
+    let base = series_menu::base_canvas(project)?;
     let theme = MenuTheme::from_menu(&project.menu);
     let template = theme.template;
-    let has_titles = project.titles.len() > 1;
+    let has_titles = feature_indices.len() > 1;
 
     let heading = project.title_heading(idx);
     let subtitle = project.title_subtitle(idx);
     let mut main = paint_main_background(theme, &base, &heading, &subtitle).image;
-    let layout = main_layout_with_overrides(template, has_titles, &project.menu.layout);
-    overlay_rect(
-        &mut main,
-        &template::render_button(
-            theme,
-            "Play",
-            false,
-            layout.play.w as u32,
-            layout.play.h as u32,
-        ),
-        layout.play,
+    let layout = main_layout_full(
+        template,
+        has_titles,
+        special_active,
+        setup_active,
+        &project.menu.layout,
     );
-    overlay_rect(
-        &mut main,
-        &template::render_button(
-            theme,
-            "Scenes",
-            false,
-            layout.scenes.w as u32,
-            layout.scenes.h as u32,
-        ),
-        layout.scenes,
-    );
-    if let Some(rect) = layout.titles {
+    let draw_main_button = |main: &mut RgbaImage, label: &str, rect: Rect| {
         overlay_rect(
-            &mut main,
-            &template::render_button(theme, "Titles", false, rect.w as u32, rect.h as u32),
+            main,
+            &template::render_button(theme, label, false, rect.w as u32, rect.h as u32),
             rect,
         );
+    };
+    draw_main_button(&mut main, "Play", layout.play);
+    draw_main_button(&mut main, "Scenes", layout.scenes);
+    if let Some(rect) = layout.titles {
+        draw_main_button(&mut main, "Titles", rect);
+    }
+    if let Some(rect) = layout.special {
+        draw_main_button(&mut main, "Special Features", rect);
+    }
+    if let Some(rect) = layout.setup {
+        draw_main_button(&mut main, "Audio & Subtitles", rect);
     }
 
     let title = &project.titles[idx];
@@ -344,11 +357,37 @@ pub(crate) fn render_previews(
             list_subtitle = "Select a title".to_string();
         }
         let mut image = paint_main_background(theme, &base, &list_heading, &list_subtitle).image;
-        let layout = title_list_layout(template, project.titles.len());
-        for (k, title) in project.titles.iter().enumerate() {
+        let layout = title_list_layout(template, feature_indices.len());
+        for (k, &gi) in feature_indices.iter().enumerate() {
             let rect = layout.cell(k);
-            let img =
-                template::render_button(theme, &title.name, false, rect.w as u32, rect.h as u32);
+            let img = template::render_button(
+                theme,
+                &project.titles[gi].name,
+                false,
+                rect.w as u32,
+                rect.h as u32,
+            );
+            overlay_rect(&mut image, &img, rect);
+        }
+        let (special_rect, setup_rect) = title_list_extras_layout(special_active, setup_active);
+        if let Some(rect) = special_rect {
+            let img = template::render_button(
+                theme,
+                "Special Features",
+                false,
+                rect.w as u32,
+                rect.h as u32,
+            );
+            overlay_rect(&mut image, &img, rect);
+        }
+        if let Some(rect) = setup_rect {
+            let img = template::render_button(
+                theme,
+                "Audio & Subtitles",
+                false,
+                rect.w as u32,
+                rect.h as u32,
+            );
             overlay_rect(&mut image, &img, rect);
         }
         Some(image)
@@ -362,6 +401,91 @@ pub(crate) fn render_previews(
         preview_size(&scenes),
         titles_preview.as_ref().map(preview_size),
     ))
+}
+
+/// Preview of the paginated Special Features bonus-clip grid.
+pub(crate) fn render_special_features_preview(
+    project: &Project,
+    page: usize,
+    thumbs: Option<&SceneThumbCache>,
+    media_infos: &[Option<MediaInfo>],
+) -> Result<RgbaImage> {
+    let base = series_menu::base_canvas(project)?;
+    let theme = MenuTheme::from_menu(&project.menu);
+    let specials = features::special_feature_indices(project);
+    let count = specials.len();
+    let pages = features::special_feature_pages(project).max(1);
+    let page = page.min(pages.saturating_sub(1));
+    let mut canvas = series_menu::special_features_background(theme, &base, page, pages);
+    if count > 0 {
+        let range = series_menu::episode_range(count, SPECIAL_FEATURES_PER_PAGE, page);
+        let geometry = series_menu::page_geometry(
+            SPECIAL_FEATURES_PER_PAGE,
+            range.len(),
+            page > 0,
+            page + 1 < pages,
+        );
+        for (slot, special_ordinal) in range.enumerate() {
+            let gi = specials[special_ordinal];
+            let thumbnail = series_preview_thumbnail(project, gi, thumbs);
+            let title = features::special_feature_title(project, gi, special_ordinal);
+            let runtime = series_preview_runtime(project, gi, media_infos);
+            let rect = geometry.cards[slot];
+            let card = series_menu::render_episode_card(
+                theme,
+                &thumbnail,
+                &title,
+                &runtime,
+                false,
+                rect.w as u32,
+                rect.h as u32,
+            );
+            overlay_rect(&mut canvas.image, &card, rect);
+        }
+        for button in &geometry.nav_buttons {
+            let label = match button.kind {
+                series_menu::PageNavKind::Prev => "Prev Page",
+                series_menu::PageNavKind::Next => "Next Page",
+                series_menu::PageNavKind::Main => "Main Menu",
+            };
+            let img = template::render_button(
+                theme,
+                label,
+                false,
+                button.rect.w as u32,
+                button.rect.h as u32,
+            );
+            overlay_rect(&mut canvas.image, &img, button.rect);
+        }
+    }
+    Ok(template::scale_preview(&canvas.image, 640, 360))
+}
+
+/// Preview of the interactive Audio & Subtitles setup page.
+pub(crate) fn render_setup_preview(project: &Project) -> Result<RgbaImage> {
+    let base = series_menu::base_canvas(project)?;
+    let theme = MenuTheme::from_menu(&project.menu);
+    let audio_options = features::setup_audio_options(project);
+    let subtitle_options = features::setup_subtitle_options(project);
+    let geometry = series_menu::setup_menu_geometry(audio_options.len(), subtitle_options.len());
+    let mut canvas = series_menu::setup_menu_background(
+        theme,
+        &base,
+        audio_options.len(),
+        subtitle_options.len(),
+    );
+    for (kind, rect) in &geometry.buttons {
+        let label = match kind {
+            series_menu::SetupButtonKind::Audio(index) => audio_options[*index].label.as_str(),
+            series_menu::SetupButtonKind::Subtitle(index) => {
+                subtitle_options[*index].label.as_str()
+            }
+            series_menu::SetupButtonKind::Back => "Back to Main Menu",
+        };
+        let img = template::render_button(theme, label, false, rect.w as u32, rect.h as u32);
+        overlay_rect(&mut canvas.image, &img, *rect);
+    }
+    Ok(template::scale_preview(&canvas.image, 640, 360))
 }
 
 fn series_preview_runtime(
@@ -403,8 +527,23 @@ fn render_series_main(project: &Project, theme: MenuTheme, base: &Canvas) -> Res
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("series configuration is missing"))?;
     let mut canvas = series_menu::series_main_background(theme, base, series);
-    let layout = main_layout_with_overrides(theme.template, false, &project.menu.layout);
-    for (label, rect) in [("Play All", layout.play), ("Episodes", layout.scenes)] {
+    let special_active = features::special_features_active(project);
+    let setup_active = features::setup_menu_active(project);
+    let layout = main_layout_full(
+        theme.template,
+        false,
+        special_active,
+        setup_active,
+        &project.menu.layout,
+    );
+    let mut buttons = vec![("Play All", layout.play), ("Episodes", layout.scenes)];
+    if let Some(rect) = layout.special {
+        buttons.push(("Special Features", rect));
+    }
+    if let Some(rect) = layout.setup {
+        buttons.push(("Audio & Subtitles", rect));
+    }
+    for (label, rect) in buttons {
         let img = template::render_button(theme, label, false, rect.w as u32, rect.h as u32);
         overlay_rect(&mut canvas.image, &img, rect);
     }
@@ -423,7 +562,8 @@ fn render_series_page(
         .series
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("series configuration is missing"))?;
-    let n = project.titles.len();
+    let feature_indices = features::feature_indices(project);
+    let n = feature_indices.len();
     let per_page = series.episodes_per_page;
     let pages = series_menu::page_count(n, per_page);
     let page = page.min(pages.saturating_sub(1));
@@ -431,10 +571,11 @@ fn render_series_page(
     let geometry = series_menu::page_geometry(per_page, range.len(), page > 0, page + 1 < pages);
     let mut canvas = series_menu::page_background(theme, base, series, page, pages);
     for (slot, ep_index) in range.enumerate() {
+        let gi = feature_indices[ep_index];
         let rect = geometry.cards[slot];
-        let thumbnail = series_preview_thumbnail(project, ep_index, thumbs);
-        let title = series_menu::episode_code_title(project, ep_index);
-        let runtime = series_preview_runtime(project, ep_index, media_infos);
+        let thumbnail = series_preview_thumbnail(project, gi, thumbs);
+        let title = series_menu::episode_code_title(project, gi);
+        let runtime = series_preview_runtime(project, gi, media_infos);
         let card = series_menu::render_episode_card(
             theme,
             &thumbnail,
@@ -476,15 +617,17 @@ fn render_series_detail(
         .series
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("series configuration is missing"))?;
-    let n = project.titles.len();
-    let Some(ep_index) = (n > 0).then(|| episode_index.min(n - 1)) else {
+    let feature_indices = features::feature_indices(project);
+    let n = feature_indices.len();
+    let Some(ep_ordinal) = (n > 0).then(|| episode_index.min(n - 1)) else {
         return Ok(base.image.clone());
     };
-    let title = &project.titles[ep_index];
-    let number = title.display_episode_number(ep_index);
-    let episode_title = title.display_episode_title(ep_index);
-    let runtime = series_preview_runtime(project, ep_index, media_infos);
-    let thumbnail = series_preview_thumbnail(project, ep_index, thumbs);
+    let gi = feature_indices[ep_ordinal];
+    let title = &project.titles[gi];
+    let number = title.display_episode_number(ep_ordinal);
+    let episode_title = title.display_episode_title(ep_ordinal);
+    let runtime = series_preview_runtime(project, gi, media_infos);
+    let thumbnail = series_preview_thumbnail(project, gi, thumbs);
     let has_scenes = !title.scene_chapters().is_empty();
     let geometry = series_menu::detail_geometry(has_scenes);
     let mut canvas = series_menu::detail_background(
@@ -522,11 +665,13 @@ fn render_series_scenes(
     base: &Canvas,
     thumbs: Option<&SceneThumbCache>,
 ) -> Result<RgbaImage> {
-    let Some(ep_index) =
-        (!project.titles.is_empty()).then(|| episode_index.min(project.titles.len() - 1))
+    let feature_indices = features::feature_indices(project);
+    let Some(ep_ordinal) =
+        (!feature_indices.is_empty()).then(|| episode_index.min(feature_indices.len() - 1))
     else {
         return Ok(base.image.clone());
     };
+    let ep_index = feature_indices[ep_ordinal];
     let title = &project.titles[ep_index];
     let scene_times = title.scene_chapters();
     let layout =
@@ -576,18 +721,29 @@ pub(crate) fn render_series_target(
     thumbs: Option<&SceneThumbCache>,
     media_infos: &[Option<MediaInfo>],
 ) -> Result<RgbaImage> {
-    let base = Canvas::background(project.menu.background.as_deref())?;
     let theme = MenuTheme::from_menu(&project.menu);
     let image = match target {
-        SeriesPreviewTarget::Main => render_series_main(project, theme, &base)?,
-        SeriesPreviewTarget::Page(page) => {
-            render_series_page(project, page, theme, &base, thumbs, media_infos)?
+        SeriesPreviewTarget::SpecialFeatures(page) => {
+            return render_special_features_preview(project, page, thumbs, media_infos);
         }
-        SeriesPreviewTarget::Detail(episode) => {
-            render_series_detail(project, episode, theme, &base, thumbs, media_infos)?
-        }
-        SeriesPreviewTarget::Scenes(episode) => {
-            render_series_scenes(project, episode, theme, &base, thumbs)?
+        SeriesPreviewTarget::Setup => return render_setup_preview(project),
+        _ => {
+            let base = series_menu::base_canvas(project)?;
+            match target {
+                SeriesPreviewTarget::Main => render_series_main(project, theme, &base)?,
+                SeriesPreviewTarget::Page(page) => {
+                    render_series_page(project, page, theme, &base, thumbs, media_infos)?
+                }
+                SeriesPreviewTarget::Detail(episode) => {
+                    render_series_detail(project, episode, theme, &base, thumbs, media_infos)?
+                }
+                SeriesPreviewTarget::Scenes(episode) => {
+                    render_series_scenes(project, episode, theme, &base, thumbs)?
+                }
+                SeriesPreviewTarget::SpecialFeatures(_) | SeriesPreviewTarget::Setup => {
+                    unreachable!()
+                }
+            }
         }
     };
     Ok(template::scale_preview(&image, 640, 360))
@@ -619,15 +775,33 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
             PreviewTab::Main => state.preview_main.clone(),
             PreviewTab::Scenes => state.preview_scenes.clone(),
             PreviewTab::Titles => state.preview_titles.clone(),
+            PreviewTab::SpecialFeatures => state.preview_special.clone(),
+            PreviewTab::Setup => state.preview_setup.clone(),
         },
         DiscMode::Series => state.preview_series.clone(),
     };
 
     let mut image_rect: Option<egui::Rect> = None;
     let mut has_image = false;
+    let mut bezel_response: Option<egui::Response> = None;
+    let pan_available = state.project.menu.background.is_some()
+        && !state.building
+        && (state.pan_background || ui.input(|input| input.modifiers.shift));
     let bezel_size = image_size + vec2(bezel_padding * 2.0, bezel_padding * 2.0);
     ui.vertical_centered(|ui| {
-        let (bezel_rect, _) = ui.allocate_exact_size(bezel_size, egui::Sense::hover());
+        let (bezel_rect, response) = ui.allocate_exact_size(
+            bezel_size,
+            if pan_available {
+                egui::Sense::drag()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        bezel_response = Some(if pan_available {
+            response.on_hover_cursor(egui::CursorIcon::Grab)
+        } else {
+            response
+        });
         let painter = ui.painter_at(bezel_rect);
         painter.rect(
             bezel_rect,
@@ -668,27 +842,76 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
         image_rect = Some(inner);
     });
 
-    if state.project.disc_mode == DiscMode::Movie
+    if matches!(state.preview_tab, PreviewTab::Main | PreviewTab::Scenes)
+        && state.project.disc_mode == DiscMode::Movie
         && state.layout_editor
         && has_image
         && let Some(rect) = image_rect
     {
         layout_editor_overlay(ui, state, rect);
     }
+    if let (Some(rect), Some(response)) = (image_rect, bezel_response.as_ref())
+        && pan_available
+        && response.dragged()
+    {
+        let delta = response.drag_delta();
+        let dx = delta.x / rect.width().max(1.0) * 2.0;
+        let dy = delta.y / rect.height().max(1.0) * 2.0;
+        let before_x = state.project.menu.bg_offset_x;
+        let before_y = state.project.menu.bg_offset_y;
+        state.project.menu.bg_offset_x = (before_x + dx).clamp(-1.0, 1.0);
+        state.project.menu.bg_offset_y = (before_y + dy).clamp(-1.0, 1.0);
+        if (state.project.menu.bg_offset_x - before_x).abs() > 1e-6
+            || (state.project.menu.bg_offset_y - before_y).abs() > 1e-6
+        {
+            state.notify_menu_changed(ui.ctx(), true);
+        }
+    }
     ui.add_space(gap_before_timeline);
 }
 
 fn show_header(ui: &mut egui::Ui, state: &mut GuiState) {
     let series_mode = state.project.disc_mode == DiscMode::Series;
+    let special_active = features::special_features_active(&state.project);
+    let setup_active = features::setup_menu_active(&state.project);
     let mut refresh_now = false;
+
+    if series_mode {
+        match state.series_preview_tab {
+            SeriesPreviewTab::SpecialFeatures if !special_active => {
+                state.series_preview_tab = SeriesPreviewTab::Main;
+            }
+            SeriesPreviewTab::Setup if !setup_active => {
+                state.series_preview_tab = SeriesPreviewTab::Main;
+            }
+            _ => {}
+        }
+    } else {
+        if state.preview_tab == PreviewTab::Titles && !state.has_titles() {
+            state.preview_tab = PreviewTab::Main;
+        }
+        if state.preview_tab == PreviewTab::SpecialFeatures && !special_active {
+            state.preview_tab = PreviewTab::Main;
+        }
+        if state.preview_tab == PreviewTab::Setup && !setup_active {
+            state.preview_tab = PreviewTab::Main;
+        }
+    }
+
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if series_mode {
-            let options = [
+            let mut options = vec![
                 (SeriesPreviewTab::Main, "Main Menu"),
                 (SeriesPreviewTab::EpisodeGrid, "Episode Grid"),
                 (SeriesPreviewTab::Scenes, "Scenes"),
             ];
+            if special_active {
+                options.push((SeriesPreviewTab::SpecialFeatures, "Special Features"));
+            }
+            if setup_active {
+                options.push((SeriesPreviewTab::Setup, "Setup"));
+            }
             if let Some(tab) = widgets::segmented(ui, &options, state.series_preview_tab) {
                 if tab != state.series_preview_tab {
                     state.series_preview_tab = tab;
@@ -699,15 +922,18 @@ fn show_header(ui: &mut egui::Ui, state: &mut GuiState) {
                 }
             }
         } else {
-            if state.preview_tab == PreviewTab::Titles && !state.has_titles() {
-                state.preview_tab = PreviewTab::Main;
-            }
             let mut options = vec![
                 (PreviewTab::Main, "Main Menu"),
                 (PreviewTab::Scenes, "Scenes"),
             ];
             if state.has_titles() {
                 options.push((PreviewTab::Titles, "Title List"));
+            }
+            if special_active {
+                options.push((PreviewTab::SpecialFeatures, "Special Features"));
+            }
+            if setup_active {
+                options.push((PreviewTab::Setup, "Setup"));
             }
             if let Some(tab) = widgets::segmented(ui, &options, state.preview_tab) {
                 if tab != state.preview_tab {
@@ -722,14 +948,20 @@ fn show_header(ui: &mut egui::Ui, state: &mut GuiState) {
         if state.preview_stale {
             widgets::badge(ui, "Preview stale", widgets::Tone::Warning);
         }
-        if state.project.disc_mode == DiscMode::Movie && state.layout_editor {
+        if state.project.disc_mode == DiscMode::Movie
+            && state.layout_editor
+            && matches!(state.preview_tab, PreviewTab::Main | PreviewTab::Scenes)
+        {
             widgets::badge(ui, "Editing layout", widgets::Tone::Cyan);
+        }
+        if state.project.menu.background.is_some()
+            && (state.pan_background || ui.input(|input| input.modifiers.shift))
+        {
+            widgets::badge(ui, "Drag preview to pan background", widgets::Tone::Cyan);
         }
     });
 
-    if series_mode {
-        show_series_context(ui, state, &mut refresh_now);
-    }
+    show_preview_context(ui, state, &mut refresh_now);
 
     if refresh_now && !state.building {
         state.preview_refresh_at = None;
@@ -737,8 +969,107 @@ fn show_header(ui: &mut egui::Ui, state: &mut GuiState) {
     }
 }
 
-fn show_series_context(ui: &mut egui::Ui, state: &mut GuiState, refresh_now: &mut bool) {
-    let episode_count = state.project.titles.len();
+fn special_page_chips(ui: &mut egui::Ui, state: &mut GuiState, refresh_now: &mut bool) {
+    let count = features::special_feature_indices(&state.project).len();
+    let pages = features::special_feature_pages(&state.project).max(1);
+    state.special_preview_page = state.special_preview_page.min(pages.saturating_sub(1));
+    ui.horizontal_wrapped(|ui| {
+        widgets::hint(
+            ui,
+            &format!("{} bonus clip{}", count, if count == 1 { "" } else { "s" }),
+        );
+        if pages > 1 {
+            widgets::hint(ui, "Page");
+            for page in 0..pages {
+                if widgets::tab_button(
+                    ui,
+                    &format!("{}", page + 1),
+                    state.special_preview_page == page,
+                    true,
+                    vec2(24.0, 21.0),
+                )
+                .on_hover_text(format!("Special Features page {} of {}", page + 1, pages))
+                .clicked()
+                {
+                    state.special_preview_page = page;
+                    *refresh_now = true;
+                }
+            }
+        }
+    });
+}
+
+fn show_preview_context(ui: &mut egui::Ui, state: &mut GuiState, refresh_now: &mut bool) {
+    let series_mode = state.project.disc_mode == DiscMode::Series;
+    if series_mode {
+        match state.series_preview_tab {
+            SeriesPreviewTab::Main => {}
+            SeriesPreviewTab::EpisodeGrid => show_series_episode_context(ui, state, refresh_now),
+            SeriesPreviewTab::Scenes => {
+                let has_submenus = state
+                    .project
+                    .series
+                    .as_ref()
+                    .is_some_and(|series| series.episode_submenus);
+                let ordinal = state.selected_feature_ordinal();
+                let selected = state.selected_feature_index();
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(title) = state.project.titles.get(selected) {
+                        widgets::hint(
+                            ui,
+                            &format!(
+                                "E{:02} · {}",
+                                title.display_episode_number(ordinal),
+                                widgets::truncate_chars(&title.display_episode_title(ordinal), 28)
+                            ),
+                        );
+                        if !has_submenus {
+                            widgets::badge(
+                                ui,
+                                "Episode submenus are off — scene grids are not authored",
+                                widgets::Tone::Warning,
+                            );
+                        } else if title.scene_chapters().is_empty() {
+                            widgets::badge(
+                                ui,
+                                "No scene markers — add scenes below",
+                                widgets::Tone::Warning,
+                            );
+                        }
+                    }
+                });
+            }
+            SeriesPreviewTab::SpecialFeatures => special_page_chips(ui, state, refresh_now),
+            SeriesPreviewTab::Setup => setup_context(ui, state),
+        }
+    } else {
+        match state.preview_tab {
+            PreviewTab::SpecialFeatures => special_page_chips(ui, state, refresh_now),
+            PreviewTab::Setup => setup_context(ui, state),
+            _ => {}
+        }
+    }
+}
+
+fn setup_context(ui: &mut egui::Ui, state: &GuiState) {
+    let audio = features::setup_audio_options(&state.project).len();
+    let subtitles = features::setup_subtitle_options(&state.project)
+        .len()
+        .saturating_sub(1);
+    ui.horizontal_wrapped(|ui| {
+        widgets::hint(
+            ui,
+            &format!(
+                "{audio} audio option{} · {subtitles} subtitle track{} · SetStream updates PSR1/PSR2",
+                if audio == 1 { "" } else { "s" },
+                if subtitles == 1 { "" } else { "s" }
+            ),
+        );
+    });
+}
+
+fn show_series_episode_context(ui: &mut egui::Ui, state: &mut GuiState, refresh_now: &mut bool) {
+    let episode_count = features::feature_indices(&state.project).len();
     let per_page = state
         .project
         .series
@@ -752,90 +1083,57 @@ fn show_series_context(ui: &mut egui::Ui, state: &mut GuiState, refresh_now: &mu
         .series
         .as_ref()
         .is_some_and(|series| series.episode_submenus);
-    let selected = state.selected();
-    match state.series_preview_tab {
-        SeriesPreviewTab::Main => {}
-        SeriesPreviewTab::EpisodeGrid => {
-            ui.horizontal_wrapped(|ui| {
-                widgets::hint(ui, "Page");
-                for page in 0..pages {
-                    let active = !state.series_preview_detail && state.series_preview_page == page;
-                    if widgets::tab_button(
-                        ui,
-                        &format!("{}", page + 1),
-                        active,
-                        true,
-                        vec2(24.0, 21.0),
-                    )
-                    .on_hover_text(format!("Episode grid page {} of {}", page + 1, pages))
-                    .clicked()
-                    {
-                        state.series_preview_page = page;
-                        state.series_preview_detail = false;
-                        *refresh_now = true;
-                    }
-                }
-                ui.add_space(4.0);
-                let episode_label = state
-                    .project
-                    .titles
-                    .get(selected)
-                    .map(|title| format!("Detail · E{:02}", title.display_episode_number(selected)))
-                    .unwrap_or_else(|| "Detail".to_string());
-                let response = widgets::tab_button(
+    let selected_ep_ordinal = state.selected_feature_ordinal();
+    ui.horizontal_wrapped(|ui| {
+        widgets::hint(ui, "Page");
+        for page in 0..pages {
+            let active = !state.series_preview_detail && state.series_preview_page == page;
+            if widgets::tab_button(ui, &format!("{}", page + 1), active, true, vec2(24.0, 21.0))
+                .on_hover_text(format!("Episode grid page {} of {}", page + 1, pages))
+                .clicked()
+            {
+                state.series_preview_page = page;
+                state.series_preview_detail = false;
+                *refresh_now = true;
+            }
+        }
+        ui.add_space(4.0);
+        let episode_label = state
+            .project
+            .titles
+            .get(state.selected_feature_index())
+            .map(|title| {
+                format!(
+                    "Detail · E{:02}",
+                    title.display_episode_number(selected_ep_ordinal)
+                )
+            })
+            .unwrap_or_else(|| "Detail".to_string());
+        let response = widgets::tab_button(
+            ui,
+            &episode_label,
+            state.series_preview_detail,
+            has_submenus,
+            vec2(0.0, 21.0),
+        );
+        if response.clicked() {
+            state.series_preview_detail = !state.series_preview_detail;
+            *refresh_now = true;
+        }
+        if !has_submenus {
+            response.on_disabled_hover_text(
+                "Enable Episode submenus in Menu & Branding to preview detail pages.",
+            );
+        }
+        if state.series_preview_detail {
+            if let Some(title) = state.project.titles.get(state.selected_feature_index()) {
+                widgets::hint(
                     ui,
-                    &episode_label,
-                    state.series_preview_detail,
-                    has_submenus,
-                    vec2(0.0, 21.0),
+                    &widgets::truncate_chars(&title.display_episode_title(selected_ep_ordinal), 24),
                 );
-                if response.clicked() {
-                    state.series_preview_detail = !state.series_preview_detail;
-                    *refresh_now = true;
-                }
-                if !has_submenus {
-                    response.on_disabled_hover_text(
-                        "Enable Episode submenus in Menu & Branding to preview detail pages.",
-                    );
-                }
-                if state.series_preview_detail {
-                    if let Some(title) = state.project.titles.get(selected) {
-                        widgets::hint(
-                            ui,
-                            &widgets::truncate_chars(&title.display_episode_title(selected), 24),
-                        );
-                    }
-                }
-            });
+            }
         }
-        SeriesPreviewTab::Scenes => {
-            ui.horizontal_wrapped(|ui| {
-                if let Some(title) = state.project.titles.get(selected) {
-                    widgets::hint(
-                        ui,
-                        &format!(
-                            "E{:02} · {}",
-                            title.display_episode_number(selected),
-                            widgets::truncate_chars(&title.display_episode_title(selected), 28)
-                        ),
-                    );
-                    if !has_submenus {
-                        widgets::badge(
-                            ui,
-                            "Episode submenus are off — scene grids are not authored",
-                            widgets::Tone::Warning,
-                        );
-                    } else if title.scene_chapters().is_empty() {
-                        widgets::badge(
-                            ui,
-                            "No scene markers — add scenes below",
-                            widgets::Tone::Warning,
-                        );
-                    }
-                }
-            });
-        }
-    }
+    });
 }
 
 fn layout_editor_overlay(ui: &mut egui::Ui, state: &mut GuiState, image_rect: egui::Rect) {
@@ -846,8 +1144,15 @@ fn layout_editor_overlay(ui: &mut egui::Ui, state: &mut GuiState, image_rect: eg
     let has_titles = state.has_titles();
     let handles: Vec<(u8, &str, Rect)> = match state.preview_tab {
         PreviewTab::Main => {
-            let layout =
-                main_layout_with_overrides(template, has_titles, &state.project.menu.layout);
+            let special_active = features::special_features_active(&state.project);
+            let setup_active = features::setup_menu_active(&state.project);
+            let layout = main_layout_full(
+                template,
+                has_titles,
+                special_active,
+                setup_active,
+                &state.project.menu.layout,
+            );
             let mut handles = vec![(0u8, "Play", layout.play), (1u8, "Scenes", layout.scenes)];
             if let Some(titles) = layout.titles {
                 handles.push((2u8, "Titles", titles));
@@ -858,14 +1163,14 @@ fn layout_editor_overlay(ui: &mut egui::Ui, state: &mut GuiState, image_rect: eg
             let scene_count = state
                 .project
                 .titles
-                .get(state.selected())
+                .get(state.selected_feature_index())
                 .map(|title| title.scene_chapters().len())
                 .unwrap_or(0);
             let layout =
                 scenes_layout_with_overrides(template, scene_count, &state.project.menu.layout);
             vec![(3u8, "Back", layout.back)]
         }
-        PreviewTab::Titles => return,
+        PreviewTab::Titles | PreviewTab::SpecialFeatures | PreviewTab::Setup => return,
     };
 
     let scale_x = image_rect.width() / 1920.0;

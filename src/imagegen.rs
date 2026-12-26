@@ -29,8 +29,22 @@ impl Canvas {
     }
 
     pub fn background(path: Option<&Path>) -> Result<Self> {
+        Self::framed_background(path, 1.0, 0.0, 0.0)
+    }
+
+    /// Build the 1920x1080 menu base canvas with deterministic background
+    /// framing (`scale` 0.5..=3.0, normalized pan offsets -1..=1).
+    pub fn framed_background(
+        path: Option<&Path>,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+    ) -> Result<Self> {
         let image = match path {
-            Some(path) => load_cover(path)?,
+            Some(path) => {
+                let source = load_background_source(path)?;
+                framed_background_image(&source, scale, offset_x, offset_y)
+            }
             None => gradient_background(),
         };
         let mut canvas = Self::new(WIDTH, HEIGHT);
@@ -297,21 +311,110 @@ impl Canvas {
     }
 }
 
-fn load_cover(path: &Path) -> Result<RgbaImage> {
+fn load_background_source(path: &Path) -> Result<RgbaImage> {
     let source = image::open(path)
         .with_context(|| format!("could not open background image {}", path.display()))?
         .to_rgba8();
+    Ok(source)
+}
+
+/// Placement of the scaled background image inside the 1920x1080 canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundTransform {
+    pub width: u32,
+    pub height: u32,
+    pub left: i32,
+    pub top: i32,
+}
+
+/// Pure background framing math shared by menu rendering and tests.
+///
+/// `scale == 1.0` is the legacy cover-fit baseline. `offset_x`/`offset_y` are
+/// normalized to `-1.0..=1.0`; positive offsets move the image right/down.
+pub fn background_transform(
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    scale: f32,
+    offset_x: f32,
+    offset_y: f32,
+) -> BackgroundTransform {
+    let src_w = src_w.max(1);
+    let src_h = src_h.max(1);
+    let dst_w = dst_w.max(1);
+    let dst_h = dst_h.max(1);
+    let scale = if scale.is_finite() {
+        scale.clamp(0.5, 3.0)
+    } else {
+        1.0
+    };
+    let offset_x = if offset_x.is_finite() {
+        offset_x.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let offset_y = if offset_y.is_finite() {
+        offset_y.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let cover = (dst_w as f32 / src_w as f32).max(dst_h as f32 / src_h as f32);
+    let effective = cover * scale;
+    let width = ((src_w as f32 * effective).ceil() as u32).max(1);
+    let height = ((src_h as f32 * effective).ceil() as u32).max(1);
+
+    let axis = |size: u32, dst: u32, offset: f32| -> i32 {
+        if size >= dst {
+            let slack = (size - dst) as f32;
+            // offset +1 -> left edge aligned (image shifted right); -1 -> right aligned.
+            -((slack * (1.0 - offset) * 0.5).floor() as i32)
+        } else {
+            let slack = (dst - size) as f32;
+            // Zoomed out: allow panning within the canvas slack only.
+            (slack * (1.0 + offset) * 0.5).floor() as i32
+        }
+    };
+    BackgroundTransform {
+        width,
+        height,
+        left: axis(width, dst_w, offset_x),
+        top: axis(height, dst_h, offset_y),
+    }
+}
+
+/// Apply the cover/zoom/pan transform to a source image, filling any exposed
+/// area with the studio canvas color `#10131A`.
+pub fn framed_background_image(
+    source: &RgbaImage,
+    scale: f32,
+    offset_x: f32,
+    offset_y: f32,
+) -> RgbaImage {
     let (sw, sh) = source.dimensions();
     if sw == 0 || sh == 0 {
-        return Ok(gradient_background());
+        return gradient_background();
     }
-    let scale = (WIDTH as f32 / sw as f32).max(HEIGHT as f32 / sh as f32);
-    let nw = ((sw as f32 * scale).ceil() as u32).max(WIDTH);
-    let nh = ((sh as f32 * scale).ceil() as u32).max(HEIGHT);
-    let resized = image::imageops::resize(&source, nw, nh, image::imageops::FilterType::Lanczos3);
-    let x = (nw - WIDTH) / 2;
-    let y = (nh - HEIGHT) / 2;
-    Ok(image::imageops::crop_imm(&resized, x, y, WIDTH, HEIGHT).to_image())
+    let transform = background_transform(sw, sh, WIDTH, HEIGHT, scale, offset_x, offset_y);
+    let resized = if transform.width == sw && transform.height == sh {
+        source.clone()
+    } else {
+        image::imageops::resize(
+            source,
+            transform.width,
+            transform.height,
+            image::imageops::FilterType::Lanczos3,
+        )
+    };
+    let mut canvas = RgbaImage::from_pixel(WIDTH, HEIGHT, Rgba([0x10, 0x13, 0x1A, 255]));
+    for (sx, sy, pixel) in resized.enumerate_pixels() {
+        let dx = transform.left + sx as i32;
+        let dy = transform.top + sy as i32;
+        if dx >= 0 && dy >= 0 && (dx as u32) < WIDTH && (dy as u32) < HEIGHT {
+            canvas.put_pixel(dx as u32, dy as u32, *pixel);
+        }
+    }
+    canvas
 }
 
 fn gradient_background() -> RgbaImage {
@@ -533,4 +636,76 @@ fn blend(dst: &mut Rgba<u8>, src: [u8; 4]) {
     dst.0[1] = ((src[1] as u32 * sa + dst.0[1] as u32 * inv) / 255) as u8;
     dst.0[2] = ((src[2] as u32 * sa + dst.0[2] as u32 * inv) / 255) as u8;
     dst.0[3] = ((sa + dst.0[3] as u32 * inv / 255).min(255)) as u8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_transform_default_matches_cover_crop() {
+        // 16:9 source at scale 1.0 fills the 1920x1080 canvas exactly.
+        let t = background_transform(1920, 1080, 1920, 1080, 1.0, 0.0, 0.0);
+        assert_eq!(
+            t,
+            BackgroundTransform {
+                width: 1920,
+                height: 1080,
+                left: 0,
+                top: 0
+            }
+        );
+        // A 4:3 source is scaled up to cover and centered with an even crop.
+        let t = background_transform(1440, 1080, 1920, 1080, 1.0, 0.0, 0.0);
+        assert_eq!(t.width, 1920);
+        assert_eq!(t.height, 1440);
+        assert_eq!(t.left, 0);
+        assert_eq!(t.top, -180);
+    }
+
+    #[test]
+    fn background_transform_zoom_and_pan_clamp_to_edges() {
+        let zoomed = background_transform(1920, 1080, 1920, 1080, 2.0, 0.0, 0.0);
+        assert_eq!((zoomed.width, zoomed.height), (3840, 2160));
+        assert_eq!((zoomed.left, zoomed.top), (-960, -540));
+        let right = background_transform(1920, 1080, 1920, 1080, 2.0, 1.0, -1.0);
+        assert_eq!(right.left, 0);
+        assert_eq!(right.top, -1080);
+        let left = background_transform(1920, 1080, 1920, 1080, 2.0, -1.0, 1.0);
+        assert_eq!(left.left, -1920);
+        assert_eq!(left.top, 0);
+        // Out-of-range inputs are clamped.
+        let clamped = background_transform(1920, 1080, 1920, 1080, 99.0, 99.0, -99.0);
+        let expect = background_transform(1920, 1080, 1920, 1080, 3.0, 1.0, -1.0);
+        assert_eq!(clamped, expect);
+        assert!(
+            !background_transform(1920, 1080, 1920, 1080, f32::NAN, f32::NAN, f32::NAN)
+                .width
+                .eq(&0)
+        );
+    }
+
+    #[test]
+    fn background_transform_zoom_out_stays_inside_canvas() {
+        let t = background_transform(1920, 1080, 1920, 1080, 0.5, 0.0, 0.0);
+        assert_eq!((t.width, t.height), (960, 540));
+        assert_eq!((t.left, t.top), (480, 270));
+        let right = background_transform(1920, 1080, 1920, 1080, 0.5, 1.0, 1.0);
+        assert_eq!((right.left, right.top), (960, 540));
+        assert_eq!(right.left + right.width as i32, 1920);
+        assert_eq!(right.top + right.height as i32, 1080);
+        let left = background_transform(1920, 1080, 1920, 1080, 0.5, -1.0, -1.0);
+        assert_eq!((left.left, left.top), (0, 0));
+    }
+
+    #[test]
+    fn framed_image_fills_canvas_and_exposes_canvas_color_when_zoomed_out() {
+        let source = RgbaImage::from_pixel(1920, 1080, Rgba([200, 40, 60, 255]));
+        let full = framed_background_image(&source, 1.0, 0.0, 0.0);
+        assert_eq!(full.dimensions(), (WIDTH, HEIGHT));
+        assert_eq!(full.get_pixel(0, 0).0, [200, 40, 60, 255]);
+        let small = framed_background_image(&source, 0.5, 0.0, 0.0);
+        assert_eq!(small.get_pixel(0, 0).0, [0x10, 0x13, 0x1A, 255]);
+        assert_eq!(small.get_pixel(480, 270).0[0], 200);
+    }
 }

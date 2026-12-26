@@ -38,6 +38,7 @@ cp "$ROOT/samples/fixtures/test.sub.sup" "$WORK/sub.sup"
 cat > "$WORK/project.toml" <<EOF
 name = "Feature Smoke"
 output = "$WORK/out"
+setup_menu = "off"         # keep legacy graph checks; smoke-v04 covers Setup menus
 
 [menu]
 background = "$WORK/background.png"

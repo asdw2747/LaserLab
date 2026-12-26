@@ -1,4 +1,4 @@
-//! LaserLab v0.3.0 studio workstation UI.
+//! LaserLab v0.4.0 "Rarity" studio workstation UI.
 //!
 //! Presentation is split into focused modules while the backend modules remain
 //! untouched: toolbar, disc/title navigator, live preview monitor, scenes &
@@ -6,6 +6,7 @@
 
 pub mod dock;
 pub mod inspector;
+pub mod modal;
 pub mod preview;
 pub mod sidebar;
 pub mod theme;
@@ -22,10 +23,12 @@ pub(crate) fn show(root: &mut eframe::egui::Ui, state: &mut GuiState) {
     dock::show_panel(root, state);
     sidebar::show_panel(root, state);
     inspector::show_panel(root, state);
+    let ctx = root.ctx().clone();
     eframe::egui::CentralPanel::default()
         .frame(theme::center_frame())
         .show(root, |ui| {
             preview::show(ui, state);
             timeline::show(ui, state);
         });
+    modal::show(&ctx, state);
 }

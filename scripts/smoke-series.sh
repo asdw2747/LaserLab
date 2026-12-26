@@ -31,6 +31,7 @@ cat > "$WORK/project.toml" <<EOF
 name = "Series Smoke"
 output = "$WORK/out"
 disc_mode = "series"
+setup_menu = "off"         # keep legacy GPR0/graph checks; smoke-v04 covers Setup
 
 [series]
 series_title = "Smoke Show"

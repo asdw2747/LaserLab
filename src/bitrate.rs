@@ -484,6 +484,8 @@ mod tests {
             encoding: Default::default(),
             disc_mode: Default::default(),
             series: None,
+            special_features: false,
+            setup_menu: crate::project::SetupMenuMode::Auto,
             titles: vec![first, second],
         };
         let infos = vec![
@@ -672,6 +674,8 @@ mod tests {
             encoding: Default::default(),
             disc_mode: DiscMode::Series,
             series: Some(SeriesConfig::new("Show")),
+            special_features: false,
+            setup_menu: crate::project::SetupMenuMode::Auto,
             titles,
         };
 
@@ -704,5 +708,55 @@ mod tests {
             calculate_smart_bitrate_from_budgets(DiscSize::Bd25, &[budget(7200.0, 640_000)])
                 .unwrap();
         assert!(estimate.video_bitrate < first_only.video_bitrate);
+    }
+
+    #[test]
+    fn special_feature_clips_count_toward_smart_bitrate() {
+        use crate::project::{
+            AudioCodec, AudioMode, AudioTrackConfig, ClipKind, DiscMode, Project, SetupMenuMode,
+            TitleConfig,
+        };
+        let mut title = TitleConfig::new("Feature", "feature.mp4");
+        title.audio.push(AudioTrackConfig {
+            source: 0,
+            language: "eng".to_string(),
+            bitrate: Some(640_000),
+            mode: AudioMode::Encode,
+            codec: AudioCodec::Ac3,
+        });
+        let mut bonus = TitleConfig::new("Behind the Scenes", "bonus.mp4");
+        bonus.kind = ClipKind::SpecialFeature;
+        bonus.audio.push(AudioTrackConfig {
+            source: 0,
+            language: "eng".to_string(),
+            bitrate: Some(192_000),
+            mode: AudioMode::Encode,
+            codec: AudioCodec::Ac3,
+        });
+        let project = Project {
+            name: "Feature + bonus".to_string(),
+            output: "/tmp/out".into(),
+            menu: Default::default(),
+            encoding: Default::default(),
+            disc_mode: DiscMode::Movie,
+            series: None,
+            special_features: true,
+            setup_menu: SetupMenuMode::Auto,
+            titles: vec![title, bonus],
+        };
+        let infos = vec![
+            Some(test_info(7200.0, vec![test_stream("ac3", 6, None)])),
+            Some(test_info(1800.0, vec![test_stream("ac3", 2, None)])),
+        ];
+        let budgets = project_budgets(&project, &infos).unwrap();
+        assert_eq!(budgets.len(), 2);
+        assert_eq!(budgets[0].duration + budgets[1].duration, 9000.0);
+        let estimate = calculate_smart_bitrate(&project, &infos).unwrap();
+        assert_eq!(estimate.total_duration, 9000.0);
+        assert_eq!(estimate.audio_track_count, 2);
+        let feature_only =
+            calculate_smart_bitrate_from_budgets(DiscSize::Bd25, &[budget(7200.0, 640_000)])
+                .unwrap();
+        assert!(estimate.video_bitrate < feature_only.video_bitrate);
     }
 }

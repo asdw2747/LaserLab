@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod bitrate;
 pub mod build;
+pub mod features;
 pub mod gui;
 pub mod hdmv;
 pub mod ig;

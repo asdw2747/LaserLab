@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::gui::GuiState;
-use crate::project::TitleConfig;
+use crate::project::{ClipKind, TitleConfig};
 use crate::scenes::{self, MAX_SCENES};
 use crate::ui::preview::SceneThumbCache;
 use crate::ui::{theme, widgets};
@@ -37,6 +37,10 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
         let Some(title) = project.titles.get_mut(idx) else {
             return;
         };
+        if title.kind == ClipKind::SpecialFeature {
+            special_feature_deck(ui, state);
+            return;
+        }
         scene_editor(
             ui,
             title,
@@ -49,6 +53,52 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
     if changed {
         state.notify_title_edited(ui.ctx(), false);
     }
+}
+
+fn special_feature_deck(ui: &mut egui::Ui, state: &GuiState) {
+    let idx = state.selected();
+    let runtime = state
+        .media_infos
+        .get(idx)
+        .and_then(|info| info.as_ref())
+        .map(|info| util::fmt_time(info.duration));
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Special Feature Clip")
+                .size(13.5)
+                .strong()
+                .color(theme::TEXT),
+        );
+        widgets::badge(ui, "Bonus", widgets::Tone::Violet);
+        if let Some(runtime) = runtime {
+            widgets::badge(ui, &runtime, widgets::Tone::Neutral);
+        }
+    });
+    ui.add_space(4.0);
+    let width = ui.available_width().max(220.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 96.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::INSET);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        Stroke::new(1.0, theme::HAIRLINE),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center() - vec2(0.0, 12.0),
+        Align2::CENTER_CENTER,
+        "Bonus clips play directly from the Special Features menu",
+        FontId::proportional(12.0),
+        theme::TEXT,
+    );
+    painter.text(
+        rect.center() + vec2(0.0, 10.0),
+        Align2::CENTER_CENTER,
+        "Scene markers and chapter submenus are authored only for main features/episodes.",
+        FontId::proportional(10.5),
+        theme::MUTED,
+    );
 }
 
 fn timeline_bounds(rect: egui::Rect) -> (f32, f32) {

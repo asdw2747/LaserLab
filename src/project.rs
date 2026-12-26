@@ -11,6 +11,7 @@ use crate::util::parse_fps;
 
 pub const MAX_TITLES: usize = 9;
 pub const MAX_SERIES_EPISODES: usize = 24;
+pub const MAX_SPECIAL_FEATURES: usize = 12;
 pub const MAX_AUDIO_TRACKS: usize = 8;
 pub const MAX_SUBTITLE_TRACKS: usize = 8;
 
@@ -114,6 +115,77 @@ impl DiscMode {
     }
 }
 
+/// Whether a `[[titles]]` clip is a main feature/episode or a bonus clip
+/// reachable from the Special Features menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipKind {
+    #[default]
+    Feature,
+    SpecialFeature,
+}
+
+impl ClipKind {
+    pub fn is_feature(&self) -> bool {
+        matches!(self, Self::Feature)
+    }
+
+    pub fn is_special_feature(&self) -> bool {
+        matches!(self, Self::SpecialFeature)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Feature => "feature",
+            Self::SpecialFeature => "special_feature",
+        }
+    }
+}
+
+/// Disc-level Audio & Subtitles setup menu policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupMenuMode {
+    /// Include the setup screen when any main feature/episode has more than
+    /// one audio track or at least one subtitle track.
+    #[default]
+    Auto,
+    /// Always include the setup screen.
+    On,
+    /// Never include the setup screen.
+    Off,
+}
+
+impl SetupMenuMode {
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn default_bg_scale() -> f32 {
+    1.0
+}
+
+fn is_default_bg_scale(value: &f32) -> bool {
+    (*value - 1.0).abs() < f32::EPSILON
+}
+
+fn is_default_offset(value: &f32) -> bool {
+    value.abs() < f32::EPSILON
+}
+
 fn default_episodes_per_page() -> usize {
     4
 }
@@ -166,6 +238,13 @@ pub struct Project {
     pub disc_mode: DiscMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<SeriesConfig>,
+    /// Author a Special Features menu when bonus clips are marked with
+    /// `kind = "special_feature"`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub special_features: bool,
+    /// Interactive Audio & Subtitles setup screen policy.
+    #[serde(default, skip_serializing_if = "SetupMenuMode::is_auto")]
+    pub setup_menu: SetupMenuMode,
     #[serde(default)]
     pub titles: Vec<TitleConfig>,
 }
@@ -190,6 +269,9 @@ pub struct TitleConfig {
     pub episode_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synopsis: Option<String>,
+    /// Main feature/episode (default) or Special Features bonus clip.
+    #[serde(default, skip_serializing_if = "ClipKind::is_feature")]
+    pub kind: ClipKind,
 }
 
 impl TitleConfig {
@@ -206,6 +288,7 @@ impl TitleConfig {
             episode_number: None,
             episode_title: None,
             synopsis: None,
+            kind: ClipKind::Feature,
         }
     }
 
@@ -262,13 +345,15 @@ impl TitleConfig {
         }
     }
 
-    pub fn menu_heading(&self, project: &Project, index: usize) -> String {
+    pub fn menu_heading(&self, project: &Project, _index: usize) -> String {
         if let Some(title) = &self.menu_title {
             if !title.is_empty() {
                 return title.clone();
             }
         }
-        if index == 0 && project.titles.len() == 1 {
+        // Special-feature bonus clips do not count as extra main titles, so a
+        // single main feature still uses the project-level menu heading.
+        if self.kind == ClipKind::Feature && project.feature_count() == 1 {
             if let Some(title) = &project.menu.title {
                 if !title.is_empty() {
                     return title.clone();
@@ -278,11 +363,11 @@ impl TitleConfig {
         self.name.clone()
     }
 
-    pub fn menu_subtitle(&self, project: &Project, index: usize) -> String {
+    pub fn menu_subtitle(&self, project: &Project, _index: usize) -> String {
         if let Some(subtitle) = &self.menu_subtitle {
             return subtitle.clone();
         }
-        if index == 0 && project.titles.len() == 1 {
+        if self.kind == ClipKind::Feature && project.feature_count() == 1 {
             return project.menu.subtitle.clone().unwrap_or_default();
         }
         String::new()
@@ -484,6 +569,18 @@ pub struct MenuConfig {
     /// Optional custom button positions (1080p logical coordinates).
     #[serde(default)]
     pub layout: MenuLayoutOverrides,
+    /// Background framing zoom (1.0 = cover fit, 0.5..=3.0).
+    #[serde(
+        default = "default_bg_scale",
+        skip_serializing_if = "is_default_bg_scale"
+    )]
+    pub bg_scale: f32,
+    /// Normalized horizontal background pan (-1.0..=1.0).
+    #[serde(default, skip_serializing_if = "is_default_offset")]
+    pub bg_offset_x: f32,
+    /// Normalized vertical background pan (-1.0..=1.0).
+    #[serde(default, skip_serializing_if = "is_default_offset")]
+    pub bg_offset_y: f32,
 }
 
 impl MenuConfig {
@@ -502,6 +599,15 @@ impl MenuConfig {
             if radius > 40 {
                 bail!("menu button_radius must be between 0 and 40");
             }
+        }
+        if !self.bg_scale.is_finite() || !(0.5..=3.0).contains(&self.bg_scale) {
+            bail!("menu bg_scale must be between 0.5 and 3.0");
+        }
+        if !self.bg_offset_x.is_finite() || !(-1.0..=1.0).contains(&self.bg_offset_x) {
+            bail!("menu bg_offset_x must be between -1.0 and 1.0");
+        }
+        if !self.bg_offset_y.is_finite() || !(-1.0..=1.0).contains(&self.bg_offset_y) {
+            bail!("menu bg_offset_y must be between -1.0 and 1.0");
         }
         for (name, rect) in [
             ("play", self.layout.play),
@@ -540,6 +646,9 @@ impl Default for MenuConfig {
             heading_scale: None,
             button_radius: None,
             layout: MenuLayoutOverrides::default(),
+            bg_scale: 1.0,
+            bg_offset_x: 0.0,
+            bg_offset_y: 0.0,
         }
     }
 }
@@ -666,6 +775,10 @@ struct ProjectRaw {
     #[serde(default)]
     series: Option<SeriesConfig>,
     #[serde(default)]
+    special_features: bool,
+    #[serde(default)]
+    setup_menu: SetupMenuMode,
+    #[serde(default)]
     titles: Vec<TitleConfig>,
     #[serde(default)]
     video: Option<PathBuf>,
@@ -686,6 +799,8 @@ impl Project {
             encoding: EncodingConfig::from_raw(raw.encoding),
             disc_mode: raw.disc_mode,
             series: raw.series,
+            special_features: raw.special_features,
+            setup_menu: raw.setup_menu,
             titles: raw.titles,
         };
         if project.titles.is_empty() {
@@ -709,6 +824,7 @@ impl Project {
                 episode_number: None,
                 episode_title: None,
                 synopsis: None,
+                kind: ClipKind::Feature,
             });
         }
         project.normalize(path.parent().unwrap_or_else(|| Path::new(".")))?;
@@ -794,21 +910,36 @@ impl Project {
         Ok(())
     }
 
+    pub fn feature_count(&self) -> usize {
+        self.titles
+            .iter()
+            .filter(|title| title.kind == ClipKind::Feature)
+            .count()
+    }
+
+    pub fn special_feature_count(&self) -> usize {
+        self.titles
+            .iter()
+            .filter(|title| title.kind == ClipKind::SpecialFeature)
+            .count()
+    }
+
     pub fn validate_disc_mode(&self) -> Result<()> {
+        let features = self.feature_count();
+        let specials = self.special_feature_count();
+        if features == 0 {
+            bail!("the project needs at least one main feature/episode (kind = \"feature\")");
+        }
         match self.disc_mode {
             DiscMode::Movie => {
-                if self.titles.len() > MAX_TITLES {
-                    bail!(
-                        "movie mode supports at most {MAX_TITLES} titles; got {}",
-                        self.titles.len()
-                    );
+                if features > MAX_TITLES {
+                    bail!("movie mode supports at most {MAX_TITLES} main features; got {features}");
                 }
             }
             DiscMode::Series => {
-                if self.titles.len() > MAX_SERIES_EPISODES {
+                if features > MAX_SERIES_EPISODES {
                     bail!(
-                        "series mode supports at most {MAX_SERIES_EPISODES} episodes; got {}",
-                        self.titles.len()
+                        "series mode supports at most {MAX_SERIES_EPISODES} episodes; got {features}"
                     );
                 }
                 let Some(series) = &self.series else {
@@ -824,6 +955,16 @@ impl Project {
                     );
                 }
             }
+        }
+        if specials > MAX_SPECIAL_FEATURES {
+            bail!(
+                "at most {MAX_SPECIAL_FEATURES} special feature clips are supported; got {specials}"
+            );
+        }
+        if specials > 0 && !self.special_features {
+            bail!(
+                "{specials} clip(s) are marked kind = \"special_feature\" but special_features is false; enable Special Features or change their clip type"
+            );
         }
         Ok(())
     }
@@ -1015,6 +1156,9 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             heading_scale: None,
             button_radius: None,
             layout: MenuLayoutOverrides::default(),
+            bg_scale: 1.0,
+            bg_offset_x: 0.0,
+            bg_offset_y: 0.0,
         },
         encoding: EncodingConfig {
             fps: Some("24000/1001".to_string()),
@@ -1027,6 +1171,8 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
         },
         disc_mode: DiscMode::Movie,
         series: None,
+        special_features: false,
+        setup_menu: SetupMenuMode::Auto,
         titles: vec![TitleConfig {
             name: "My Blu-ray".to_string(),
             video: PathBuf::from("feature.mp4"),
@@ -1038,6 +1184,7 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             episode_number: None,
             episode_title: None,
             synopsis: None,
+            kind: ClipKind::Feature,
         }],
     };
     let path = dir.join("project.toml");
@@ -1057,6 +1204,8 @@ mod tests {
             output: PathBuf::from("out"),
             disc_mode: DiscMode::Movie,
             series: None,
+            special_features: false,
+            setup_menu: SetupMenuMode::Auto,
             titles: vec![title],
             menu: MenuConfig::default(),
             encoding: EncodingConfig::default(),
@@ -1276,6 +1425,115 @@ episode_number = 7
         assert!(!text.contains("episode_number"));
         assert!(!text.contains("episode_title"));
         assert!(!text.contains("synopsis"));
+        assert!(!text.contains("special_features"));
+        assert!(!text.contains("setup_menu"));
+        assert!(!text.contains("bg_scale"));
+        assert!(!text.contains("kind ="));
+    }
+
+    #[test]
+    fn single_main_feature_with_specials_uses_project_menu_text() {
+        let mut p = project(vec![0.0]);
+        p.menu.title = Some("Feature Presentation".to_string());
+        p.menu.subtitle = Some("With special features".to_string());
+        p.titles[0].menu_title = None;
+        p.titles[0].menu_subtitle = None;
+        let mut bonus = TitleConfig::new("Bloopers", "bonus.mp4");
+        bonus.kind = ClipKind::SpecialFeature;
+        bonus.menu_title = None;
+        bonus.menu_subtitle = None;
+        p.titles.push(bonus);
+        p.special_features = true;
+        assert_eq!(p.feature_count(), 1);
+        assert_eq!(p.title_heading(0), "Feature Presentation");
+        assert_eq!(p.title_subtitle(0), "With special features");
+        assert_eq!(p.title_heading(1), "Bloopers");
+        assert_eq!(p.title_subtitle(1), "");
+    }
+
+    #[test]
+    fn v04_background_framing_defaults_validate_and_round_trip() {
+        let mut p = project(vec![0.0]);
+        assert_eq!(p.menu.bg_scale, 1.0);
+        assert_eq!(p.menu.bg_offset_x, 0.0);
+        assert_eq!(p.menu.bg_offset_y, 0.0);
+        p.menu.bg_scale = 1.75;
+        p.menu.bg_offset_x = -0.5;
+        p.menu.bg_offset_y = 0.25;
+        p.menu.validate_branding().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.toml");
+        p.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("bg_scale = 1.75"));
+        assert!(text.contains("bg_offset_x = -0.5"));
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.menu.bg_scale, 1.75);
+        assert_eq!(loaded.menu.bg_offset_x, -0.5);
+        assert_eq!(loaded.menu.bg_offset_y, 0.25);
+
+        for (scale, ox, oy) in [
+            (0.49, 0.0, 0.0),
+            (3.01, 0.0, 0.0),
+            (f32::NAN, 0.0, 0.0),
+            (1.0, 1.01, 0.0),
+            (1.0, 0.0, -1.01),
+            (1.0, f32::NAN, 0.0),
+        ] {
+            p.menu.bg_scale = scale;
+            p.menu.bg_offset_x = ox;
+            p.menu.bg_offset_y = oy;
+            assert!(p.menu.validate_branding().is_err(), "{scale} {ox} {oy}");
+        }
+    }
+
+    #[test]
+    fn v04_special_features_setup_and_clip_kinds_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(vec![0.0]);
+        let mut bonus = TitleConfig::new("Bloopers", "bloopers.mp4");
+        bonus.kind = ClipKind::SpecialFeature;
+        p.titles.push(bonus);
+        assert_eq!(p.feature_count(), 1);
+        assert_eq!(p.special_feature_count(), 1);
+        // Marking clips as special features requires the disc toggle.
+        assert!(p.validate_disc_mode().is_err());
+        p.special_features = true;
+        p.setup_menu = SetupMenuMode::On;
+        p.validate_disc_mode().unwrap();
+        let path = dir.path().join("project.toml");
+        p.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("special_features = true"));
+        assert!(text.contains("setup_menu = \"on\""));
+        assert!(text.contains("kind = \"special_feature\""));
+        let loaded = Project::load(&path).unwrap();
+        assert!(loaded.special_features);
+        assert_eq!(loaded.setup_menu, SetupMenuMode::On);
+        assert_eq!(loaded.titles[1].kind, ClipKind::SpecialFeature);
+        assert_eq!(loaded.titles[0].kind, ClipKind::Feature);
+        assert_eq!(loaded.feature_count(), 1);
+        assert_eq!(loaded.special_feature_count(), 1);
+
+        // Defaults for a fresh legacy-shaped project.
+        let legacy = project(vec![0.0]);
+        assert!(!legacy.special_features);
+        assert_eq!(legacy.setup_menu, SetupMenuMode::Auto);
+        assert_eq!(legacy.titles[0].kind, ClipKind::Feature);
+
+        // More than MAX_SPECIAL_FEATURES bonus clips is rejected.
+        let mut many = project(vec![0.0]);
+        many.special_features = true;
+        for i in 0..=MAX_SPECIAL_FEATURES {
+            let mut clip = TitleConfig::new(format!("Bonus {i}"), format!("bonus{i}.mp4"));
+            clip.kind = ClipKind::SpecialFeature;
+            many.titles.push(clip);
+        }
+        assert!(many.validate_disc_mode().is_err());
+        // Removing the only main feature is rejected even with bonus clips.
+        let mut no_feature = p.clone();
+        no_feature.titles[0].kind = ClipKind::SpecialFeature;
+        assert!(no_feature.validate_disc_mode().is_err());
     }
 
     fn load_encoding_snippet(encoding_body: &str) -> EncodingConfig {

@@ -1,3 +1,4 @@
+use anyhow::Result;
 use image::{RgbaImage, imageops};
 
 use crate::imagegen::{Canvas, rounded_rect};
@@ -14,6 +15,13 @@ pub struct SeriesMenuIds {
     pub pages: Vec<u16>,
     pub details: Vec<Option<u16>>,
     pub scene_grids: Vec<Option<u16>>,
+    /// Playback playlists for Special Features bonus clips (appended after
+    /// regular menus when present).
+    pub special_playback: Vec<u16>,
+    /// Paginated Special Features menu playlists (4 clips per page).
+    pub special_pages: Vec<u16>,
+    /// Optional Audio & Subtitles setup playlist.
+    pub setup_menu: Option<u16>,
     pub total_playlists: u16,
 }
 
@@ -37,6 +45,17 @@ pub fn allocate_series_ids(
     episode_submenus: bool,
     has_scenes: &[bool],
 ) -> SeriesMenuIds {
+    allocate_series_ids_full(episode_count, pages, episode_submenus, has_scenes, 0, false)
+}
+
+pub fn allocate_series_ids_full(
+    episode_count: usize,
+    pages: usize,
+    episode_submenus: bool,
+    has_scenes: &[bool],
+    special_count: usize,
+    has_setup: bool,
+) -> SeriesMenuIds {
     let mut next = 1u16;
     let mut alloc = || {
         let id = next;
@@ -58,12 +77,24 @@ pub fn allocate_series_ids(
             }
         }
     }
+    // v0.4.0 extras are appended so legacy series allocations stay identical.
+    let special_playback: Vec<u16> = (0..special_count).map(|_| alloc()).collect();
+    let special_page_count = if special_count == 0 {
+        0
+    } else {
+        special_count.div_ceil(crate::features::SPECIAL_FEATURES_PER_PAGE)
+    };
+    let special_pages: Vec<u16> = (0..special_page_count).map(|_| alloc()).collect();
+    let setup_menu = has_setup.then(&mut alloc);
     SeriesMenuIds {
         episodes,
         series_main,
         pages,
         details,
         scene_grids,
+        special_playback,
+        special_pages,
+        setup_menu,
         total_playlists: next.saturating_sub(1),
     }
 }
@@ -313,10 +344,11 @@ pub fn episode_code_title(project: &Project, index: usize) -> String {
     let Some(title) = project.titles.get(index) else {
         return String::new();
     };
+    let ordinal = crate::features::feature_ordinal(project, index);
     format!(
         "E{:02} · {}",
-        title.display_episode_number(index),
-        title.display_episode_title(index)
+        title.display_episode_number(ordinal),
+        title.display_episode_title(ordinal)
     )
 }
 
@@ -630,5 +662,205 @@ mod tests {
     fn runtime_formatting_uses_total_minutes() {
         assert_eq!(format_runtime(65.2), "01:05");
         assert_eq!(format_runtime(3725.0), "62:05");
+    }
+}
+
+/// Build the shared 1920x1080 menu base canvas, applying the project's
+/// background framing (`bg_scale`, `bg_offset_x`, `bg_offset_y`) before the
+/// template paints `background_dim` and foreground artwork.
+pub fn base_canvas(project: &Project) -> Result<Canvas> {
+    Canvas::framed_background(
+        project.menu.background.as_deref(),
+        project.menu.bg_scale,
+        project.menu.bg_offset_x,
+        project.menu.bg_offset_y,
+    )
+}
+
+/// Background for a Special Features clip grid page.
+pub fn special_features_background(
+    theme: MenuTheme,
+    base: &Canvas,
+    page: usize,
+    pages: usize,
+) -> Canvas {
+    let mut parts = vec!["Bonus clips".to_string()];
+    if pages > 1 {
+        parts.push(format!("Page {}/{}", page + 1, pages));
+    }
+    paint_scenes_background(theme, base, "Special Features", &parts.join(" · "))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupButtonKind {
+    Audio(usize),
+    Subtitle(usize),
+    Back,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupGeometry {
+    pub buttons: Vec<(SetupButtonKind, Rect)>,
+    pub audio_label: (i32, i32),
+    pub subtitle_label: (i32, i32),
+    pub navs: Vec<[Option<usize>; 4]>,
+}
+
+/// Deterministic Setup-menu button grid. `audio_count` is the number of audio
+/// buttons; `subtitle_count` includes the leading `Subtitles Off` button.
+pub fn setup_menu_geometry(audio_count: usize, subtitle_count: usize) -> SetupGeometry {
+    const REGION_X: i32 = 140;
+    const REGION_W: i32 = 1640;
+    const H: i32 = 62;
+    const GAP_X: i32 = 16;
+    const GAP_Y: i32 = 14;
+    let audio_count = audio_count.max(1);
+    let subtitle_count = subtitle_count.max(1);
+    let cols_for = |n: usize| if n >= 4 { 4 } else { n.max(1) };
+    let width_for = |cols: usize| match cols {
+        1 => 520,
+        2 => 420,
+        3 => 400,
+        _ => 380,
+    };
+    let grid = |kind: &dyn Fn(usize) -> SetupButtonKind, count: usize, y0: i32| {
+        let cols = cols_for(count);
+        let w = width_for(cols);
+        let rows = count.div_ceil(cols);
+        let total_w = cols as i32 * w + (cols as i32 - 1) * GAP_X;
+        let x0 = REGION_X + (REGION_W - total_w) / 2;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let row = i / cols;
+            let col = i % cols;
+            out.push((
+                kind(i),
+                Rect::new(
+                    x0 + col as i32 * (w + GAP_X),
+                    y0 + row as i32 * (H + GAP_Y),
+                    w as u32,
+                    H as u32,
+                ),
+            ));
+        }
+        (out, x0, rows as i32)
+    };
+
+    let audio_y0 = 240;
+    let (audio_buttons, audio_x0, audio_rows) =
+        grid(&SetupButtonKind::Audio, audio_count, audio_y0);
+    let audio_bottom = audio_y0 + audio_rows * (H + GAP_Y) - GAP_Y;
+    let subtitle_y0 = audio_bottom + 84;
+    let (subtitle_buttons, subtitle_x0, subtitle_rows) =
+        grid(&SetupButtonKind::Subtitle, subtitle_count, subtitle_y0);
+    let subtitle_bottom = subtitle_y0 + subtitle_rows * (H + GAP_Y) - GAP_Y;
+
+    let mut buttons = audio_buttons;
+    buttons.extend(subtitle_buttons);
+    let back_y = (subtitle_bottom + 64).clamp(760, 900).min(986);
+    buttons.push((
+        SetupButtonKind::Back,
+        Rect::new((1920 - 420) / 2, back_y, 420, 68),
+    ));
+    let rects: Vec<Rect> = buttons.iter().map(|(_, rect)| *rect).collect();
+    let navs = template::rect_navs(&rects);
+    SetupGeometry {
+        buttons,
+        audio_label: (audio_x0, audio_y0 - 38),
+        subtitle_label: (subtitle_x0, subtitle_y0 - 38),
+        navs,
+    }
+}
+
+/// Background canvas for the Audio & Subtitles setup page, including baked-in
+/// section labels for the audio and subtitle button grids.
+pub fn setup_menu_background(
+    theme: MenuTheme,
+    base: &Canvas,
+    audio_count: usize,
+    subtitle_count: usize,
+) -> Canvas {
+    let geometry = setup_menu_geometry(audio_count, subtitle_count);
+    let mut canvas = paint_scenes_background(
+        theme,
+        base,
+        "Audio & Subtitles",
+        "Choose audio and subtitle streams · selections stay active",
+    );
+    let accent = theme
+        .accent
+        .unwrap_or_else(|| template::default_accent(theme.template));
+    let label_color = [
+        accent[0].saturating_add(90),
+        accent[1].saturating_add(90),
+        accent[2].saturating_add(90),
+        255,
+    ];
+    canvas.draw_text(
+        "AUDIO",
+        geometry.audio_label.0,
+        geometry.audio_label.1,
+        600,
+        20.0,
+        label_color,
+        true,
+        false,
+    );
+    canvas.draw_text(
+        "SUBTITLES",
+        geometry.subtitle_label.0,
+        geometry.subtitle_label.1,
+        600,
+        20.0,
+        label_color,
+        true,
+        false,
+    );
+    canvas
+}
+
+#[cfg(test)]
+mod setup_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn setup_geometry_fits_frame_and_wires_navigation() {
+        for audio in [1usize, 2, 4, 8] {
+            for subtitle_buttons in [1usize, 2, 5, 9] {
+                let g = setup_menu_geometry(audio, subtitle_buttons);
+                assert_eq!(g.buttons.len(), audio + subtitle_buttons + 1);
+                let mut rects = Vec::new();
+                for (i, (kind, rect)) in g.buttons.iter().enumerate() {
+                    assert!(rect.x as u32 + rect.w as u32 <= 1920, "{kind:?} {rect:?}");
+                    assert!(rect.y as u32 + rect.h as u32 <= 1080, "{kind:?} {rect:?}");
+                    rects.push(*rect);
+                    if i == audio - 1 {
+                        assert!(matches!(kind, SetupButtonKind::Audio(_)));
+                    }
+                    if i == audio + subtitle_buttons {
+                        assert!(matches!(kind, SetupButtonKind::Back));
+                    }
+                }
+                for (i, r) in rects.iter().enumerate() {
+                    for (j, other) in rects.iter().enumerate().skip(i + 1) {
+                        let disjoint = r.x as i32 + r.w as i32 <= other.x as i32
+                            || other.x as i32 + other.w as i32 <= r.x as i32
+                            || r.y as i32 + r.h as i32 <= other.y as i32
+                            || other.y as i32 + other.h as i32 <= r.y as i32;
+                        assert!(disjoint, "setup buttons overlap: {i} {j}");
+                    }
+                }
+                assert_eq!(g.navs.len(), g.buttons.len());
+                for nav in &g.navs {
+                    for target in nav.iter().flatten() {
+                        assert!(*target < g.buttons.len());
+                    }
+                }
+            }
+        }
+        // The Back button is always at least reachable from the last row.
+        let g = setup_menu_geometry(2, 3);
+        let back = g.buttons.len() - 1;
+        assert!(g.navs.iter().any(|nav| nav.contains(&Some(back))));
     }
 }

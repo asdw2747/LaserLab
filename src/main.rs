@@ -144,11 +144,35 @@ fn run() -> Result<()> {
             for (i, title) in project.titles.iter().enumerate() {
                 let info = media::probe(&title.video)?;
                 if project.disc_mode == DiscMode::Series {
+                    let ordinal = laserlab::features::feature_ordinal(&project, i);
+                    let prefix = if title.kind == laserlab::project::ClipKind::SpecialFeature {
+                        "special feature".to_string()
+                    } else {
+                        format!("episode {}", ordinal + 1)
+                    };
                     println!(
-                        "episode {}: E{:02} · {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
-                        i + 1,
-                        title.display_episode_number(i),
-                        title.display_episode_title(i),
+                        "{}: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
+                        prefix,
+                        if title.kind == laserlab::project::ClipKind::SpecialFeature {
+                            title.name.clone()
+                        } else {
+                            format!(
+                                "E{:02} · {}",
+                                title.display_episode_number(ordinal),
+                                title.display_episode_title(ordinal)
+                            )
+                        },
+                        info.width,
+                        info.height,
+                        info.fps.0 as f64 / info.fps.1 as f64,
+                        info.duration,
+                        title.audio.len(),
+                        title.subtitles.len()
+                    );
+                } else if title.kind == laserlab::project::ClipKind::SpecialFeature {
+                    println!(
+                        "special feature: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
+                        title.name,
                         info.width,
                         info.height,
                         info.fps.0 as f64 / info.fps.1 as f64,
@@ -157,9 +181,10 @@ fn run() -> Result<()> {
                         title.subtitles.len()
                     );
                 } else {
+                    let ordinal = laserlab::features::feature_ordinal(&project, i);
                     println!(
                         "title {}: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
-                        i + 1,
+                        ordinal + 1,
                         title.name,
                         info.width,
                         info.height,

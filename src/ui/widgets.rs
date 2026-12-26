@@ -102,8 +102,8 @@ pub fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).size(11.0).color(theme::MUTED));
 }
 
-pub fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(10.5).color(theme::MUTED));
+pub fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text.into()).size(10.5).color(theme::MUTED));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

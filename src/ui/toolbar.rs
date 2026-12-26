@@ -21,11 +21,7 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
         let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(6), theme::TWILIGHT_COBALT);
-        painter.circle_filled(
-            rect.left_top() + vec2(6.0, 6.0),
-            3.0,
-            theme::DJ_PON3_CYAN,
-        );
+        painter.circle_filled(rect.left_top() + vec2(6.0, 6.0), 3.0, theme::DJ_PON3_CYAN);
         painter.text(
             rect.center() + vec2(1.0, 1.0),
             egui::Align2::CENTER_CENTER,
@@ -40,12 +36,42 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
                 .color(theme::TEXT),
         );
 
-        // Clickable release-codename pill with a tiny studio easter egg.
+        // Clickable release-codename pill: left-click cycles studio quotes;
+        // right-click or double-click opens the Release Codenames timeline.
+        // Hovering shows the quote and a clickable timeline link.
         let quote = state.easter_egg_hover_quote();
-        let pill = widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Cyan).on_hover_text(format!(
-            "{quote}\n\nClick to cycle a tiny studio quote. LaserLab is an early-preview project."
-        ));
-        if pill.clicked() {
+        let pill = widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Cyan);
+        let pill = if state.codename_modal_open {
+            pill
+        } else {
+            pill.on_hover_ui(|ui| {
+                ui.set_max_width(330.0);
+                ui.label(RichText::new(quote.clone()).color(theme::TEXT));
+                ui.label(
+                    RichText::new(
+                        "Click: next studio quote · Double-click or right-click: Codename Timeline",
+                    )
+                    .size(10.5)
+                    .color(theme::MUTED),
+                );
+                if widgets::compact_button(
+                    ui,
+                    "Codename Timeline",
+                    widgets::ButtonKind::Secondary,
+                    true,
+                )
+                .on_hover_text(
+                    "Show the full release-codename roadmap, including past and upcoming names",
+                )
+                .clicked()
+                {
+                    state.codename_modal_open = true;
+                }
+            })
+        };
+        if pill.secondary_clicked() || pill.double_clicked() {
+            state.codename_modal_open = true;
+        } else if pill.clicked() {
             state.cycle_easter_egg(ui.ctx());
         }
 
@@ -86,34 +112,37 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
         let recent_menu = state.recent_projects.clone();
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = vec2(7.0, 3.0);
-            ui.menu_button(RichText::new("Recent").size(11.5).color(theme::TEXT), |ui| {
-                let mut chosen = None;
-                let existing: Vec<std::path::PathBuf> = recent_menu
-                    .iter()
-                    .filter(|path| path.is_file())
-                    .cloned()
-                    .collect();
-                if existing.is_empty() {
-                    ui.weak("No recent projects");
-                }
-                for path in existing {
-                    let label = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path.display().to_string());
-                    if ui
-                        .button(label)
-                        .on_hover_text(path.display().to_string())
-                        .clicked()
-                    {
-                        chosen = Some(path);
-                        ui.close();
+            ui.menu_button(
+                RichText::new("Recent").size(11.5).color(theme::TEXT),
+                |ui| {
+                    let mut chosen = None;
+                    let existing: Vec<std::path::PathBuf> = recent_menu
+                        .iter()
+                        .filter(|path| path.is_file())
+                        .cloned()
+                        .collect();
+                    if existing.is_empty() {
+                        ui.weak("No recent projects");
                     }
-                }
-                if let Some(path) = chosen {
-                    state.action_open_recent(path);
-                }
-            });
+                    for path in existing {
+                        let label = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string());
+                        if ui
+                            .button(label)
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            chosen = Some(path);
+                            ui.close();
+                        }
+                    }
+                    if let Some(path) = chosen {
+                        state.action_open_recent(path);
+                    }
+                },
+            );
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -124,12 +153,10 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
             let blockers = state.build_blockers();
             widgets::readiness_pill(ui, state.building, &blockers);
             if state.dirty && state.last_autosave.is_some() {
-                ui.label(
-                    RichText::new("(autosaved)")
-                        .size(10.5)
-                        .color(theme::MUTED),
-                )
-                .on_hover_text("Unsaved changes are backed up automatically for crash recovery.");
+                ui.label(RichText::new("(autosaved)").size(10.5).color(theme::MUTED))
+                    .on_hover_text(
+                        "Unsaved changes are backed up automatically for crash recovery.",
+                    );
             }
             if state.dirty {
                 ui.label(RichText::new("•").size(12.0).color(theme::DJ_PON3_CYAN))

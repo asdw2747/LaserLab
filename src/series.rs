@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use crate::features::{SPECIAL_FEATURES_PER_PAGE, feature_indices};
 use crate::hdmv::{if_gpr_equal, jump_object, jump_title, play_pl, play_pl_mark, set_gpr};
 use crate::menu::{self, SeriesMenuIds};
 use crate::project::{
@@ -375,9 +376,22 @@ pub fn build_series_graph(
                 cleanup_object,
                 page_id,
             ));
+        } else if let Some(special_ord) = ids
+            .special_playback
+            .iter()
+            .position(|id| *id == playlist_id)
+        {
+            // Bonus clip playback returns to the Special Features page that
+            // contains it; it does not participate in Play All / GPR0 chaining.
+            let page = *ids
+                .special_pages
+                .get(special_ord / SPECIAL_FEATURES_PER_PAGE)
+                .ok_or_else(|| anyhow::anyhow!("special feature clip maps to a missing page"))?;
+            objects.push(vec![play_pl(playlist_id), jump_title(page)]);
         } else {
-            // Series Main, episode pages, detail pages and scene grids simply
-            // play their menu playlist; button commands drive navigation.
+            // Series Main, episode pages, detail pages, scene grids, Special
+            // Features pages and Setup simply play their menu playlist;
+            // button commands drive navigation.
             objects.push(vec![play_pl(playlist_id)]);
         }
     }
@@ -437,15 +451,17 @@ pub fn apply_episode_rules(
     project: &mut Project,
     durations: &[Option<f64>],
 ) -> Result<RulePropagationReport> {
-    if project.titles.len() < 2 {
+    let features = feature_indices(project);
+    if features.len() < 2 {
         bail!("need at least two episodes to apply Episode 1 rules");
     }
-    let first = project.titles[0].clone();
+    let first_index = features[0];
+    let first = project.titles[first_index].clone();
     if first.audio.len() > crate::project::MAX_AUDIO_TRACKS {
         bail!("Episode 1 has too many audio tracks");
     }
     let mut report = RulePropagationReport::default();
-    let first_scene_fractions: Vec<f64> = match durations.first().copied().flatten() {
+    let first_scene_fractions: Vec<f64> = match durations.get(first_index).copied().flatten() {
         Some(base_duration) if base_duration.is_finite() && base_duration > 0.0 => first
             .scene_chapters()
             .iter()
@@ -459,8 +475,8 @@ pub fn apply_episode_rules(
             "Episode 1 has no usable duration; chapter times were not propagated.".to_string(),
         );
     }
-    for i in 1..project.titles.len() {
-        let title = &mut project.titles[i];
+    for (ordinal, &title_index) in features.iter().enumerate().skip(1) {
+        let title = &mut project.titles[title_index];
         title.audio = first.audio.clone();
         report.audio_episodes += 1;
 
@@ -484,17 +500,17 @@ pub fn apply_episode_rules(
         }
 
         if !first_scene_fractions.is_empty() {
-            let Some(duration) = durations.get(i).copied().flatten() else {
+            let Some(duration) = durations.get(title_index).copied().flatten() else {
                 report.warnings.push(format!(
                     "Episode {} has no known duration; chapters left unchanged.",
-                    i + 1
+                    ordinal + 1
                 ));
                 continue;
             };
             if !duration.is_finite() || duration <= 0.0 {
                 report.warnings.push(format!(
                     "Episode {} has an invalid duration; chapters left unchanged.",
-                    i + 1
+                    ordinal + 1
                 ));
                 continue;
             }
@@ -515,10 +531,10 @@ pub fn apply_episode_rules(
             report.chapter_episodes += 1;
         }
     }
-    if project.titles.len() > MAX_SERIES_EPISODES {
+    if features.len() > MAX_SERIES_EPISODES {
         report.warnings.push(format!(
             "Series has {} episodes; the supported maximum is {MAX_SERIES_EPISODES}.",
-            project.titles.len()
+            features.len()
         ));
     }
     Ok(report)
@@ -611,6 +627,8 @@ mod tests {
             encoding: Default::default(),
             disc_mode: crate::project::DiscMode::Series,
             series: Some(crate::project::SeriesConfig::new("Show")),
+            special_features: false,
+            setup_menu: crate::project::SetupMenuMode::Auto,
             titles: Vec::new(),
         };
         let mut ep1 = TitleConfig::new("First", "one.mkv");
@@ -809,5 +827,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn series_graph_handles_special_features_and_setup_without_play_all_leak() {
+        use crate::menu::allocate_series_ids_full;
+        let ids = allocate_series_ids_full(2, 1, false, &[false, false], 5, true);
+        assert_eq!(ids.episodes, vec![1, 2]);
+        assert_eq!(ids.series_main, 3);
+        assert_eq!(ids.pages, vec![4]);
+        assert_eq!(ids.special_playback, vec![5, 6, 7, 8, 9]);
+        assert_eq!(ids.special_pages, vec![10, 11]);
+        assert_eq!(ids.setup_menu, Some(12));
+        let graph = build_series_graph(&ids, 4, false, &[0, 0]).unwrap();
+        // Episodes keep the GPR0 Play All chain and never list special clips.
+        assert_eq!(
+            graph.objects[0],
+            vec![play_pl(1), if_gpr_equal(0, 1), jump_title(2), jump_title(4)]
+        );
+        assert_eq!(
+            graph.objects[1],
+            vec![
+                play_pl(2),
+                if_gpr_equal(0, 1),
+                jump_object(graph.cleanup_object),
+                jump_title(4)
+            ]
+        );
+        // Special clip playback returns to the page containing it.
+        assert_eq!(graph.objects[4], vec![play_pl(5), jump_title(10)]);
+        assert_eq!(graph.objects[8], vec![play_pl(9), jump_title(11)]);
+        // Pages + setup remain plain PlayPL menu objects.
+        assert_eq!(graph.objects[9], vec![play_pl(10)]);
+        assert_eq!(graph.objects[10], vec![play_pl(11)]);
+        assert_eq!(graph.objects[11], vec![play_pl(12)]);
+        assert_eq!(graph.first_play_object, 12);
+        assert_eq!(graph.top_menu_object, 13);
+        assert_eq!(graph.cleanup_object, 14);
+        assert_eq!(graph.objects.len(), 15);
+        // Legacy allocation (no extras) is unchanged.
+        let legacy = crate::menu::allocate_series_ids(2, 1, false, &[false, false]);
+        assert_eq!(legacy.total_playlists, 4);
+        assert!(legacy.special_playback.is_empty());
+        assert!(legacy.setup_menu.is_none());
+    }
+
+    #[test]
+    fn rule_propagation_skips_special_features() {
+        let mut project = Project {
+            name: "Series".to_string(),
+            output: "out".into(),
+            menu: Default::default(),
+            encoding: Default::default(),
+            disc_mode: crate::project::DiscMode::Series,
+            series: Some(crate::project::SeriesConfig::new("Show")),
+            special_features: true,
+            setup_menu: crate::project::SetupMenuMode::Auto,
+            titles: Vec::new(),
+        };
+        let mut ep1 = TitleConfig::new("First", "one.mkv");
+        ep1.audio.push(AudioTrackConfig {
+            source: 0,
+            language: "spa".to_string(),
+            bitrate: Some(448_000),
+            mode: AudioMode::Encode,
+            codec: AudioCodec::Ac3,
+        });
+        ep1.chapters = vec![0.0, 60.0];
+        let mut ep2 = TitleConfig::new("Second", "two.mkv");
+        ep2.chapters = vec![0.0, 10.0];
+        let mut bonus = TitleConfig::new("Bonus", "bonus.mkv");
+        bonus.kind = crate::project::ClipKind::SpecialFeature;
+        bonus.chapters = vec![0.0, 5.0];
+        project.titles = vec![ep1, bonus, ep2];
+        let durations = [Some(300.0), Some(20.0), Some(150.0)];
+        let report = apply_episode_rules(&mut project, &durations).unwrap();
+        assert_eq!(report.audio_episodes, 1);
+        assert_eq!(report.chapter_episodes, 1);
+        // Episode 2 (global index 2) receives Episode 1 rules...
+        assert_eq!(project.titles[2].audio.len(), 1);
+        assert_eq!(project.titles[2].chapters, vec![0.0, 30.0]);
+        // ...while the interleaved bonus clip is untouched.
+        assert!(project.titles[1].audio.is_empty());
+        assert_eq!(project.titles[1].chapters, vec![0.0, 5.0]);
     }
 }

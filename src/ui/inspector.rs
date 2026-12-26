@@ -4,11 +4,12 @@
 use eframe::egui::{self, Align, Layout, RichText, vec2};
 
 use crate::audio::resolve_audio_track;
+use crate::features;
 use crate::gui::GuiState;
 use crate::pgs::{self, SubtitlePosition};
 use crate::project::{
-    AudioCodec, AudioMode, AudioTrackConfig, DiscMode, DiscSize, MAX_AUDIO_TRACKS,
-    MAX_SUBTITLE_TRACKS, MenuTemplate, OutputResolution, SubtitleTrackConfig,
+    AudioCodec, AudioMode, AudioTrackConfig, ClipKind, DiscMode, DiscSize, MAX_AUDIO_TRACKS,
+    MAX_SUBTITLE_TRACKS, MenuTemplate, OutputResolution, SetupMenuMode, SubtitleTrackConfig,
 };
 use crate::template;
 use crate::ui::preview::SeriesPreviewTab;
@@ -118,6 +119,9 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let validation_error = state.validation_errors.get(idx).and_then(|e| e.clone());
     let initial_heading = state.project.titles[idx].menu_heading(&state.project, idx);
     let initial_subtitle = state.project.titles[idx].menu_subtitle(&state.project, idx);
+    let feature_count = state.project.feature_count();
+    let can_mark_special = state.project.special_features;
+    let episode_ordinal = features::feature_ordinal(&state.project, idx);
 
     let mut changed = false;
     let mut video_changed = false;
@@ -128,7 +132,9 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         widgets::section(ui, "Source Video", |ui| {
             if widgets::labeled_path_row(
                 ui,
-                if series_mode {
+                if title.kind == ClipKind::SpecialFeature {
+                    "Bonus clip video"
+                } else if series_mode {
                     "Episode video"
                 } else {
                     "Video file"
@@ -186,9 +192,34 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         ui.add_space(6.0);
 
         widgets::section(ui, "Identity", |ui| {
+            let is_special = title.kind == ClipKind::SpecialFeature;
+            if is_special || (can_mark_special && feature_count > 1) {
+                widgets::field_label(ui, "Clip type");
+                let options = [
+                    (ClipKind::Feature, "Main feature/episode"),
+                    (ClipKind::SpecialFeature, "Special feature"),
+                ];
+                if let Some(kind) = widgets::segmented(ui, &options, title.kind) {
+                    if kind != title.kind {
+                        title.kind = kind;
+                        changed = true;
+                    }
+                }
+                widgets::hint(
+                    ui,
+                    if title.kind == ClipKind::SpecialFeature {
+                        "Bonus clips appear only in the Special Features menu; excluded from main title lists, episode grids and Play All."
+                    } else {
+                        "Main features/episodes appear on the main menu, title list/episode grid and Play All."
+                    },
+                );
+                ui.add_space(4.0);
+            }
             widgets::field_label(
                 ui,
-                if series_mode {
+                if is_special {
+                    "Bonus clip name"
+                } else if series_mode {
                     "Episode name"
                 } else {
                     "Title name"
@@ -197,11 +228,11 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             if widgets::text_edit_full(ui, &mut title.name).changed() {
                 changed = true;
             }
-            if series_mode {
+            if series_mode && !is_special {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Episode #").size(11.0).color(theme::MUTED));
-                    let mut number = title.episode_number.unwrap_or((idx + 1) as u32);
+                    let mut number = title.episode_number.unwrap_or((episode_ordinal + 1) as u32);
                     if ui
                         .add(egui::DragValue::new(&mut number).range(1..=9999).speed(1))
                         .on_hover_text("Episode number shown on cards and detail pages")
@@ -230,7 +261,7 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             }
         });
 
-        if !series_mode {
+        if !series_mode && title.kind == ClipKind::Feature {
             ui.add_space(6.0);
             widgets::section(ui, "Title Menu Text", |ui| {
                 widgets::field_label(ui, "Heading");
@@ -738,6 +769,7 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
 
     {
         let project = &mut state.project;
+        let special_count = project.special_feature_count();
 
         widgets::section(ui, "Disc Identity", |ui| {
             widgets::field_label(ui, "Project name");
@@ -907,6 +939,80 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         });
 
         ui.add_space(6.0);
+        widgets::section(ui, "Special Features & Setup", |ui| {
+            if ui
+                .checkbox(&mut project.special_features, "Special Features")
+                .on_hover_text(
+                    "Adds a Special Features button/menu when any clip is marked kind = \"special_feature\". Bonus clips are excluded from main feature lists/episode grids and Play All, and are still counted by Smart Bitrate.",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if project.special_features {
+                widgets::hint(
+                    ui,
+                    format!(
+                        "{special_count} bonus clip{} authored. Use + Add Special Feature in the sidebar, or change a clip type under Title / Episode.",
+                        if special_count == 1 { "" } else { "s" }
+                    ),
+                );
+            } else if special_count > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{special_count} clip(s) are marked special_feature — enable this toggle or change their clip type before building."
+                    ))
+                    .size(10.5)
+                    .color(theme::WARNING),
+                );
+            } else {
+                widgets::hint(
+                    ui,
+                    "Off: no Special Features menu is authored. Turn on to add bonus clips (behind-the-scenes, trailers, blooper reels, deleted scenes).",
+                );
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Setup Menu").size(11.0).color(theme::MUTED));
+                egui::ComboBox::from_id_salt("setup-menu-mode")
+                    .width(100.0)
+                    .selected_text(widgets::title_case(project.setup_menu.as_str()))
+                    .show_ui(ui, |ui| {
+                        for mode in [SetupMenuMode::Auto, SetupMenuMode::On, SetupMenuMode::Off] {
+                            if ui
+                                .selectable_value(
+                                    &mut project.setup_menu,
+                                    mode,
+                                    widgets::title_case(mode.as_str()),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            let setup_active = features::setup_menu_active(project);
+            let audio_options = features::setup_audio_options(project).len();
+            let subtitle_tracks = features::setup_subtitle_options(project)
+                .len()
+                .saturating_sub(1);
+            widgets::hint(
+                ui,
+                if setup_active {
+                    format!(
+                        "Included: {} audio option(s), {} subtitle track(s); adds Audio & Subtitles to the Main Menu.",
+                        audio_options, subtitle_tracks
+                    )
+                } else if project.setup_menu == SetupMenuMode::Auto {
+                    "Auto: excluded while main features/episodes have one audio track and no subtitles.".to_string()
+                } else {
+                    "Excluded by the Off policy.".to_string()
+                },
+            );
+        });
+
+        ui.add_space(6.0);
         widgets::section(ui, "Menu Styling", |ui| {
             let template = project.menu.template;
             let default_accent = template::default_accent(template);
@@ -999,6 +1105,113 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 project.menu.button_radius = None;
                 changed = true;
             }
+        });
+
+        if project.menu.background.is_some() {
+            ui.add_space(6.0);
+            widgets::section(ui, "Background Framing", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Scale").size(11.0).color(theme::MUTED));
+                    let mut scale = project.menu.bg_scale;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut scale, 0.5..=3.0)
+                                .fixed_decimals(2)
+                                .show_value(true),
+                        )
+                        .on_hover_text("1.00 = cover fit; higher zooms in, lower zooms out over the canvas color")
+                        .changed()
+                    {
+                        project.menu.bg_scale = scale;
+                        background_changed = true;
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Horizontal Pan (X)")
+                            .size(11.0)
+                            .color(theme::MUTED),
+                    );
+                    let mut value = project.menu.bg_offset_x;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut value, -1.0..=1.0)
+                                .fixed_decimals(2)
+                                .show_value(true),
+                        )
+                        .on_hover_text("Normalized horizontal pan: -1 left edge, +1 right edge")
+                        .changed()
+                    {
+                        project.menu.bg_offset_x = value;
+                        background_changed = true;
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Vertical Pan (Y)")
+                            .size(11.0)
+                            .color(theme::MUTED),
+                    );
+                    let mut value = project.menu.bg_offset_y;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut value, -1.0..=1.0)
+                                .fixed_decimals(2)
+                                .show_value(true),
+                        )
+                        .on_hover_text("Normalized vertical pan: -1 top edge, +1 bottom edge")
+                        .changed()
+                    {
+                        project.menu.bg_offset_y = value;
+                        background_changed = true;
+                        changed = true;
+                    }
+                });
+                let is_default = (project.menu.bg_scale - 1.0).abs() < 1e-6
+                    && project.menu.bg_offset_x.abs() < 1e-6
+                    && project.menu.bg_offset_y.abs() < 1e-6;
+                if widgets::compact_button(
+                    ui,
+                    "Reset Framing",
+                    widgets::ButtonKind::Secondary,
+                    !is_default,
+                )
+                .on_hover_text("Restore cover fit and centered pan")
+                .clicked()
+                {
+                    project.menu.bg_scale = 1.0;
+                    project.menu.bg_offset_x = 0.0;
+                    project.menu.bg_offset_y = 0.0;
+                    background_changed = true;
+                    changed = true;
+                }
+                widgets::hint(
+                    ui,
+                    "Applied before background dim and menu artwork in previews and burned menu clips. Zoom in, then pan with sliders or by dragging the preview (Shift-drag or Pan Background toggle).",
+                );
+            });
+        }
+    }
+
+    if state.project.menu.background.is_some() {
+        ui.add_space(6.0);
+        let mut pan = state.pan_background;
+        widgets::section(ui, "Preview Framing", |ui| {
+            if ui
+                .checkbox(&mut pan, "Pan Background in Preview")
+                .on_hover_text(
+                    "Drag inside the preview monitor to adjust pan; hold Shift to pan temporarily",
+                )
+                .changed()
+            {
+                state.pan_background = pan;
+            }
+            widgets::hint(
+                ui,
+                "With the toggle on (or while holding Shift), drag the live preview to pan the background. Layout-editor handles take priority while editing buttons.",
+            );
         });
     }
 

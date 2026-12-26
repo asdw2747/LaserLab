@@ -1,7 +1,129 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.3.0) and is published on GitHub as an early preview.
+preview stage (0.4.0) and is published on GitHub as an early preview.
+
+## Release codenames
+
+| Version | Codename | Milestone | Status |
+| --- | --- | --- | --- |
+| 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
+| 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
+| 0.4.0 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, and Release Codenames modal | Current |
+| 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony codename roadmap | Planned |
+
+## 0.4.0 - 2026-12-26 — LaserLab v0.4.0 "Rarity" (Setup menu, background framing & Special Features)
+
+### Release codenames and timeline
+
+- Updated `src/version.rs` to `RELEASE_CODENAME = "Rarity"` and
+  `VERSION_DISPLAY = v0.4.0 "Rarity"` leading toward the planned 1.0.0
+  `"Trixie"` finale, with new Rarity-themed studio quotes (including
+  `"Darlings, every disc deserves immaculate audio and darling typography."`,
+  `"Simply divine HDMV stream selection—not a single rough edge."`,
+  `"A true masterpiece of optical couture."`, and
+  `"Saving 'Trixie' for v1.0.0!"`).
+- Added structured `RELEASE_TIMELINE` keeping past, current, and planned
+  codenames visible (`Foundations` for 0.1.0–0.2.0, `"Twilight"` for 0.3.0,
+  `"Rarity"` for 0.4.0, planned `"Trixie"` for 1.0.0).
+- Added the in-app **Release Codenames** modal: right-click or double-click
+  the version pill, or click **Codename Timeline** in its hover tooltip. The
+  modal highlights the current release/status and keeps previous codenames
+  listed. Left-click still cycles short studio quotes in the dock status.
+- Documented the full Release Codenames table in README/CHANGELOG.
+
+### Project format (`src/project.rs`)
+
+- Added disc-level `special_features: bool` (default `false`) and
+  `setup_menu: "auto" | "on" | "off"` (default `"auto"`), plus per-clip
+  `kind: "feature" | "special_feature"` (default `"feature"`). Defaults are
+  serde-defaulted and skipped when saving so legacy project files keep their
+  shape.
+- Added `[menu] bg_scale` (default `1.0`, range `0.5..=3.0`),
+  `bg_offset_x` and `bg_offset_y` (default `0.0`, range `-1.0..=1.0`), with
+  validation rejecting out-of-range/non-finite values and defaults skipped
+  when saving.
+- Added feature/special helpers (`feature_count`, `special_feature_count`,
+  `MAX_SPECIAL_FEATURES = 12`) and feature-aware validation: marking clips as
+  `special_feature` while `special_features = false` is rejected; features
+  must satisfy the Movie (≤9) or Series (≤24) limits; bonus clips are limited
+  to 12 separately and do not count as main titles/episodes.
+
+### Background framing
+
+- Added pure `background_transform`, `framed_background_image`, and
+  `Canvas::framed_background` in `src/imagegen.rs`: deterministic cover-fit
+  scaling × `bg_scale`, normalized pan offsets, exposed canvas fill `#10131A`
+  when zoomed out, and default values matching the legacy cover crop.
+- Routed live previews, burned Movie/Series menus, Setup/Special Features
+  pages, and diagnostic menus through shared `menu::base_canvas(project)` so
+  framing is applied before `background_dim`, headings, cards, and buttons.
+- Added **Menu & Branding → Background Framing** sliders (Scale, Horizontal
+  Pan, Vertical Pan), **Reset Framing**, and **Preview Framing → Pan Background
+  in Preview**; Shift-drag in the preview pans temporarily, while
+  layout-editor handles retain priority for button layout editing.
+
+### Special Features
+
+- Added toggleable Special Features authoring: enable **Special Features** in
+  Menu & Branding, use sidebar **+ Add Special Feature**, or change a clip's
+  **Clip type** in Title / Episode. Bonus clips are listed in a separate
+  sidebar section and their timeline deck shows a bonus-clip placeholder
+  instead of scene authoring.
+- Added paginated Special Features menus (4 cards per 2×2 page, independent of
+  series `episodes_per_page`) with cached thumbnails, title, runtime,
+  Prev/Next Page when valid, and Main Menu; page 2 / multi-page navigation is
+  wired for Movie and Series graphs.
+- Bonus clips are excluded from main title lists, episode grids, episode
+  counts, and Play All, and are never used as Play All/`GPR0` chain targets.
+  Playback objects play the clip and return to the Special Features page that
+  contains it (Movie and Series). Bonus clips remain counted by Smart Bitrate
+  and are validated/encoded like other title media. Special feature pages and
+  Main Menu/Main feature extras are positioned via deterministic layout
+  helpers with geometry-derived D-pad navigation.
+
+### Audio & Subtitles setup menu
+
+- Added HDMV `SetStream` helpers in `src/hdmv.rs`: `select_audio` (PSR1 audio
+  + subtitles off) and `select_subtitle` (PSR2 off/1..N without changing
+  PSR1), with exact bytecode tests matching libbluray operand semantics.
+- Added disc-level `setup_menu` policy: `auto` includes the screen when any
+  main feature/episode has more than one audio track or at least one subtitle
+  track; `on` always includes it; `off` excludes it; bonus clips do not trigger
+  `auto`.
+- Added an interactive **Audio & Subtitles** Setup page with audio buttons
+  (stream 1..N), subtitle buttons (`Subtitles Off` + tracks 1..N), and
+  **Back to Main Menu**. Audio buttons perform `SetStream` audio select
+  (subtitles off) then re-enter Setup; subtitle buttons perform `SetStream`
+  subtitle select/off then re-enter Setup; Back jumps to the Main Menu root.
+  Movie and Series Main Menus get an Audio & Subtitles button when active.
+- Added Setup and Special Features preview tabs (Movie and Series), option
+  summaries, and SetStream context hints in the GUI.
+
+### GUI and tests
+
+- Extended the workstation UI with Special Features sidebar management,
+  clip-type selector, Special Features/Setup checkbox and policy selector,
+  framing sliders/toggle/drag panning, Special Features page chips,
+  Setup/Special Features preview renderers, and the Release Codenames modal.
+- Added unit tests for background transform clamping/legacy cover match,
+  SetStream bytecode, Movie/Series Special Features graph and Play All
+  exclusion/return routing, `RELEASE_TIMELINE`, project schema defaults and
+  validation, single-feature menu text with bonus clips, template reflow and
+  extra-button navigation, and Smart Bitrate inclusion of bonus clips
+  (116 Rust tests total).
+- Added `scripts/smoke-v04.sh` covering Movie and Series builds with
+  background framing, Special Features pagination/return routing, SetStream
+  Setup menus, HDMV menu button commands, bytecode graphs, and optional
+  `hdmv-menus`/`bd_info` checks; added it to `scripts/release-check.sh`.
+- GUI visually verified in Movie and Series modes at 1440×900 and 1280×720.
+- Software-verified only; Special Features, Setup `SetStream`, and background
+  framing still need validation on physical players.
+
+### Release packages
+
+- Bumped Cargo/package version and docs to `0.4.0` ("Rarity") and rebuilt the
+  Linux x86_64 AppImage, Windows portable ZIP, and checksum manifests.
 
 ## 0.3.0 - 2026-12-25 — LaserLab v0.3.0 "Twilight" (studio workstation UI)
 

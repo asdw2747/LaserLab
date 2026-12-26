@@ -594,6 +594,15 @@ pub fn set_button(button: u16) -> [u8; 12] {
     cmd(0x51, 0xC0, 0x00, 0x03, 0x8000_0000 | button as u32, 0)
 }
 
+/// HDMV `SetStream` (SETSYSTEM / SET_STREAM, option 1).
+///
+/// `audio` selects the 1-based primary audio stream in PSR1; `subtitle`
+/// selects the 1-based PSR2 PG stream (`0` turns subtitles off while leaving
+/// the remembered stream number intact). libbluray semantics: bit 31 of the
+/// destination operand enables the PSR1 write, bits 16–27 carry the audio
+/// stream number; bits 15/14 carry the PSR2 valid/shown flags and low bits
+/// carry the subtitle stream number. Passing `None` leaves that register
+/// untouched (except that the PSR2 shown flag is always updated from bit 14).
 pub fn set_streams(audio: Option<u8>, subtitle: Option<u8>) -> [u8; 12] {
     let mut dst = 0u32;
     if let Some(audio) = audio {
@@ -607,6 +616,16 @@ pub fn set_streams(audio: Option<u8>, subtitle: Option<u8>) -> [u8; 12] {
         };
     }
     cmd(0x51, 0xC0, 0x00, 0x01, dst, 0)
+}
+
+/// Select an audio stream and turn subtitles off (PSR1 + PSR2).
+pub fn select_audio(audio: u8) -> [u8; 12] {
+    set_streams(Some(audio), Some(0))
+}
+
+/// Select a subtitle stream (0 = off) without changing PSR1 audio selection.
+pub fn select_subtitle(subtitle: u8) -> [u8; 12] {
+    set_streams(None, Some(subtitle))
 }
 
 pub fn goto(pc: u16) -> [u8; 12] {
@@ -772,5 +791,24 @@ mod tests {
             set_streams(Some(1), Some(2)),
             [0x51, 0xC0, 0x00, 0x01, 0x80, 0x01, 0xC0, 0x02, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn set_stream_helpers_encode_psr1_and_psr2_operands() {
+        assert_eq!(
+            select_audio(2),
+            [0x51, 0xC0, 0x00, 0x01, 0x80, 0x02, 0x00, 0x00, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            select_subtitle(3),
+            [0x51, 0xC0, 0x00, 0x01, 0x00, 0x00, 0xC0, 0x03, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            select_subtitle(0),
+            [0x51, 0xC0, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0]
+        );
+        // libbluray: subtitle off clears only the PSR2 shown flag when audio
+        // is not being changed; audio selection sets bit 31 and stream << 16.
+        assert_eq!(select_audio(2)[4..8], [0x80, 0x02, 0x00, 0x00]);
     }
 }
