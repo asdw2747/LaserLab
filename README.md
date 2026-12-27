@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.4.0 "Rarity" — early preview.** LaserLab is published as an
+**LaserLab v0.4.1 "Rarity" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,11 +15,11 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.4.0 "Rarity" is an early-preview release. Releases follow a
+LaserLab v0.4.1 "Rarity" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
-`laserlab --version` and the GUI toolbar. The 0.4.0 release is `"Rarity"`,
-0.3.0 was `"Twilight"`, and all past/current/planned codenames stay visible in
+`laserlab --version` and the GUI toolbar. The 0.4.0–0.4.1 releases are
+`"Rarity"`, 0.3.0 was `"Twilight"`, and all past/current/planned codenames stay visible in
 the in-app **Release Codenames** timeline (right-click or double-click the
 version pill, or use the hover tooltip link). See [CHANGELOG.md](CHANGELOG.md)
 for what is included and [FEATURE_MAP.md](FEATURE_MAP.md) for the complete
@@ -29,20 +29,24 @@ picture of implemented, hardware-validated, pending, and planned work.
 
 - Original HDMV menu / Play / Scenes pipeline on Samsung BD-J6300, Samsung
   UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420.
-- Full-length movie playback with DTS-HD MA passthrough.
-- Imported PGS `.sup` subtitle playback (earlier test disc).
+- Interactive Audio & Subtitles Setup menu with placeholder streams: Setup
+  Audio 2 (660 Hz) and Audio 3 (real DTS) selections retained on Samsung.
+- Real commercial DTS 5.1 core and DTS-HD MA 5.1 passthrough on Samsung
+  (both players), Panasonic DP-UB420 → Onkyo TX-RN555 (both), and Sony
+  BDP-BX37 (DTS core; its AVR supports DTS but not DTS-HD/MA).
+- Commercial PGS `.sup` and authored SRT→PGS subtitles (timing, colors,
+  positioning, switching) on Samsung, Sony, and Panasonic.
+- Full-length movie playback with DTS-HD MA passthrough (earlier disc).
 
 **Implemented and software-verified, pending hardware validation**
 
-- SRT-to-PGS authored subtitles (rendering, colors, positioning, switching).
 - New menu templates/branding and title-list menus.
 - TV Series mode: Series Main menu, paginated episode grids (4 or 6 per page),
   Play All and episode-end navigation through the HDMV `GPR0` state machine,
   episode detail submenus, and per-episode scene grids.
-- TrueHD/Atmos with generated AC-3 core, E-AC-3, DTS-HD HR/plain DTS, and
-  multichannel LPCM playback on target players/receivers.
-- v0.4.0 Special Features menu (paginated 2×2 bonus-clip pages with return
-  routing), interactive Audio & Subtitles Setup menu (`SetStream` PSR1/PSR2),
+- TrueHD/Atmos with generated AC-3 core, E-AC-3, DTS-HD HR, and multichannel
+  LPCM playback on target players/receivers.
+- Special Features menu (paginated 2×2 bonus-clip pages with return routing),
   custom background framing (zoom/pan sliders and preview drag), and the
   Release Codenames timeline modal.
 
@@ -52,7 +56,7 @@ picture of implemented, hardware-validated, pending, and planned work.
 | --- | --- | --- | --- |
 | 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
-| 0.4.0 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, toggleable Special Features menu with bonus clips, and Release Codenames timeline modal | Current |
+| 0.4.0–0.4.1 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, and hardware-validated Setup/DTS/PGS fixes | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 
 ## Features
@@ -102,7 +106,8 @@ picture of implemented, hardware-validated, pending, and planned work.
     DTS / DTS-HD MA/HR, and TrueHD/Atmos
   - **Copy** forces passthrough and fails cleanly if the source cannot be
     carried on Blu-ray
-  - **Convert** encodes to AC-3, E-AC-3, DTS, or lossless LPCM
+  - **Convert** encodes to AC-3, E-AC-3, or lossless LPCM (DTS/DTS-HD are
+    passthrough-only; synthetic DTS encoding was removed in v0.4.1)
   - Auto fallback keeps channels: FLAC/PCM/TrueHD → lossless Blu-ray LPCM
     (up to 7.1), lossy AAC/Opus/Vorbis/etc. → multichannel AC-3 (up to 5.1,
     640 kbps) rather than forced stereo
@@ -128,9 +133,9 @@ picture of implemented, hardware-validated, pending, and planned work.
 - BDMV folder output
 - **native UDF 2.50 ISO writer in Rust** (no Python `udfkit` or `genisoimage`
   dependency)
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.4.0
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.4.1
   "Rarity"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.4.0 "Rarity"` release
+  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.4.1 "Rarity"` release
   badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
@@ -263,7 +268,7 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.4.0 "Rarity"`
+- **Studio quotes and Release Codenames**: left-clicking the `v0.4.1 "Rarity"`
   pill cycles a short Rarity status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
@@ -290,13 +295,14 @@ cargo test
 ./scripts/smoke-v04.sh      # v0.4.0 Movie + Series: Special Features pagination/return routing, Setup SetStream menus, background framing, bytecode graph
 ```
 
-`cargo test` (116 tests) covers the release codename quotes and
+`cargo test` (120 tests) covers the release codename quotes and
 `RELEASE_TIMELINE` (`src/version.rs`), background transform clamping/math,
 `SetStream` bytecode, Movie and Series Special Features/Play All exclusion and
 navigation graphs, project schema defaults/validation/round-trips, template
 reflow and extra-button navigation, theme palette constants, track/subtitle
-badge labels, and 16:9 preview fitting. The GUI is visually checked in Movie
-and TV Series modes down to `1280×720` (including Special Features, Setup,
+badge labels, strict PGS authoring/timing/RLE invariants, DTS-passthrough vs
+removed synthetic DTS-encode validation, and 16:9 preview fitting. The GUI
+is visually checked in Movie and TV Series modes down to `1280×720` (including Special Features, Setup,
 framing sliders/drag, and the Release Codenames modal).
 
 The output is a `BDMV` folder; with `--iso`, a UDF 2.50 image is written next
@@ -425,7 +431,7 @@ menu_subtitle = "A personal Blu-ray"
 source = 0                 # 0-based source audio stream index
 language = "eng"
 mode = "auto"              # auto | copy | encode
-codec = "auto"             # auto | ac3 | eac3 | dts | lpcm (used when encoding)
+codec = "auto"             # auto | ac3 | eac3 | lpcm (used when encoding; DTS is passthrough-only)
 # bitrate = 640000         # optional for encoded lossy targets (default 192k stereo / 640k 5.1)
 
 [[titles.audio]]
@@ -488,16 +494,19 @@ kind = "special_feature"   # "feature" (default) | "special_feature"
 - Audio modes: `auto` copies compatible streams unchanged and otherwise uses
   LPCM for lossless sources (FLAC/PCM/TrueHD) or multichannel AC-3 for lossy
   sources; `copy` demands bitstream passthrough; `encode` converts to the
-  selected `codec` (`ac3`, `eac3`, `dts`, or `lpcm`). Channel counts are
-  preserved up to each codec's limit; 7.1 downmixes to 5.1 for AC-3 with a
-  warning.
+  selected `codec` (`ac3`, `eac3`, or `lpcm`). DTS/DTS-HD/DTS-HD MA are
+  passthrough-only: synthetic DTS encoding was removed in v0.4.1, and
+  `mode = "encode"` with `codec = "dts"` is rejected with a clear validation
+  error. Legacy `codec = "dts"` entries in `auto`/`copy` project files still
+  load. Channel counts are preserved up to each codec's limit; 7.1 downmixes
+  to 5.1 for AC-3 with a warning.
 - DTS-HD MA/HR, DTS, E-AC-3 and TrueHD/Atmos are copied bit-for-bit and
   muxed by tsMuxeR with Blu-ray primary-audio PES framing (`0xFD` extended
   stream IDs; TrueHD/Atmos is paired with a generated AC-3 compatibility core
   in the same elementary stream so it is carried as `0x76`/`0x72` PES).
-  Full-length DTS-HD MA playback has been validated on hardware; the same
-  pipeline handles TrueHD/Atmos, which remains to be confirmed on specific
-  players/receivers.
+  Real DTS 5.1 core and DTS-HD MA 5.1 passthrough have been validated on
+  Samsung, Panasonic/Onkyo, and Sony (DTS core); the same pipeline handles
+  TrueHD/Atmos, which remains to be confirmed on specific players/receivers.
 - `subtitles` accepts either an imported HDMV PGS `.sup` stream (used
   unchanged) or a UTF-8 `.srt` file. SRT cues are converted to PGS bitmaps at
   build time with the bundled DejaVu Sans font, automatic safe-area wrapping,
@@ -612,7 +621,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.4.0 "Rarity", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.4.1 "Rarity", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
   `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
@@ -622,7 +631,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   bottom build action bar with collapsible log drawer, track/readiness pills,
   clickable release-codename version badge with Rarity studio quotes, and the
   Release Codenames timeline modal
-- Debian-style release-codename system (`src/version.rs`): 0.4.0 is
+- Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.1 are
   `"Rarity"`, 0.3.0 was `"Twilight"`, and planned 1.0.0 is `"Trixie"`; past
   codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables
 - Toggleable Special Features menu with paginated 2×2 bonus-clip cards,
@@ -652,10 +661,10 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 
 See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 
-- **Next validation work**: Special Features pages/return routing, the
-  interactive Audio & Subtitles Setup page (`SetStream`), background framing,
-  SRT-to-PGS playback, new menu templates, and remaining audio formats on
-  physical players.
+- **Next validation work**: Special Features pages/return routing, custom
+  background framing, new menu templates, TV Series menus/`GPR0` navigation,
+  and remaining audio formats (TrueHD/Atmos, E-AC-3, DTS-HD HR, multichannel
+  LPCM) on physical players/receivers.
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
 - **Menus and navigation**: per-title backgrounds, deeper custom layouts,

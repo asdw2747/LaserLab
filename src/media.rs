@@ -353,7 +353,6 @@ fn audio_raw_plan(track: &ResolvedAudio) -> Result<(&'static str, &'static str, 
         AudioAction::Encode { codec, .. } => match codec {
             EncodeCodec::Ac3 => ("ac3", "ac3"),
             EncodeCodec::Eac3 => ("eac3", "eac3"),
-            EncodeCodec::Dts => ("dts", "dts"),
             EncodeCodec::Lpcm => ("wav", "wav"),
         },
     };
@@ -574,7 +573,7 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<()> {
                     let channels = track.channels.to_string();
                     let rate = track.sample_rate.to_string();
                     match codec {
-                        EncodeCodec::Ac3 | EncodeCodec::Eac3 | EncodeCodec::Dts => {
+                        EncodeCodec::Ac3 | EncodeCodec::Eac3 => {
                             let enc = codec.ffmpeg_name();
                             let kbps = bitrate.unwrap_or(if track.channels > 2 {
                                 640_000
@@ -591,9 +590,6 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<()> {
                                 "-ac",
                                 &channels,
                             ]);
-                            if codec == EncodeCodec::Dts {
-                                acmd.args(["-strict", "-2"]);
-                            }
                         }
                         EncodeCodec::Lpcm => {
                             let sample_fmt = if track.bit_depth.unwrap_or(16) > 16 {
@@ -748,6 +744,10 @@ pub struct MenuEncode<'a> {
     pub resolution: OutputResolution,
     pub seconds: f64,
     pub fast: bool,
+    /// Extra silent AC-3 tracks added after menu music (Setup menu stream table).
+    pub dummy_audio: usize,
+    /// Empty PGS subtitle tracks added as placeholders (Setup menu stream table).
+    pub dummy_pg: usize,
     pub reporter: &'a Reporter,
     pub progress_base: f32,
     pub progress_span: f32,
@@ -758,141 +758,226 @@ pub fn encode_menu(job: &MenuEncode<'_>) -> Result<()> {
     if let Some(parent) = job.out.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let (num, den) = job.fps;
-    let gop = (num as f64 / den as f64).round().max(1.0) as u32;
-    let fps = format!("{num}/{den}");
-    let width = job.resolution.width();
-    let height = job.resolution.height();
-    let interlace = if !job.resolution.is_720p() && is_interlaced_fps(job.fps) {
-        ":fake-interlaced=1:pic-struct=1"
-    } else {
-        ""
-    };
-    let mut cmd = Command::new(ffmpeg());
-    cmd.args([
-        "-hide_banner",
-        "-nostdin",
-        "-v",
-        "error",
-        "-progress",
-        "pipe:1",
-        "-y",
-    ]);
-    cmd.args([
-        "-loop",
-        "1",
-        "-framerate",
-        &fps,
-        "-t",
-        &format!("{:.3}", job.seconds),
-        "-i",
-    ])
-    .arg(job.background);
-    cmd.args(["-f", "sup", "-i"]).arg(job.sup);
-    if let Some(music) = job.music {
-        cmd.args(["-stream_loop", "-1", "-i"]).arg(music);
-    }
-    let mut filter = format!(
-        "[0:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,\
-         pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v]"
-    );
-    let mut maps = vec!["-map", "[v]", "-map", "1:0"];
-    if job.music.is_some() {
-        filter.push_str(";[2:a:0]apad[a]");
-        maps.extend(["-map", "[a]"]);
-    }
-    cmd.args(["-filter_complex", &filter]);
-    cmd.args(&maps);
-    let preset = if job.fast { "ultrafast" } else { "medium" };
-    cmd.args([
-        "-c:v",
-        "libx264",
-        "-preset",
-        preset,
-        "-profile:v",
-        "high",
-        "-level",
-        "4.1",
-        "-pix_fmt",
-        "yuv420p",
-        "-aspect",
-        "16:9",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-colorspace",
-        "bt709",
-        "-forced-idr",
-        "1",
-        "-crf",
-        if job.fast { "24" } else { "19" },
-        "-maxrate",
-        &MAX_VIDEO_BPS.to_string(),
-        "-bufsize",
-        &VBV_BUFFER.to_string(),
-        "-x264-params",
-        &format!(
-            "bluray-compat=1:slices=4:aud=1:nal-hrd=vbr:keyint={gop}:min-keyint=1:force-cfr=1{interlace}"
-        ),
-        "-r",
-        &fps,
-        "-c:s",
-        "copy",
-        "-streamid",
-        &format!("0:{VIDEO_PID}"),
-        "-streamid",
-        &format!("1:{IG_PID}"),
-    ]);
-    if job.music.is_some() {
+    let silent_audio_path = job.out.with_extension("silent.ac3");
+    let empty_pg_path = job.out.with_extension("empty.sup");
+    let result = (|| -> Result<()> {
+        let (num, den) = job.fps;
+        let gop = (num as f64 / den as f64).round().max(1.0) as u32;
+        let fps = format!("{num}/{den}");
+        let width = job.resolution.width();
+        let height = job.resolution.height();
+        let interlace = if !job.resolution.is_720p() && is_interlaced_fps(job.fps) {
+            ":fake-interlaced=1:pic-struct=1"
+        } else {
+            ""
+        };
+        if job.dummy_audio > 0 {
+            let mut scmd = Command::new(ffmpeg());
+            scmd.args([
+                "-hide_banner",
+                "-nostdin",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                &format!("{:.3}", job.seconds),
+                "-c:a",
+                "ac3",
+                "-b:a",
+                "192k",
+                "-f",
+                "ac3",
+            ])
+            .arg(&silent_audio_path);
+            run(&mut scmd, "ffmpeg silent menu audio")?;
+        }
+        if job.dummy_pg > 0 {
+            let empty = crate::pgs::encode_empty_sup(
+                width as u16,
+                height as u16,
+                crate::pgs::fps_to_pcs_frame_rate(job.fps),
+            )?;
+            std::fs::write(&empty_pg_path, empty)?;
+        }
+        let mut cmd = Command::new(ffmpeg());
         cmd.args([
-            "-c:a",
-            "ac3",
-            "-b:a",
-            "192000",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-streamid",
-            &format!("2:{AUDIO_PID}"),
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-y",
         ]);
-    }
-    cmd.args([
-        "-t",
-        &format!("{:.3}", job.seconds),
-        "-f",
-        "mpegts",
-        "-mpegts_m2ts_mode",
-        "1",
-        "-mpegts_pmt_start_pid",
-        &PMT_PID.to_string(),
-        "-mpegts_pcr_pid",
-        &PCR_PID.to_string(),
-    ]);
-    cmd.arg(job.out);
-    run_ffmpeg(
-        &mut cmd,
-        "ffmpeg menu encode",
-        job.seconds,
-        job.reporter,
-        "Encoding menus",
-        job.progress_base,
-        job.progress_span,
-    )?;
-    job.reporter.check_cancel()?;
-    crate::m2ts::fix_separate_pcr(job.out, VIDEO_PID, PCR_PID)?;
-    let video = crate::hdmv::VideoAttr::from_fps_resolution(job.fps, job.resolution)?;
-    crate::m2ts::set_video_descriptor(
-        job.out,
-        PMT_PID,
-        VIDEO_PID,
-        video.video_format,
-        video.frame_rate,
-    )?;
-    job.reporter
-        .progress(job.progress_base + job.progress_span, "Finalizing title");
-    Ok(())
+        cmd.args([
+            "-loop",
+            "1",
+            "-framerate",
+            &fps,
+            "-t",
+            &format!("{:.3}", job.seconds),
+            "-i",
+        ])
+        .arg(job.background);
+        cmd.args(["-f", "sup", "-i"]).arg(job.sup);
+        if let Some(music) = job.music {
+            cmd.args(["-stream_loop", "-1", "-i"]).arg(music);
+        }
+        let next_input = 2 + usize::from(job.music.is_some());
+        let silent_input = if job.dummy_audio > 0 {
+            cmd.args(["-f", "ac3", "-i"]).arg(&silent_audio_path);
+            Some(next_input)
+        } else {
+            None
+        };
+        let empty_input = if job.dummy_audio > 0 {
+            if job.dummy_pg > 0 {
+                cmd.args(["-f", "sup", "-i"]).arg(&empty_pg_path);
+                Some(next_input + 1)
+            } else {
+                None
+            }
+        } else if job.dummy_pg > 0 {
+            cmd.args(["-f", "sup", "-i"]).arg(&empty_pg_path);
+            Some(next_input)
+        } else {
+            None
+        };
+        let total_audio = usize::from(job.music.is_some()) + job.dummy_audio;
+        let mut filter = format!(
+            "[0:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,\
+             pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v]"
+        );
+        let mut maps: Vec<String> = vec![
+            "-map".to_string(),
+            "[v]".to_string(),
+            "-map".to_string(),
+            "1:0".to_string(),
+        ];
+        if job.music.is_some() {
+            filter.push_str(";[2:a:0]apad[a]");
+            maps.extend(["-map".to_string(), "[a]".to_string()]);
+        }
+        if let Some(idx) = silent_input {
+            let spec = format!("{idx}:a");
+            for _ in 0..job.dummy_audio {
+                maps.extend(["-map".to_string(), spec.clone()]);
+            }
+        }
+        if let Some(idx) = empty_input {
+            let spec = format!("{idx}:s");
+            for _ in 0..job.dummy_pg {
+                maps.extend(["-map".to_string(), spec.clone()]);
+            }
+        }
+        cmd.args(["-filter_complex", &filter]);
+        cmd.args(&maps);
+        let preset = if job.fast { "ultrafast" } else { "medium" };
+        cmd.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            preset,
+            "-profile:v",
+            "high",
+            "-level",
+            "4.1",
+            "-pix_fmt",
+            "yuv420p",
+            "-aspect",
+            "16:9",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-forced-idr",
+            "1",
+            "-crf",
+            if job.fast { "24" } else { "19" },
+            "-maxrate",
+            &MAX_VIDEO_BPS.to_string(),
+            "-bufsize",
+            &VBV_BUFFER.to_string(),
+            "-x264-params",
+            &format!(
+                "bluray-compat=1:slices=4:aud=1:nal-hrd=vbr:keyint={gop}:min-keyint=1:force-cfr=1{interlace}"
+            ),
+            "-r",
+            &fps,
+            "-c:s",
+            "copy",
+        ]);
+        if job.music.is_some() {
+            cmd.args(["-c:a", "ac3", "-b:a", "192000", "-ar", "48000", "-ac", "2"]);
+        } else if total_audio > 0 {
+            cmd.args(["-c:a", "copy"]);
+        }
+        cmd.args([
+            "-streamid",
+            &format!("0:{VIDEO_PID}"),
+            "-streamid",
+            &format!("1:{IG_PID}"),
+        ]);
+        let mut output_index = 2usize;
+        for k in 0..total_audio {
+            cmd.args([
+                "-streamid",
+                &format!("{output_index}:{}", AUDIO_PID + k as u16),
+            ]);
+            output_index += 1;
+        }
+        for k in 0..job.dummy_pg {
+            cmd.args([
+                "-streamid",
+                &format!("{output_index}:{}", PG_PID + k as u16),
+            ]);
+            output_index += 1;
+        }
+        cmd.args([
+            "-t",
+            &format!("{:.3}", job.seconds),
+            "-f",
+            "mpegts",
+            "-mpegts_m2ts_mode",
+            "1",
+            "-mpegts_pmt_start_pid",
+            &PMT_PID.to_string(),
+            "-mpegts_pcr_pid",
+            &PCR_PID.to_string(),
+        ]);
+        cmd.arg(job.out);
+        run_ffmpeg(
+            &mut cmd,
+            "ffmpeg menu encode",
+            job.seconds,
+            job.reporter,
+            "Encoding menus",
+            job.progress_base,
+            job.progress_span,
+        )?;
+        job.reporter.check_cancel()?;
+        crate::m2ts::fix_separate_pcr(job.out, VIDEO_PID, PCR_PID)?;
+        let video = crate::hdmv::VideoAttr::from_fps_resolution(job.fps, job.resolution)?;
+        crate::m2ts::set_video_descriptor(
+            job.out,
+            PMT_PID,
+            VIDEO_PID,
+            video.video_format,
+            video.frame_rate,
+        )?;
+        job.reporter
+            .progress(job.progress_base + job.progress_span, "Finalizing title");
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&silent_audio_path);
+    let _ = std::fs::remove_file(&empty_pg_path);
+    result
 }
 
 pub fn thumbnail(source: &Path, time: f64) -> Result<RgbaImage> {

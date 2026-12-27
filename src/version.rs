@@ -2,7 +2,7 @@
 //!
 //! LaserLab names each release after a My Little Pony character, following a
 //! roadmap of 0.x codenames that leads up to `"Trixie"` for the planned 1.0.0
-//! release. The 0.4.0 release is `"Rarity"`.
+//! release. The 0.4.0 and 0.4.1 releases are `"Rarity"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
@@ -11,10 +11,10 @@ pub const RELEASE_CODENAME: &str = "Rarity";
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.4.0`).
+/// Cargo package version without a leading `v` (e.g. `0.4.1`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.4.0 "Rarity"`.
+/// Display form used by the CLI, GUI toolbar and docs: `v0.4.1 "Rarity"`.
 pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Rarity\"");
 
 /// Full product version line used by `laserlab --version`.
@@ -57,10 +57,10 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
-        version: "0.4.0",
+        version: "0.4.0–0.4.1",
         codename: "Rarity",
-        title: "Setup Menu, Background Framing & Special Features",
-        summary: "Interactive Audio & Subtitles Setup menu with HDMV SetStream, custom background pan/zoom framing, toggleable Special Features menu and bonus clips.",
+        title: "Setup Menu, Hardware Fixes & Special Features",
+        summary: "Interactive Audio & Subtitles Setup menu with HDMV SetStream, background framing, Special Features menu, and hardware-validated Setup, DTS passthrough and strict PGS authoring fixes.",
         planned: false,
     },
     ReleaseMilestone {
@@ -74,9 +74,13 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
 
 /// Index of the release milestone matching the compiled crate version.
 pub fn current_timeline_index() -> Option<usize> {
-    RELEASE_TIMELINE
-        .iter()
-        .position(|row| row.version == VERSION)
+    RELEASE_TIMELINE.iter().position(|row| {
+        row.version == VERSION
+            || row
+                .version
+                .split(['–', '-'])
+                .any(|part| part.trim() == VERSION)
+    })
 }
 
 /// Return the next quote in the cycle and advance `cursor`.
@@ -99,7 +103,7 @@ mod tests {
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert!(CLI_VERSION.starts_with("v0.4.0"));
+        assert!(CLI_VERSION.starts_with("v0.4.1"));
     }
 
     #[test]
@@ -137,10 +141,12 @@ mod tests {
             rows.iter()
                 .any(|row| row.version == "0.3.0" && row.codename == "Twilight")
         );
-        assert!(
-            rows.iter()
-                .any(|row| row.version == "0.4.0" && row.codename == "Rarity" && !row.planned)
-        );
+        assert!(rows.iter().any(|row| {
+            row.version.contains("0.4.0")
+                && row.version.contains("0.4.1")
+                && row.codename == "Rarity"
+                && !row.planned
+        }));
         assert!(
             rows.iter()
                 .any(|row| row.version == "1.0.0" && row.codename == "Trixie" && row.planned)

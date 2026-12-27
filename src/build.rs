@@ -14,8 +14,8 @@ use crate::ig::{Button, ig_stream};
 use crate::imagegen::Canvas;
 use crate::m2ts::{ClipScan, scan, set_stream_types, stream_pids};
 use crate::media::{
-    IG_PID, MediaInfo, MenuEncode, MovieEncode, PMT_PID, VIDEO_PID, encode_menu, encode_movie,
-    probe, thumbnail,
+    IG_PID, MediaInfo, MenuEncode, MovieEncode, PG_PID, PMT_PID, VIDEO_PID, encode_menu,
+    encode_movie, probe, thumbnail,
 };
 use crate::menu::{self, DetailAction, PageNavKind};
 use crate::pgs;
@@ -70,6 +70,11 @@ struct MenuSpec {
     background: Canvas,
     buttons: Vec<MenuButtonSpec>,
     default: usize,
+    /// Minimum number of audio streams to include in this menu clip (Setup
+    /// menu needs placeholders matching its options so players retain PSR1).
+    required_audio_streams: usize,
+    /// Placeholder PGS subtitle stream languages (Setup menu PSR2 retention).
+    pg_langs: Vec<[u8; 3]>,
 }
 
 struct EncodedMenu {
@@ -348,11 +353,6 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         Some(music) => crate::media::duration(music)?.clamp(1.0, 120.0),
         None => 1.0,
     };
-    let mut menu_audio = Vec::new();
-    if project.menu.music.is_some() {
-        menu_audio.push(AudioAttr::und_ac3(2));
-    }
-
     let feature_indices = features::feature_indices(project);
     let special_indices = features::special_feature_indices(project);
     let feature_count = feature_indices.len();
@@ -424,7 +424,6 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             resolution,
             menu_seconds,
             project.menu.music.as_deref(),
-            &menu_audio,
             fps,
             reporter,
             pb,
@@ -509,6 +508,8 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             background: paint_main_background(theme, &base_canvas, &heading, &subtitle),
             buttons,
             default: 0,
+            required_audio_streams: 0,
+            pg_langs: Vec::new(),
         })?);
         let _ = title;
     }
@@ -563,6 +564,8 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             } else {
                 0
             },
+            required_audio_streams: 0,
+            pg_langs: Vec::new(),
         })?);
     }
 
@@ -636,6 +639,8 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             background: paint_main_background(theme, &base_canvas, &heading, &subtitle),
             buttons,
             default: 0,
+            required_audio_streams: 0,
+            pg_langs: Vec::new(),
         })?);
     }
 
@@ -703,6 +708,8 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
                 ),
                 buttons,
                 default: 0,
+                required_audio_streams: 0,
+                pg_langs: Vec::new(),
             })?);
         }
     }
@@ -754,6 +761,8 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             ),
             buttons,
             default: 0,
+            required_audio_streams: audio_options.len(),
+            pg_langs: setup_dummy_pg_langs(project),
         })?);
     }
 
@@ -813,7 +822,13 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         write_pair(
             &bdmv,
             &format!("CLIPINF/{id:05}.clpi"),
-            &clpi(&menu.scan, &video_attr, &menu_audio, &[], true),
+            &clpi(
+                &menu.scan,
+                &video_attr,
+                &menu.item.audio,
+                &menu.item.pg,
+                true,
+            ),
         )?;
     }
 
@@ -879,6 +894,25 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     }
     reporter.progress(1.0, "Done");
     Ok(output)
+}
+
+fn setup_dummy_pg_langs(project: &Project) -> Vec<[u8; 3]> {
+    let features = features::feature_indices(project);
+    let max_subs = features
+        .iter()
+        .map(|&i| project.titles[i].subtitles.len())
+        .max()
+        .unwrap_or(0);
+    (0..max_subs)
+        .map(|k| {
+            features
+                .iter()
+                .map(|&i| &project.titles[i])
+                .find(|title| k < title.subtitles.len())
+                .map(|title| language_bytes(&title.subtitles[k].language))
+                .unwrap_or(*b"und")
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -984,11 +1018,6 @@ fn build_series(
         Some(music) => crate::media::duration(music)?.clamp(1.0, 120.0),
         None => 1.0,
     };
-    let mut menu_audio = Vec::new();
-    if project.menu.music.is_some() {
-        menu_audio.push(AudioAttr::und_ac3(2));
-    }
-
     let mut thumbs: Vec<RgbaImage> = Vec::with_capacity(project.titles.len());
     for (i, title) in project.titles.iter().enumerate() {
         reporter.check_cancel()?;
@@ -1077,6 +1106,8 @@ fn build_series(
             background: menu::series_main_background(theme, &base_canvas, series),
             buttons,
             default: 0,
+            required_audio_streams: 0,
+            pg_langs: Vec::new(),
         });
     }
 
@@ -1129,6 +1160,8 @@ fn build_series(
             background: menu::page_background(theme, &base_canvas, series, page, page_count),
             buttons,
             default: 0,
+            required_audio_streams: 0,
+            pg_langs: Vec::new(),
         });
     }
 
@@ -1180,6 +1213,8 @@ fn build_series(
                 ),
                 buttons,
                 default: 0,
+                required_audio_streams: 0,
+                pg_langs: Vec::new(),
             });
         }
     }
@@ -1238,6 +1273,8 @@ fn build_series(
                 ),
                 buttons,
                 default: 0,
+                required_audio_streams: 0,
+                pg_langs: Vec::new(),
             });
         }
     }
@@ -1299,6 +1336,8 @@ fn build_series(
                 ),
                 buttons,
                 default: 0,
+                required_audio_streams: 0,
+                pg_langs: Vec::new(),
             });
         }
     }
@@ -1350,6 +1389,8 @@ fn build_series(
             ),
             buttons,
             default: 0,
+            required_audio_streams: audio_options.len(),
+            pg_langs: setup_dummy_pg_langs(project),
         });
     }
 
@@ -1371,7 +1412,6 @@ fn build_series(
             project.resolution(),
             menu_seconds,
             project.menu.music.as_deref(),
-            &menu_audio,
             fps,
             reporter,
             pb,
@@ -1438,7 +1478,13 @@ fn build_series(
         write_pair(
             &bdmv,
             &format!("CLIPINF/{id:05}.clpi"),
-            &clpi(&menu.scan, video_attr, &menu_audio, &[], true),
+            &clpi(
+                &menu.scan,
+                video_attr,
+                &menu.item.audio,
+                &menu.item.pg,
+                true,
+            ),
         )?;
     }
 
@@ -1591,7 +1637,6 @@ fn build_menu_clip(
     resolution: OutputResolution,
     menu_seconds: f64,
     music: Option<&Path>,
-    menu_audio: &[AudioAttr],
     fps: (u32, u32),
     reporter: &Reporter,
     progress_base: f32,
@@ -1663,6 +1708,11 @@ fn build_menu_clip(
         resolution.height() as u16,
     )?;
     std::fs::write(&sup_path, ig)?;
+    let base_audio = usize::from(music.is_some());
+    let total_audio = base_audio.max(spec.required_audio_streams);
+    let dummy_audio = total_audio - base_audio;
+    let pg_langs = spec.pg_langs;
+    let dummy_pg = pg_langs.len();
     encode_menu(&MenuEncode {
         background: &bg_path,
         sup: &sup_path,
@@ -1672,17 +1722,32 @@ fn build_menu_clip(
         resolution,
         seconds: menu_seconds,
         fast: project.encoding.fast,
+        dummy_audio,
+        dummy_pg,
         reporter,
         progress_base,
         progress_span,
     })?;
-    set_stream_types(&clip_path, &[(IG_PID, 0x91)], PMT_PID)?;
+    let mut stream_types = vec![(IG_PID, 0x91)];
+    for k in 0..dummy_pg {
+        stream_types.push((PG_PID + k as u16, 0x90));
+    }
+    set_stream_types(&clip_path, &stream_types, PMT_PID)?;
     let pids = stream_pids(&clip_path, PMT_PID)?;
     if pids.get(&IG_PID) != Some(&0x91) {
         bail!(
             "menu playlist {id}: IG stream type is {:?}, expected 0x91",
             pids.get(&IG_PID)
         );
+    }
+    for k in 0..dummy_pg {
+        let pid = PG_PID + k as u16;
+        if pids.get(&pid) != Some(&0x90) {
+            bail!(
+                "menu playlist {id}: placeholder PG stream {pid:#06x} type is {:?}, expected 0x90",
+                pids.get(&pid)
+            );
+        }
     }
     let scan_result = scan(&clip_path, VIDEO_PID)?;
     copy_file(&clip_path, &bdmv.join(format!("STREAM/{id:05}.m2ts")))?;
@@ -1691,8 +1756,8 @@ fn build_menu_clip(
         in_time: (scan_result.first_pts / 2) as u32,
         out_time: (scan_result.end_pts / 2) as u32,
         video: video_attr.clone(),
-        audio: menu_audio.to_vec(),
-        pg: Vec::new(),
+        audio: vec![AudioAttr::und_ac3(2); total_audio],
+        pg: pg_langs,
         ig: true,
         still_mode: 2,
         still_time: 0,
@@ -1885,12 +1950,13 @@ pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<Pat
             background: bg,
             buttons,
             default: 0,
+            required_audio_streams: 0,
+            pg_langs: Vec::new(),
         },
         theme,
         resolution,
         1.0,
         None,
-        &[],
         fps,
         reporter,
         0.60,

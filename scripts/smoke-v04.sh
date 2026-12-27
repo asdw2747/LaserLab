@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test for LaserLab v0.4.0 "Rarity": background framing,
+# End-to-end smoke test for LaserLab v0.4 "Rarity": background framing,
 # Special Features pages + return routing, Play All exclusion, and the
 # interactive Audio & Subtitles SetStream setup menu in Movie and Series modes.
 set -euo pipefail
@@ -173,6 +173,11 @@ test -f "$WORK/out-movie/BDMV/index.bdmv"
 test "$(ls "$WORK/out-movie/BDMV/PLAYLIST" | wc -l | tr -d ' ')" -eq 15
 test -f "$WORK/out-movie/BDMV/PLAYLIST/00015.mpls"
 test ! -e "$WORK/out-movie/BDMV/PLAYLIST/00016.mpls"
+# Setup menu clip carries placeholder streams matching its audio/subtitle options
+# so strict players retain SetStream selections (2 audio + 1 PG here).
+SETUP_CODECS="$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$WORK/out-movie/BDMV/STREAM/00015.m2ts")"
+test "$(echo "$SETUP_CODECS" | grep -c '^ac3$')" -eq 2
+test "$(echo "$SETUP_CODECS" | grep -c '^hdmv_pgs_subtitle$')" -eq 1
 
 python3 - "$WORK/out-movie" movie <<'PY'
 import struct
@@ -300,6 +305,9 @@ grep -q "setup menu: Audio & Subtitles" "$WORK/build-series.log"
 test "$(ls "$WORK/out-series/BDMV/PLAYLIST" | wc -l | tr -d ' ')" -eq 8
 test -f "$WORK/out-series/BDMV/PLAYLIST/00008.mpls"
 test ! -e "$WORK/out-series/BDMV/PLAYLIST/00009.mpls"
+S_SETUP_CODECS="$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$WORK/out-series/BDMV/STREAM/00008.m2ts")"
+test "$(echo "$S_SETUP_CODECS" | grep -c '^ac3$')" -eq 2
+test "$(echo "$S_SETUP_CODECS" | grep -c '^hdmv_pgs_subtitle$')" -eq 0
 
 python3 - "$WORK/out-series" series <<'PY'
 import struct
@@ -476,4 +484,4 @@ if command -v bd_info >/dev/null 2>&1; then
   bd_info "$WORK/out-series" | grep -q "HDMV titles         : 8"
 fi
 
-echo "v0.4.0 Rarity smoke test passed: $WORK"
+echo "v0.4 Rarity smoke test passed: $WORK"

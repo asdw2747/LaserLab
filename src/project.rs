@@ -400,6 +400,7 @@ pub enum AudioCodec {
     Auto,
     Ac3,
     Eac3,
+    /// Accepted for legacy copy/auto project files; DTS encoding is not supported.
     Dts,
     Lpcm,
 }
@@ -1041,13 +1042,15 @@ impl Project {
         for (i, track) in title.audio.iter().enumerate() {
             normalize_lang(&track.language)
                 .with_context(|| format!("title {label:?} audio track {} language", i + 1))?;
+            if track.mode == AudioMode::Encode && track.codec == AudioCodec::Dts {
+                bail!(
+                    "title {label:?} audio track {}: DTS encoding is not supported; use Auto/Copy for DTS/DTS-HD passthrough or encode to AC-3/E-AC-3/LPCM",
+                    i + 1
+                );
+            }
             if track.mode != crate::project::AudioMode::Copy {
                 if let Some(bitrate) = track.bitrate {
-                    let max = if track.codec == crate::project::AudioCodec::Dts {
-                        1_536_000
-                    } else {
-                        640_000
-                    };
+                    let max = 640_000;
                     if !(32_000..=max).contains(&bitrate) {
                         bail!(
                             "title {label:?} audio track {} bitrate must be between 32,000 and {max} bit/s for this codec",
@@ -1239,6 +1242,24 @@ mod tests {
             .audio
             .push(AudioTrackConfig::new(0, "eng", Some(1)));
         assert!(p.validate_for_build(&[12.0]).is_err());
+    }
+
+    #[test]
+    fn dts_encode_is_rejected_but_copy_config_still_loads() {
+        let mut p = project(vec![0.0]);
+        let mut track = AudioTrackConfig::new(0, "eng", None);
+        track.mode = AudioMode::Encode;
+        track.codec = AudioCodec::Dts;
+        p.titles[0].audio.push(track);
+        let err = p.validate_for_build(&[12.0]).unwrap_err();
+        assert!(format!("{err:#}").contains("DTS encoding is not supported"));
+
+        let mut copy = project(vec![0.0]);
+        let mut track = AudioTrackConfig::new(0, "eng", None);
+        track.mode = AudioMode::Copy;
+        track.codec = AudioCodec::Dts;
+        copy.titles[0].audio.push(track);
+        copy.validate_for_build(&[12.0]).unwrap();
     }
 
     #[test]

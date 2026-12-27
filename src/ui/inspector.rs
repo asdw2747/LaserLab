@@ -428,7 +428,6 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         AudioCodec::Auto,
                                         AudioCodec::Ac3,
                                         AudioCodec::Eac3,
-                                        AudioCodec::Dts,
                                         AudioCodec::Lpcm,
                                     ] {
                                         if ui
@@ -448,16 +447,12 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     if show_bitrate {
                         let source_channels =
                             stream_channels.get(track.source).copied().unwrap_or(2);
-                        let is_dts =
-                            track.mode == AudioMode::Encode && track.codec == AudioCodec::Dts;
-                        let fallback_kbps = if is_dts {
-                            if source_channels > 2 { 1536 } else { 768 }
-                        } else if source_channels > 2 {
+                        let fallback_kbps = if source_channels > 2 {
                             640
                         } else {
                             default_audio_kbps
                         };
-                        let max_kbps = if is_dts { 1536 } else { 640 };
+                        let max_kbps = 640;
                         let mut kbps = track.bitrate.unwrap_or(fallback_kbps * 1000) / 1000;
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Bitrate").size(11.0).color(theme::MUTED));

@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.4.0) and is published on GitHub as an early preview.
+preview stage (0.4.1) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -9,8 +9,52 @@ preview stage (0.4.0) and is published on GitHub as an early preview.
 | --- | --- | --- | --- |
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
-| 0.4.0 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, and Release Codenames modal | Current |
+| 0.4.0–0.4.1 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, and hardware-validated Setup/DTS/PGS fixes | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony codename roadmap | Planned |
+
+## 0.4.1 - 2026-12-27 — LaserLab v0.4.1 "Rarity" (hardware validation fixes: Setup, real DTS, PGS)
+
+### Hardware-validated fixes
+
+- **Setup menu placeholder streams:** menu clips now carry silent AC-3
+  placeholder streams matching the Setup audio options and empty PGS
+  placeholder streams matching the Setup subtitle options, with matching
+  MPLS/CLPI/PMT stream entries. Strict players now retain Setup PSR1/PSR2
+  selections; Setup Audio 2 (660 Hz) and Setup Audio 3 (real DTS) were
+  validated on Samsung BD-J6300 and UBD-KM85C.
+- **SRT→PGS authoring strictness and timing:** every PGS RLE scanline
+  (including the last row) now ends with the required `00 00` marker; SRT→PGS
+  streams no longer start with an unnecessary empty epoch-start clear display
+  set; PGS segments now carry HDMV graphics decode timestamps (PTS/DTS decode
+  lead based on plane/window/object sizes). Authored SRT→PGS subtitles were
+  validated on Samsung BD-J6300/UBD-KM85C, Sony BDP-BX37, and Panasonic
+  DP-UB420, alongside a commercial PGS control track.
+- **Real DTS / DTS-HD MA validation:** real 48 kHz commercial DTS 5.1 core and
+  DTS-HD MA 5.1 passthrough streams played cleanly on Samsung (both players),
+  Panasonic DP-UB420 → Onkyo TX-RN555 (both), and Sony BDP-BX37 (DTS core;
+  its AVR supports DTS but not DTS-HD/MA). Synthetic DTS fixtures caused
+  crashes/silence on hardware and are no longer used for hardware validation.
+
+### Changed / Removed
+
+- **Removed synthetic FFmpeg DTS encoding.** The GUI Convert codec list no
+  longer offers DTS, and `mode = "encode"` with `codec = "dts"` is rejected
+  with a clear validation error. DTS, DTS-HD, and DTS-HD MA passthrough
+  remains supported via `auto` / `copy`; legacy project files using
+  `codec = "dts"` with auto/copy still load.
+- Version bumped to `0.4.1`; `RELEASE_TIMELINE` now groups `0.4.0–0.4.1` as
+  `"Rarity"`. Updated README/FEATURE_MAP/packaging docs and release codename
+  table.
+
+### Tests
+
+- Added unit coverage for PGS decode-lead timing, final RLE `00 00` markers,
+  and removal of the leading empty clear display set; extended
+  `smoke-subtitles.sh` to assert strict PGS structure and
+  `smoke-v04.sh` already checks Setup placeholder stream counts.
+- Added audio planning/project validation tests rejecting synthetic DTS
+  encoding while keeping DTS/DTS-HD passthrough copy; `cargo test` passes
+  (120 tests) and `./scripts/release-check.sh` passes.
 
 ## 0.4.0 - 2026-12-26 — LaserLab v0.4.0 "Rarity" (Setup menu, background framing & Special Features)
 

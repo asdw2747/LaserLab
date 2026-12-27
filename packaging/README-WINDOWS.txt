@@ -1,4 +1,4 @@
-LaserLab 0.4.0 "Rarity" (Windows portable, early preview)
+LaserLab 0.4.1 "Rarity" (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -73,7 +73,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.4.0 "Rarity" pill in the toolbar to cycle Rarity studio quotes in
+   the v0.4.1 "Rarity" pill in the toolbar to cycle Rarity studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -89,7 +89,8 @@ Disc features
 -------------
 - 1080p or 720p H.264 video; passthrough for AC-3, E-AC-3, DTS/DTS-HD,
   TrueHD/Atmos with tsMuxeR Blu-ray primary-audio PES framing; lossless LPCM
-  and multichannel AC-3/E-AC-3/DTS fallbacks
+  and multichannel AC-3/E-AC-3 fallbacks (DTS/DTS-HD are passthrough-only;
+  the synthetic DTS encoder was removed in v0.4.1)
 - Movie mode supports up to 9 main feature titles; TV Series mode supports up
   to 24 episodes with paginated 4- or 6-card episode grids, optional episode
   detail pages (thumbnail, synopsis, Play Episode, Scenes/Chapters), and
@@ -104,7 +105,7 @@ Disc features
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
   margin, and color styling
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.4.0 "Rarity" studio workstation UI with named cobalt accents
+- v0.4.1 "Rarity" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN), track/readiness badges
   (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
   a clickable release-codename version pill with Rarity studio quotes, and the
@@ -121,9 +122,14 @@ Disc features
   with the player's remote/navigation buttons; otherwise selection uses the
   Blu-ray player's remote buttons (and imported subtitles start in the off
   state on most players).
+- Hardware-validated: original HDMV menus/Play/Scenes on Samsung BD-J6300,
+  Samsung UBD-KM85C, Sony BDP-BX37 and Panasonic DP-UB420; Setup menu
+  audio/subtitle selection with placeholder streams on Samsung; commercial PGS
+  and authored SRT-to-PGS subtitles on Samsung, Sony and Panasonic; real DTS
+  5.1 core and DTS-HD MA passthrough on Samsung and Panasonic/Onkyo (DTS core
+  on Sony's DTS-only AVR).
 - Software-verified but pending hardware validation: Special Features pages
-  and return routing, Setup menu SetStream audio/subtitle controls, background
-  framing, SRT-to-PGS authored subtitles, new menu templates/branding, TV
+  and return routing, background framing, new menu templates/branding, TV
   Series menus and GPR0 Play All navigation, TrueHD/Atmos, E-AC-3, DTS-HD HR,
   and multichannel LPCM.
 - Still menus are used (no infinite VM loop) for broad Blu-ray player support.

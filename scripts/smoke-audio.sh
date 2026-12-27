@@ -17,7 +17,9 @@ tone=(-f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2"
       -af "pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0")
 ffmpeg -hide_banner -v error -y "${tone[@]}" -c:a ac3 -b:a 448k "$WORK/ac3.mkv"
 ffmpeg -hide_banner -v error -y "${tone[@]}" -c:a eac3 -b:a 192k "$WORK/eac3.mkv"
-ffmpeg -hide_banner -v error -y "${tone[@]}" -c:a dca -strict -2 -b:a 1536k "$WORK/dts.mkv"
+# DTS fixtures are never generated with FFmpeg. This independently encoded
+# 5.1 core (dcaenc, 1536 kbps, 48 kHz) is muxed unchanged below.
+ffmpeg -hide_banner -v error -y -f dts -i "$ROOT/samples/fixtures/dts_core_5_1.dts" -c copy "$WORK/dts.mkv"
 ffmpeg -hide_banner -v error -y "${tone[@]}" -c:a flac "$WORK/flac.mkv"
 ffmpeg -hide_banner -v error -y "${tone[@]}" -c:a aac -b:a 384k "$WORK/aac.mkv"
 ffmpeg -hide_banner -v error -y "${tone[@]}" -c:a truehd -strict -2 -b:a 1500k "$WORK/truehd.mkv"

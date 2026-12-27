@@ -78,6 +78,36 @@ grep -q '^5.500000,14' "$WORK/packets.txt"
 ffprobe -v error -select_streams s -show_entries stream=codec_name -of csv=p=0 \
   "$WORK/out/BDMV/STREAM/00001.m2ts" | grep -q '^hdmv_pgs_subtitle$'
 
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$SUP" <<'PY'
+import struct
+import sys
+
+data = open(sys.argv[1], "rb").read()
+offset = 0
+first = None
+ods = 0
+while offset + 13 <= len(data):
+    assert data[offset:offset + 2] == b"PG"
+    pts, dts = struct.unpack(">II", data[offset + 2:offset + 10])
+    kind = data[offset + 10]
+    size = struct.unpack(">H", data[offset + 11:offset + 13])[0]
+    payload = data[offset + 13:offset + 13 + size]
+    if first is None:
+        assert kind == 0x16, "first PGS segment must be PCS"
+        assert pts > dts, "visible PGS display set needs decode lead"
+        assert payload[7] == 0x80 and payload[10] == 1, "first set should be visible epoch start"
+        first = (pts, dts)
+    if kind == 0x15:
+        assert payload.endswith(b"\x00\x00"), "ODS RLE must end with EOL 00 00"
+        ods += 1
+    offset += 13 + size
+assert offset == len(data)
+assert ods == 2, ods
+assert first[0] == 45_000, (first, "script should start at first cue, not PTS 0 clear")
+PY
+fi
+
 # Decode the generated PGS with FFmpeg and overlay a frame to make sure it renders.
 ffmpeg -hide_banner -nostdin -v error -y \
   -f lavfi -i "color=c=0x203040:s=1920x1080:r=24000/1001:d=6" \

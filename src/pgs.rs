@@ -684,21 +684,43 @@ fn encode_rle(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
                 remaining -= chunk;
             }
         }
-        if row + 1 < height {
-            out.push(0);
-            out.push(0);
-        }
+        // PGS lines (including the last scanline) must end with 00 00.
+        out.push(0);
+        out.push(0);
     }
     out
 }
 
-fn write_segment(out: &mut Vec<u8>, pts: u32, kind: u8, payload: &[u8]) -> Result<()> {
+/// PGS decoder timing rates from the HDMV graphics buffer model (ticks are
+/// on the 90 kHz clock).
+const PGS_FREQ: u64 = 90_000;
+/// Object buffer -> graphics plane transfer rate (Rc), bits per second.
+const PGS_RC_BPS: u64 = 32_000_000;
+/// Coded data -> object buffer decode rate (Rd), bits per second.
+const PGS_RD_BPS: u64 = 16_000_000;
+
+fn pgs_ticks(pixels: u64, rate_bps: u64) -> u32 {
+    let numerator = pixels.saturating_mul(PGS_FREQ);
+    numerator.div_ceil(rate_bps).min(u32::MAX as u64) as u32
+}
+
+/// Decode duration needed to clear/transfer a window or full plane at Rc.
+fn plane_clear_ticks(width: u16, height: u16) -> u32 {
+    pgs_ticks(width as u64 * height as u64, PGS_RC_BPS)
+}
+
+/// Decode duration needed to reconstruct an object at Rd.
+fn object_decode_ticks(width: u16, height: u16) -> u32 {
+    pgs_ticks(width as u64 * height as u64, PGS_RD_BPS)
+}
+
+fn write_segment(out: &mut Vec<u8>, pts: u32, dts: u32, kind: u8, payload: &[u8]) -> Result<()> {
     if payload.len() > u16::MAX as usize {
         bail!("PGS segment payload is too large ({} bytes)", payload.len());
     }
     out.extend_from_slice(b"PG");
     out.extend_from_slice(&pts.to_be_bytes());
-    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&dts.to_be_bytes());
     out.push(kind);
     out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     out.extend_from_slice(payload);
@@ -725,7 +747,12 @@ fn write_clear_display(
     pcs.push(0); // palette update flag
     pcs.push(0); // palette id
     pcs.push(0); // composition objects
-    write_segment(out, pts, 0x16, &pcs)?;
+    let decode = match window {
+        Some(w) => plane_clear_ticks(w.width, w.height),
+        None => plane_clear_ticks(width, height),
+    };
+    let dts_start = pts.saturating_sub(decode);
+    write_segment(out, pts, dts_start, 0x16, &pcs)?;
 
     let mut wds = Vec::new();
     match window {
@@ -739,8 +766,8 @@ fn write_clear_display(
         }
         None => wds.push(0),
     }
-    write_segment(out, pts, 0x17, &wds)?;
-    write_segment(out, pts, 0x80, &[])
+    write_segment(out, dts_start, dts_start, 0x17, &wds)?;
+    write_segment(out, dts_start, dts_start, 0x80, &[])
 }
 
 fn write_visible_display(
@@ -767,7 +794,13 @@ fn write_visible_display(
     pcs.push(0); // object flags (not cropped, not forced)
     pcs.extend_from_slice(&rendered.x.to_be_bytes());
     pcs.extend_from_slice(&rendered.y.to_be_bytes());
-    write_segment(out, pts, 0x16, &pcs)?;
+    let epoch_clear = plane_clear_ticks(width, height);
+    let window_write = plane_clear_ticks(rendered.window.width, rendered.window.height);
+    let decode = epoch_clear.saturating_add(window_write);
+    let dts_start = pts.saturating_sub(decode);
+    let object_decode = object_decode_ticks(rendered.width, rendered.height);
+    let decode_end = dts_start.saturating_add(object_decode);
+    write_segment(out, pts, dts_start, 0x16, &pcs)?;
 
     let mut wds = Vec::with_capacity(10);
     wds.push(1);
@@ -776,7 +809,7 @@ fn write_visible_display(
     wds.extend_from_slice(&rendered.window.y.to_be_bytes());
     wds.extend_from_slice(&rendered.window.width.to_be_bytes());
     wds.extend_from_slice(&rendered.window.height.to_be_bytes());
-    write_segment(out, pts, 0x17, &wds)?;
+    write_segment(out, pts.saturating_sub(window_write), dts_start, 0x17, &wds)?;
 
     let mut pds = Vec::with_capacity(7 + rendered.palette.len() * 5);
     pds.push(0); // palette id
@@ -789,7 +822,7 @@ fn write_visible_display(
         pds.push(*cb);
         pds.push(*alpha);
     }
-    write_segment(out, pts, 0x14, &pds)?;
+    write_segment(out, dts_start, dts_start, 0x14, &pds)?;
 
     let object_data_len = 4 + rendered.rle.len();
     if object_data_len > 0xFF_FFFF {
@@ -817,9 +850,9 @@ fn write_visible_display(
             payload.extend_from_slice(&rendered.height.to_be_bytes());
         }
         payload.extend_from_slice(chunk);
-        write_segment(out, pts, 0x15, &payload)?;
+        write_segment(out, decode_end, dts_start, 0x15, &payload)?;
     }
-    write_segment(out, pts, 0x80, &[])
+    write_segment(out, decode_end, decode_end, 0x80, &[])
 }
 
 /// Convert timed cues into a PGS `.sup` byte stream for the given video dimensions.
@@ -844,19 +877,6 @@ pub fn encode_pgs(
         .map_err(|err| anyhow::anyhow!("could not load bundled subtitle font: {err}"))?;
     let mut out = Vec::new();
     let mut composition_number = 0u16;
-    let first_ticks = seconds_to_ticks(cues[0].start)?;
-    if first_ticks > 0 {
-        write_clear_display(
-            &mut out,
-            0,
-            width,
-            height,
-            fps_byte,
-            &mut composition_number,
-            true,
-            None,
-        )?;
-    }
     for (index, cue) in cues.iter().enumerate() {
         let start_ticks = seconds_to_ticks(cue.start)?;
         let end_ticks = seconds_to_ticks(cue.end)?;
@@ -887,6 +907,28 @@ pub fn encode_pgs(
             )?;
         }
     }
+    Ok(out)
+}
+
+/// Build a minimal empty PGS stream (an epoch-start clear display set with no
+/// objects). Used as a silent placeholder subtitle track for the Setup menu so
+/// strict players keep PSR2 subtitle stream selections valid.
+pub fn encode_empty_sup(width: u16, height: u16, fps_byte: u8) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 {
+        bail!("invalid video dimensions for empty PGS stream");
+    }
+    let mut out = Vec::new();
+    let mut composition_number = 0u16;
+    write_clear_display(
+        &mut out,
+        0,
+        width,
+        height,
+        fps_byte,
+        &mut composition_number,
+        true,
+        None,
+    )?;
     Ok(out)
 }
 
@@ -993,6 +1035,74 @@ mod tests {
     }
 
     #[test]
+    fn pgs_display_sets_include_decode_lead_times() {
+        let cues = parse_srt(
+            "1\n00:00:01,000 --> 00:00:02,500\nHello subtitles\n\n2\n00:00:03,000 --> 00:00:04,000\nSecond cue\n",
+        )
+        .unwrap();
+        let bytes = encode_pgs(&cues, 1920, 1080, 0x10, &PgsStyle::default()).unwrap();
+        let mut offset = 0usize;
+        let mut sets: Vec<Vec<(u8, u32, u32, Vec<u8>)>> = Vec::new();
+        let mut current = Vec::new();
+        while offset + 13 <= bytes.len() {
+            assert_eq!(&bytes[offset..offset + 2], b"PG");
+            let pts = u32::from_be_bytes(bytes[offset + 2..offset + 6].try_into().unwrap());
+            let dts = u32::from_be_bytes(bytes[offset + 6..offset + 10].try_into().unwrap());
+            let kind = bytes[offset + 10];
+            let len =
+                u16::from_be_bytes(bytes[offset + 11..offset + 13].try_into().unwrap()) as usize;
+            let payload = bytes[offset + 13..offset + 13 + len].to_vec();
+            current.push((kind, pts, dts, payload));
+            offset += 13 + len;
+            if kind == 0x80 {
+                sets.push(std::mem::take(&mut current));
+            }
+        }
+        assert_eq!(offset, bytes.len());
+        assert_eq!(sets.len(), 4); // 2 visible + 2 clears; no leading empty clear
+        for (index, set) in sets.iter().enumerate() {
+            let (_, pcs_pts, pcs_dts, pcs) = &set[0];
+            assert_eq!(set[0].0, 0x16);
+            assert!(pcs_pts >= pcs_dts);
+            let objects = pcs[10] as usize;
+            if index.is_multiple_of(2) {
+                assert_eq!(objects, 1);
+                assert_eq!(pcs[7], 0x80); // visible epoch start
+            } else {
+                assert_eq!(objects, 0);
+                assert_eq!(pcs[7], 0x00); // clear
+            }
+            let mut last_dts = *pcs_dts;
+            for (kind, pts, dts, payload) in set {
+                assert!(pts >= dts, "segment {kind:02x} pts {pts} < dts {dts}");
+                assert!(*dts >= last_dts);
+                last_dts = *dts;
+                match kind {
+                    0x16 => {}
+                    0x17 => assert_eq!(*dts, *pcs_dts),
+                    0x14 => assert_eq!(pts, dts),
+                    0x15 => {
+                        assert_eq!(*dts, *pcs_dts);
+                        assert_eq!(objects, 1);
+                        assert!(*pts > *dts);
+                        assert!(payload.ends_with(&[0, 0]), "ODS RLE must end with EOL");
+                    }
+                    0x80 => {
+                        if objects > 0 {
+                            assert!(*pts > *pcs_dts);
+                            assert_eq!(pts, dts);
+                        }
+                    }
+                    other => panic!("unexpected segment {other:02x}"),
+                }
+            }
+            if objects > 0 {
+                assert!(*pcs_pts > *pcs_dts, "visible display set needs decode lead");
+            }
+        }
+    }
+
+    #[test]
     fn rle_round_trips_simple_bitmap() {
         // 5x3 image: zero background, one colored rectangle and a single pixel.
         let width = 5;
@@ -1003,6 +1113,7 @@ mod tests {
         pixels[3] = 1;
         pixels[8] = 2;
         let rle = encode_rle(&pixels, width, height);
+        assert!(rle.ends_with(&[0, 0]), "last RLE row needs 00 00");
         // Decode with the same rules as the FFmpeg PGS decoder.
         let mut decoded = Vec::new();
         let mut i = 0;
@@ -1082,6 +1193,7 @@ mod tests {
             pixels[2 * width + x] = 7;
         }
         let rle = encode_rle(&pixels, width, height);
+        assert!(rle.ends_with(&[0, 0]), "last RLE row needs 00 00");
         assert_eq!(decode_rle_like_ffmpeg(&rle, width, height), pixels);
 
         // Exercise the extended >64 runs and >16383 chunk splitting.
@@ -1130,6 +1242,15 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn empty_sup_is_clear_display_set() {
+        let bytes = encode_empty_sup(1920, 1080, 0x10).unwrap();
+        assert!(bytes.starts_with(b"PG"));
+        assert_eq!(bytes[10], 0x16);
+        assert_eq!(bytes.len(), 51);
+        assert!(encode_empty_sup(0, 1080, 0x10).is_err());
     }
 
     #[test]

@@ -16,7 +16,6 @@ pub const LOSSLESS_AUDIO_FALLBACK_BPS: u64 = 3_500_000;
 pub enum EncodeCodec {
     Ac3,
     Eac3,
-    Dts,
     Lpcm,
 }
 
@@ -25,7 +24,6 @@ impl EncodeCodec {
         match self {
             Self::Ac3 => "ac3",
             Self::Eac3 => "eac3",
-            Self::Dts => "dca",
             Self::Lpcm => "pcm_bluray",
         }
     }
@@ -34,7 +32,6 @@ impl EncodeCodec {
         match self {
             Self::Ac3 => "AC-3",
             Self::Eac3 => "E-AC-3",
-            Self::Dts => "DTS",
             Self::Lpcm => "LPCM",
         }
     }
@@ -43,7 +40,6 @@ impl EncodeCodec {
         match self {
             Self::Ac3 => CODING_AC3,
             Self::Eac3 => CODING_EAC3,
-            Self::Dts => CODING_DTS,
             Self::Lpcm => CODING_LPCM,
         }
     }
@@ -209,7 +205,7 @@ fn encode_lossy(
 ) -> ResolvedAudio {
     let src_channels = source.map(|s| s.channels).filter(|c| *c > 0).unwrap_or(2);
     let max_channels = match target {
-        EncodeCodec::Ac3 | EncodeCodec::Eac3 | EncodeCodec::Dts => 6,
+        EncodeCodec::Ac3 | EncodeCodec::Eac3 => 6,
         EncodeCodec::Lpcm => 8,
     };
     let channels = src_channels.min(max_channels).max(1);
@@ -224,15 +220,7 @@ fn encode_lossy(
             ),
         );
     }
-    if target == EncodeCodec::Dts {
-        append_warning(
-            &mut warning,
-            "FFmpeg's DTS encoder is experimental; AC-3 or LPCM are safer fallbacks",
-        );
-    }
-    let default_for_target = if target == EncodeCodec::Dts {
-        if channels > 2 { 1_536_000 } else { 768_000 }
-    } else if channels > 2 {
+    let default_for_target = if channels > 2 {
         640_000
     } else {
         default_bitrate
@@ -315,7 +303,7 @@ fn resolve_encode(
     source_index: Option<usize>,
     language: [u8; 3],
     default_bitrate: u64,
-) -> ResolvedAudio {
+) -> Result<ResolvedAudio> {
     let target = match cfg.codec {
         AudioCodec::Auto => {
             if source.is_some_and(|s| is_lossless(&s.codec.to_ascii_lowercase())) {
@@ -326,13 +314,15 @@ fn resolve_encode(
         }
         AudioCodec::Ac3 => EncodeCodec::Ac3,
         AudioCodec::Eac3 => EncodeCodec::Eac3,
-        AudioCodec::Dts => EncodeCodec::Dts,
+        AudioCodec::Dts => bail!(
+            "DTS encoding is not supported; DTS, DTS-HD, and DTS-HD MA sources are preserved with passthrough (Auto or Copy), or choose AC-3/E-AC-3/LPCM"
+        ),
         AudioCodec::Lpcm => EncodeCodec::Lpcm,
     };
     if target == EncodeCodec::Lpcm {
-        encode_lpcm(source, source_index, language, None)
+        Ok(encode_lpcm(source, source_index, language, None))
     } else {
-        encode_lossy(
+        Ok(encode_lossy(
             target,
             cfg,
             source,
@@ -340,7 +330,7 @@ fn resolve_encode(
             language,
             default_bitrate,
             None,
-        )
+        ))
     }
 }
 
@@ -373,13 +363,7 @@ pub fn resolve_audio_track(
             })?;
             Ok(copy_result(info, index, language, coding, rate, channels))
         }
-        AudioMode::Encode => Ok(resolve_encode(
-            cfg,
-            source,
-            source_index,
-            language,
-            default_bitrate,
-        )),
+        AudioMode::Encode => resolve_encode(cfg, source, source_index, language, default_bitrate),
         AudioMode::Auto => {
             let Some(info) = source else {
                 let mut resolved = encode_lossy(
@@ -469,7 +453,6 @@ impl ResolvedAudio {
             AudioAction::Encode { codec, .. } => match codec {
                 EncodeCodec::Ac3 => 640_000,
                 EncodeCodec::Eac3 => 1_500_000,
-                EncodeCodec::Dts => 1_536_000,
                 EncodeCodec::Lpcm => 0,
             },
             AudioAction::Copy => source
@@ -737,5 +720,29 @@ mod tests {
             ..lpcm
         };
         assert_eq!(encoded.estimated_bitrate(None), 448_000);
+    }
+
+    #[test]
+    fn encode_to_dts_is_rejected_but_passthrough_remains() {
+        let ac3 = stream("ac3", None, 6, 48_000);
+        let err = resolve_audio_track(
+            &cfg(AudioMode::Encode, AudioCodec::Dts),
+            Some(&ac3),
+            Some(0),
+            192_000,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("DTS encoding is not supported"));
+
+        let dts = stream("dts", Some("DTS-HD MA"), 6, 48_000);
+        let kept = resolve_audio_track(
+            &cfg(AudioMode::Copy, AudioCodec::Dts),
+            Some(&dts),
+            Some(0),
+            192_000,
+        )
+        .unwrap();
+        assert_eq!(kept.action, AudioAction::Copy);
+        assert_eq!(kept.coding, CODING_DTSHD_MA);
     }
 }
