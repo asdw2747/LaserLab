@@ -78,14 +78,15 @@ Hardware validation
 -------------------
 Validated on hardware: original HDMV menu/Play/Scenes pipeline on Samsung
 BD-J6300, Samsung UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420; Setup menu
-audio/subtitle selection with placeholder streams on Samsung; commercial PGS
-and authored SRT-to-PGS subtitles on Samsung, Sony and Panasonic; real DTS 5.1
-core and DTS-HD MA passthrough on Samsung and Panasonic/Onkyo (DTS core on
-Sony's DTS-only AVR).
+audio/subtitle selection with placeholder streams; commercial PGS and authored
+SRT-to-PGS subtitles; real DTS 5.1 core and DTS-HD MA passthrough (Sony core
+only, its AVR lacks DTS-HD/MA); Special Features menu pages and return routing;
+background framing; TV Series navigation and GPR0 Play All back-to-back
+playback; classic template with styling overrides.
 
-Pending hardware validation: Special Features pages/return routing, background
-framing, new templates/branding, TV Series menus and GPR0 Play All navigation,
-TrueHD/Atmos, E-AC-3, DTS-HD HR, and multichannel LPCM.
+Pending hardware validation (BD-RW planned): non-classic menu
+templates/branding, 720p authored PGS sanity, TrueHD/Atmos + AC-3 core,
+E-AC-3, DTS-HD HR, and multichannel LPCM.
 
 License
 -------

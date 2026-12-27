@@ -30,25 +30,29 @@ picture of implemented, hardware-validated, pending, and planned work.
 - Original HDMV menu / Play / Scenes pipeline on Samsung BD-J6300, Samsung
   UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420.
 - Interactive Audio & Subtitles Setup menu with placeholder streams: Setup
-  Audio 2 (660 Hz) and Audio 3 (real DTS) selections retained on Samsung.
+  Audio 2 (660 Hz), Setup Audio 3 (real DTS), and subtitle selections retained
+  on Samsung.
 - Real commercial DTS 5.1 core and DTS-HD MA 5.1 passthrough on Samsung
   (both players), Panasonic DP-UB420 → Onkyo TX-RN555 (both), and Sony
   BDP-BX37 (DTS core; its AVR supports DTS but not DTS-HD/MA).
-- Commercial PGS `.sup` and authored SRT→PGS subtitles (timing, colors,
+- Commercial PGS `.sup` and 1080p authored SRT→PGS subtitles (timing, colors,
   positioning, switching) on Samsung, Sony, and Panasonic.
+- Special Features menu (paginated 2×2 bonus-clip pages, return-to-page
+  routing), custom background framing/pan/zoom, and classic-template styling
+  overrides.
+- TV Series mode navigation (Series Main, paginated episode grids, optional
+  detail pages and scene grids) and the `GPR0` **Play All** chain: all episodes
+  played back-to-back without dropping to menus.
 - Full-length movie playback with DTS-HD MA passthrough (earlier disc).
 
 **Implemented and software-verified, pending hardware validation**
 
-- New menu templates/branding and title-list menus.
-- TV Series mode: Series Main menu, paginated episode grids (4 or 6 per page),
-  Play All and episode-end navigation through the HDMV `GPR0` state machine,
-  episode detail submenus, and per-episode scene grids.
+- Non-classic menu templates (`minimal`, `cinema`, `noir`, `ocean`, `forest`)
+  and their title-list/series layouts (classic template is hardware-validated).
 - TrueHD/Atmos with generated AC-3 core, E-AC-3, DTS-HD HR, and multichannel
   LPCM playback on target players/receivers.
-- Special Features menu (paginated 2×2 bonus-clip pages with return routing),
-  custom background framing (zoom/pan sliders and preview drag), and the
-  Release Codenames timeline modal.
+- 720p authored SRT→PGS sanity after the v0.4.1 strict-PGS fix (1080p is
+  hardware-validated; 720p check planned on BD-RW).
 
 ## Release codenames
 
@@ -661,10 +665,10 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 
 See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 
-- **Next validation work**: Special Features pages/return routing, custom
-  background framing, new menu templates, TV Series menus/`GPR0` navigation,
-  and remaining audio formats (TrueHD/Atmos, E-AC-3, DTS-HD HR, multichannel
-  LPCM) on physical players/receivers.
+- **Next validation work**: non-classic menu templates/branding, 720p
+  authored PGS sanity, and remaining audio formats (TrueHD/Atmos + AC-3 core,
+  E-AC-3, DTS-HD HR, multichannel LPCM) on physical players/receivers using
+  BD-RW discs.
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
 - **Menus and navigation**: per-title backgrounds, deeper custom layouts,

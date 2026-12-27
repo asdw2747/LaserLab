@@ -124,14 +124,14 @@ Disc features
   state on most players).
 - Hardware-validated: original HDMV menus/Play/Scenes on Samsung BD-J6300,
   Samsung UBD-KM85C, Sony BDP-BX37 and Panasonic DP-UB420; Setup menu
-  audio/subtitle selection with placeholder streams on Samsung; commercial PGS
-  and authored SRT-to-PGS subtitles on Samsung, Sony and Panasonic; real DTS
-  5.1 core and DTS-HD MA passthrough on Samsung and Panasonic/Onkyo (DTS core
-  on Sony's DTS-only AVR).
-- Software-verified but pending hardware validation: Special Features pages
-  and return routing, background framing, new menu templates/branding, TV
-  Series menus and GPR0 Play All navigation, TrueHD/Atmos, E-AC-3, DTS-HD HR,
-  and multichannel LPCM.
+  audio/subtitle selection with placeholder streams; commercial PGS and
+  authored SRT-to-PGS subtitles; real DTS 5.1 core and DTS-HD MA passthrough;
+  Special Features menu pages and return routing; background framing;
+  TV Series navigation and GPR0 Play All back-to-back playback; classic
+  template with styling overrides.
+- Software-verified but pending hardware validation: non-classic menu
+  templates/branding, 720p authored PGS sanity, TrueHD/Atmos + AC-3 core,
+  E-AC-3, DTS-HD HR, and multichannel LPCM.
 - Still menus are used (no infinite VM loop) for broad Blu-ray player support.
 
 Projects
