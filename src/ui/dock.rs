@@ -163,11 +163,15 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
             }
         }
         if let Some(quote) = state.easter_egg_visible_quote() {
+            let quote_text = format_quote(quote);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("“{}”", widgets::truncate_chars(quote, 58)))
-                        .size(10.5)
-                        .color(theme::DJ_PON3_CYAN),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(quote_text)
+                            .size(10.5)
+                            .color(theme::DJ_PON3_CYAN),
+                    )
+                    .wrap(),
                 )
                 .on_hover_text(
                     "Click the version pill in the toolbar to cycle a tiny studio quote.",
@@ -212,4 +216,24 @@ fn open_folder(path: &std::path::Path) {
     #[cfg(target_os = "windows")]
     let command = "explorer";
     let _ = std::process::Command::new(command).arg(path).spawn();
+}
+
+fn format_quote(quote: &str) -> String {
+    format!("“{quote}”")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn easter_egg_quote_text_preserves_full_quote() {
+        for quote in crate::version::EASTER_EGG_QUOTES {
+            let text = format_quote(quote);
+            assert!(text.starts_with('“') && text.ends_with('”'));
+            assert!(text.contains(quote));
+            assert!(!text.contains('…'));
+            assert!(!text.contains("..."));
+        }
+    }
 }

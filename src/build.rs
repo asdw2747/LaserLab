@@ -2220,6 +2220,15 @@ fn cache_dir(output: &Path) -> PathBuf {
         .join(format!(".{name}-cache"))
 }
 
+fn modified_nanos(metadata: &std::fs::Metadata) -> u128 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
 fn movie_cache_key(
     project: &Project,
     title: &crate::project::TitleConfig,
@@ -2230,15 +2239,10 @@ fn movie_cache_key(
 ) -> Result<String> {
     let metadata = std::fs::metadata(&title.video)
         .with_context(|| format!("could not stat {}", title.video.display()))?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let modified = modified_nanos(&metadata);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // Bump when encoder or mux parameters change.
-    const CACHE_VERSION: u32 = 14;
+    const CACHE_VERSION: u32 = 15;
     CACHE_VERSION.hash(&mut hasher);
     title.video.hash(&mut hasher);
     metadata.len().hash(&mut hasher);
@@ -2275,12 +2279,7 @@ fn movie_cache_key(
         sub.hash(&mut hasher);
         if let Ok(meta) = std::fs::metadata(sub) {
             meta.len().hash(&mut hasher);
-            meta.modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-                .hash(&mut hasher);
+            modified_nanos(&meta).hash(&mut hasher);
         }
     }
     Ok(format!("{:016x}", hasher.finish()))
@@ -2301,7 +2300,28 @@ fn prepare_output(output: &Path) -> Result<()> {
     Ok(())
 }
 
+fn remove_path_if_exists(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        std::fs::remove_dir_all(path)?;
+    } else {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
 fn commit_staging(staging: &Path, output: &Path) -> Result<()> {
+    commit_staging_with(staging, output, &mut |from, to| std::fs::rename(from, to))
+}
+
+fn commit_staging_with(
+    staging: &Path,
+    output: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
     let new_bdmv = staging.join("BDMV");
     if !new_bdmv.is_dir() {
         bail!("the build did not produce a BDMV folder");
@@ -2309,60 +2329,64 @@ fn commit_staging(staging: &Path, output: &Path) -> Result<()> {
     let new_cert = staging.join("CERTIFICATE");
     let final_bdmv = output.join("BDMV");
     let final_cert = output.join("CERTIFICATE");
-    let old_bdmv = output.join(".old-BDMV");
-    let old_cert = output.join(".old-CERTIFICATE");
-    for path in [&old_bdmv, &old_cert] {
-        if path.exists() {
-            if path.is_dir() {
-                std::fs::remove_dir_all(path)?;
-            } else {
-                std::fs::remove_file(path)?;
-            }
-        }
-    }
+    let bak_bdmv = output.join("BDMV.bak");
+    let bak_cert = output.join("CERTIFICATE.bak");
+    remove_path_if_exists(&bak_bdmv)
+        .with_context(|| format!("could not clear stale backup {}", bak_bdmv.display()))?;
+    remove_path_if_exists(&bak_cert)
+        .with_context(|| format!("could not clear stale backup {}", bak_cert.display()))?;
 
     let had_bdmv = final_bdmv.exists();
     let had_cert = final_cert.exists();
-    if had_bdmv {
-        std::fs::rename(&final_bdmv, &old_bdmv)
-            .with_context(|| format!("could not back up {}", final_bdmv.display()))?;
-    }
-    if had_cert {
-        std::fs::rename(&final_cert, &old_cert)
-            .with_context(|| format!("could not back up {}", final_cert.display()))?;
-    }
-
-    let install = (|| -> Result<()> {
-        std::fs::rename(&new_bdmv, &final_bdmv)
-            .with_context(|| format!("could not install {}", final_bdmv.display()))?;
-        if new_cert.is_dir() {
-            std::fs::rename(&new_cert, &final_cert)
-                .with_context(|| format!("could not install {}", final_cert.display()))?;
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = install {
-        if final_bdmv.exists() {
-            let _ = std::fs::remove_dir_all(&final_bdmv);
-        }
-        if final_cert.exists() {
-            let _ = std::fs::remove_dir_all(&final_cert);
-        }
-        if had_bdmv {
-            let _ = std::fs::rename(&old_bdmv, &final_bdmv);
-        }
-        if had_cert {
-            let _ = std::fs::rename(&old_cert, &final_cert);
-        }
-        return Err(err);
-    }
+    let mut backed_bdmv = false;
+    let mut backed_cert = false;
 
     if had_bdmv {
-        std::fs::remove_dir_all(&old_bdmv).ok();
+        if let Err(err) = rename(&final_bdmv, &bak_bdmv) {
+            return Err(err).with_context(|| format!("could not back up {}", final_bdmv.display()));
+        }
+        backed_bdmv = true;
     }
     if had_cert {
-        std::fs::remove_dir_all(&old_cert).ok();
+        if let Err(err) = rename(&final_cert, &bak_cert) {
+            if backed_bdmv {
+                let _ = rename(&bak_bdmv, &final_bdmv);
+            }
+            return Err(err).with_context(|| format!("could not back up {}", final_cert.display()));
+        }
+        backed_cert = true;
+    }
+
+    let restore_backups = |rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>| {
+        if backed_bdmv {
+            let _ = rename(&bak_bdmv, &final_bdmv);
+        }
+        if backed_cert {
+            let _ = rename(&bak_cert, &final_cert);
+        }
+    };
+
+    if let Err(err) = rename(&new_bdmv, &final_bdmv) {
+        restore_backups(rename);
+        return Err(err).with_context(|| format!("could not install {}", final_bdmv.display()));
+    }
+    let install_cert = new_cert.is_dir();
+    if install_cert {
+        if let Err(err) = rename(&new_cert, &final_cert) {
+            let _ = remove_path_if_exists(&final_bdmv);
+            restore_backups(rename);
+            return Err(err).with_context(|| format!("could not install {}", final_cert.display()));
+        }
+    } else if final_cert.exists() {
+        // Keep behavior consistent if a caller stages only BDMV.
+        let _ = remove_path_if_exists(&final_cert);
+    }
+
+    if backed_bdmv {
+        let _ = remove_path_if_exists(&bak_bdmv);
+    }
+    if backed_cert {
+        let _ = remove_path_if_exists(&bak_cert);
     }
     Ok(())
 }
@@ -2379,4 +2403,148 @@ fn write_pair(bdmv: &Path, rel: &str, data: &[u8]) -> Result<()> {
     }
     std::fs::write(backup, data)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn touch(path: &Path, text: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn movie_cache_key_includes_subsecond_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("video.mkv");
+        touch(&video, "video");
+        let title = crate::project::TitleConfig::new("Test", &video);
+        let mut project = Project {
+            name: "Cache Test".to_string(),
+            output: dir.path().join("out"),
+            menu: crate::project::MenuConfig::default(),
+            encoding: crate::project::EncodingConfig::default(),
+            disc_mode: DiscMode::Movie,
+            series: None,
+            special_features: false,
+            setup_menu: crate::project::SetupMenuMode::Auto,
+            titles: vec![title.clone()],
+        };
+        project.titles[0].chapters = vec![0.0];
+        let info = MediaInfo {
+            duration: 2.0,
+            width: 1280,
+            height: 720,
+            fps: (24000, 1001),
+            has_audio: false,
+            audio_streams: Vec::new(),
+            pix_fmt: "yuv420p".to_string(),
+            color_transfer: None,
+            bits_per_raw_sample: None,
+        };
+        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&video)
+            .unwrap();
+        file.set_modified(base + std::time::Duration::from_nanos(111))
+            .unwrap();
+        drop(file);
+        let key1 = movie_cache_key(&project, &title, &info, (24000, 1001), &[], &[]).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&video)
+            .unwrap();
+        file.set_modified(base + std::time::Duration::from_nanos(999))
+            .unwrap();
+        drop(file);
+        let key2 = movie_cache_key(&project, &title, &info, (24000, 1001), &[], &[]).unwrap();
+        assert_ne!(key1, key2);
+    }
+
+    fn setup_commit_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out");
+        let staging = dir.path().join("stage");
+        touch(&output.join("BDMV/old.txt"), "old bdmv");
+        touch(&output.join("CERTIFICATE/old.txt"), "old cert");
+        touch(&staging.join("BDMV/new.txt"), "new bdmv");
+        touch(&staging.join("CERTIFICATE/new.txt"), "new cert");
+        (dir, output, staging)
+    }
+
+    #[test]
+    fn failed_certificate_install_restores_bdmv_and_certificate_backups() {
+        let (_dir, output, staging) = setup_commit_fixture();
+        let mut calls = 0usize;
+        let result = commit_staging_with(&staging, &output, &mut |from, to| {
+            calls += 1;
+            if calls == 4 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated locked output",
+                ));
+            }
+            std::fs::rename(from, to)
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(output.join("BDMV/old.txt")).unwrap(),
+            "old bdmv"
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("CERTIFICATE/old.txt")).unwrap(),
+            "old cert"
+        );
+        assert!(!output.join("BDMV.bak").exists());
+        assert!(!output.join("CERTIFICATE.bak").exists());
+    }
+
+    #[test]
+    fn failed_certificate_backup_restores_bdmv_backup() {
+        let (_dir, output, staging) = setup_commit_fixture();
+        let mut calls = 0usize;
+        let result = commit_staging_with(&staging, &output, &mut |from, to| {
+            calls += 1;
+            if calls == 2 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated locked cert",
+                ));
+            }
+            std::fs::rename(from, to)
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(output.join("BDMV/old.txt")).unwrap(),
+            "old bdmv"
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("CERTIFICATE/old.txt")).unwrap(),
+            "old cert"
+        );
+        assert!(!output.join("BDMV.bak").exists());
+        assert!(!output.join("CERTIFICATE.bak").exists());
+    }
+
+    #[test]
+    fn successful_commit_replaces_outputs_and_removes_backups() {
+        let (_dir, output, staging) = setup_commit_fixture();
+        commit_staging(&staging, &output).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(output.join("BDMV/new.txt")).unwrap(),
+            "new bdmv"
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("CERTIFICATE/new.txt")).unwrap(),
+            "new cert"
+        );
+        assert!(!output.join("BDMV/old.txt").exists());
+        assert!(!output.join("CERTIFICATE/old.txt").exists());
+        assert!(!output.join("BDMV.bak").exists());
+        assert!(!output.join("CERTIFICATE.bak").exists());
+    }
 }

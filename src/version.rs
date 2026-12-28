@@ -2,7 +2,7 @@
 //!
 //! LaserLab names each release after a My Little Pony character, following a
 //! roadmap of 0.x codenames that leads up to `"Trixie"` for the planned 1.0.0
-//! release. The 0.4.0 and 0.4.1 releases are `"Rarity"`.
+//! release. The 0.4.0–0.4.2 releases are `"Rarity"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
@@ -11,10 +11,10 @@ pub const RELEASE_CODENAME: &str = "Rarity";
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.4.1`).
+/// Cargo package version without a leading `v` (e.g. `0.4.2`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.4.1 "Rarity"`.
+/// Display form used by the CLI, GUI toolbar and docs: `v0.4.2 "Rarity"`.
 pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Rarity\"");
 
 /// Full product version line used by `laserlab --version`.
@@ -57,10 +57,10 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
-        version: "0.4.0–0.4.1",
+        version: "0.4.0–0.4.2",
         codename: "Rarity",
-        title: "Setup Menu, Hardware Fixes & Special Features",
-        summary: "Interactive Audio & Subtitles Setup menu with HDMV SetStream, background framing, Special Features menu, and hardware-validated Setup, DTS passthrough and strict PGS authoring fixes.",
+        title: "Setup Menu, Hardware Fixes & Reliability Hardening",
+        summary: "Interactive Audio & Subtitles Setup menu with HDMV SetStream, background framing, Special Features menu, hardware-validated Setup/DTS/PGS fixes, and v0.4.2 parsing/cache/transactional-output hardening.",
         planned: false,
     },
     ReleaseMilestone {
@@ -68,6 +68,13 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         codename: "Trixie",
         title: "Planned 1.0",
         summary: "The grand finale of the My Little Pony codename roadmap — polishing LaserLab for its first stable release.",
+        planned: true,
+    },
+    ReleaseMilestone {
+        version: "2.0.0",
+        codename: "Starlight",
+        title: "Planned 4K UHD Blu-ray",
+        summary: "Planned 4K UHD Blu-ray support with HEVC, HDR, and next-generation audio authoring beyond the 1.0.0 stable milestone.",
         planned: true,
     },
 ];
@@ -103,7 +110,7 @@ mod tests {
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert!(CLI_VERSION.starts_with("v0.4.1"));
+        assert!(CLI_VERSION.starts_with("v0.4.2"));
     }
 
     #[test]
@@ -143,13 +150,17 @@ mod tests {
         );
         assert!(rows.iter().any(|row| {
             row.version.contains("0.4.0")
-                && row.version.contains("0.4.1")
+                && row.version.contains("0.4.2")
                 && row.codename == "Rarity"
                 && !row.planned
         }));
         assert!(
             rows.iter()
                 .any(|row| row.version == "1.0.0" && row.codename == "Trixie" && row.planned)
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.version == "2.0.0" && row.codename == "Starlight" && row.planned)
         );
         assert_eq!(
             current_timeline_index().map(|i| rows[i].codename),

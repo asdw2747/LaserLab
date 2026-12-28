@@ -1,4 +1,4 @@
-LaserLab 0.4.1 "Rarity" (Windows portable, early preview)
+LaserLab 0.4.2 "Rarity" (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -73,7 +73,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.4.1 "Rarity" pill in the toolbar to cycle Rarity studio quotes in
+   the v0.4.2 "Rarity" pill in the toolbar to cycle Rarity studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -90,7 +90,7 @@ Disc features
 - 1080p or 720p H.264 video; passthrough for AC-3, E-AC-3, DTS/DTS-HD,
   TrueHD/Atmos with tsMuxeR Blu-ray primary-audio PES framing; lossless LPCM
   and multichannel AC-3/E-AC-3 fallbacks (DTS/DTS-HD are passthrough-only;
-  the synthetic DTS encoder was removed in v0.4.1)
+  the synthetic DTS encoder was removed in v0.4.2)
 - Movie mode supports up to 9 main feature titles; TV Series mode supports up
   to 24 episodes with paginated 4- or 6-card episode grids, optional episode
   detail pages (thumbnail, synopsis, Play Episode, Scenes/Chapters), and
@@ -105,7 +105,7 @@ Disc features
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
   margin, and color styling
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.4.1 "Rarity" studio workstation UI with named cobalt accents
+- v0.4.2 "Rarity" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN), track/readiness badges
   (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
   a clickable release-codename version pill with Rarity studio quotes, and the

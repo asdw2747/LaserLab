@@ -8,6 +8,10 @@ use crate::hdmv::CODING_H264;
 use crate::progress::Reporter;
 use crate::util::crc32_mpeg;
 
+const TS_PACKET_SIZE: usize = 188;
+const M2TS_PACKET_SIZE: usize = 192;
+const MAX_ADAPTATION_FIELD_LEN: usize = 183;
+
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub pts: u64,
@@ -24,9 +28,155 @@ pub struct ClipScan {
     pub entries: Vec<Entry>,
 }
 
+/// Fill `buf` from `reader`, retrying short reads (common on SMB/NAS shares)
+/// until the buffer is full or EOF is reached.
+pub(crate) fn read_full_chunk<R: Read + ?Sized>(
+    reader: &mut R,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
+fn parse_pts(b: &[u8], i: usize) -> Result<u64> {
+    let end = i
+        .checked_add(5)
+        .ok_or_else(|| anyhow::anyhow!("PTS offset overflow"))?;
+    if end > b.len() {
+        bail!(
+            "PTS field at offset {i} extends past buffer length {}",
+            b.len()
+        );
+    }
+    Ok((((b[i] as u64 >> 1) & 7) << 30)
+        | ((b[i + 1] as u64) << 22)
+        | (((b[i + 2] as u64) >> 1) << 15)
+        | ((b[i + 3] as u64) << 7)
+        | ((b[i + 4] as u64) >> 1))
+}
+
+/// Validate a transport packet's adaptation field and return the payload
+/// offset and optional adaptation flags byte.
+fn adaptation_payload_start(
+    buf: &[u8],
+    packet_start: usize,
+    afc: u8,
+) -> Result<(usize, Option<u8>)> {
+    let pkt_end = packet_start
+        .checked_add(TS_PACKET_SIZE)
+        .ok_or_else(|| anyhow::anyhow!("packet offset overflow"))?;
+    if pkt_end > buf.len() {
+        bail!("truncated transport packet at offset {packet_start} (need {TS_PACKET_SIZE} bytes)");
+    }
+    if afc & 2 == 0 {
+        return Ok((packet_start + 4, None));
+    }
+    let len_pos = packet_start + 4;
+    if len_pos >= pkt_end {
+        bail!("missing adaptation-field length at packet offset {packet_start}");
+    }
+    let alen = buf[len_pos] as usize;
+    if alen > MAX_ADAPTATION_FIELD_LEN {
+        bail!(
+            "invalid adaptation-field length {alen} (maximum {MAX_ADAPTATION_FIELD_LEN}) at packet offset {packet_start}"
+        );
+    }
+    let flags_pos = len_pos + 1;
+    let payload = flags_pos
+        .checked_add(alen)
+        .ok_or_else(|| anyhow::anyhow!("adaptation-field offset overflow"))?;
+    if payload > pkt_end {
+        bail!("adaptation field extends past transport packet at offset {packet_start}");
+    }
+    Ok((payload, (alen > 0).then(|| buf[flags_pos])))
+}
+
+/// Validate a PES header's optional PTS/DTS fields before reading them.
+fn parse_pes_timestamps(
+    buf: &[u8],
+    q: usize,
+    pkt_end: usize,
+) -> Result<Option<(u64, Option<u64>)>> {
+    let header_start = q
+        .checked_add(9)
+        .ok_or_else(|| anyhow::anyhow!("PES header offset overflow"))?;
+    if header_start > pkt_end || buf[q..q + 3] != [0, 0, 1] {
+        return Ok(None);
+    }
+    let flags = buf[q + 7];
+    if flags & 0x80 == 0 {
+        return Ok(None);
+    }
+    let header_len = buf[q + 8] as usize;
+    if header_len < 5 {
+        bail!("PES header length {header_len} is too short for PTS (need >= 5)");
+    }
+    let pts_pos = q + 9;
+    if pts_pos + 5 > pkt_end {
+        bail!("PES PTS extends past transport packet");
+    }
+    let pts = parse_pts(buf, pts_pos)?;
+    let dts = if flags & 0x40 != 0 {
+        if header_len < 10 {
+            bail!("PES header length {header_len} is too short for PTS+DTS (need >= 10)");
+        }
+        let dts_pos = pts_pos + 5;
+        if dts_pos + 5 > pkt_end {
+            bail!("PES DTS extends past transport packet");
+        }
+        Some(parse_pts(buf, dts_pos)?)
+    } else {
+        None
+    };
+    Ok(Some((pts, dts)))
+}
+
+/// Validate a PSI pointer field and section length. Returns `(section_start, section_end)`
+/// with `section_end` exclusive. Returns `Ok(None)` when no complete section header fits.
+fn psi_section_bounds(
+    buf: &[u8],
+    payload_start: usize,
+    pkt_end: usize,
+) -> Result<Option<(usize, usize)>> {
+    if payload_start >= pkt_end {
+        return Ok(None);
+    }
+    let pointer = buf[payload_start] as usize;
+    let start = payload_start + 1 + pointer;
+    if start > pkt_end {
+        bail!("PSI pointer offset {pointer} exceeds transport packet");
+    }
+    if start + 3 > pkt_end {
+        return Ok(None);
+    }
+    let section_len = (((buf[start + 1] & 0x0F) as usize) << 8) | buf[start + 2] as usize;
+    if section_len < 4 {
+        bail!("invalid PSI section length {section_len} (minimum 4)");
+    }
+    let end = start
+        .checked_add(3 + section_len)
+        .ok_or_else(|| anyhow::anyhow!("PSI section end overflow"))?;
+    if end > pkt_end {
+        bail!("PSI section length {section_len} exceeds transport packet");
+    }
+    Ok(Some((start, end)))
+}
+
 pub fn scan(path: &Path, video_pid: u16) -> Result<ClipScan> {
     let mut file = std::fs::File::open(path)
         .with_context(|| format!("could not open clip {}", path.display()))?;
+    scan_reader(&mut file, path, video_pid)
+}
+
+fn scan_reader<R: Read>(reader: &mut R, path: &Path, video_pid: u16) -> Result<ClipScan> {
     let mut buf = vec![0u8; 192 * 8192];
     let mut spn: u32 = 0;
     let mut entries: Vec<Entry> = Vec::new();
@@ -39,47 +189,47 @@ pub fn scan(path: &Path, video_pid: u16) -> Result<ClipScan> {
     let mut nal_expect_header = false;
 
     loop {
-        let n = file.read(&mut buf)?;
+        let n = read_full_chunk(reader, &mut buf)?;
         if n == 0 {
             break;
         }
-        if n % 192 != 0 {
+        if n % M2TS_PACKET_SIZE != 0 {
             bail!(
                 "{} is not a BDAV stream (length is not 192 x n)",
                 path.display()
             );
         }
-        for off in (0..n).step_by(192) {
+        for off in (0..n).step_by(M2TS_PACKET_SIZE) {
             let p = off + 4;
+            let pkt_end = p + TS_PACKET_SIZE;
             if buf[p] != 0x47 {
                 bail!(
                     "{}: lost sync at packet {}",
                     path.display(),
-                    spn + (off / 192) as u32
+                    spn + (off / M2TS_PACKET_SIZE) as u32
                 );
             }
             let b1 = buf[p + 1];
             let pid = ((b1 & 0x1F) as u16) << 8 | buf[p + 2] as u16;
             let afc = (buf[p + 3] >> 4) & 3;
-            let mut q = p + 4;
+            let n_packet = spn + (off / M2TS_PACKET_SIZE) as u32;
+            let (q, flags) = adaptation_payload_start(&buf, p, afc).with_context(|| {
+                format!(
+                    "{}: malformed adaptation field at packet {}",
+                    path.display(),
+                    n_packet
+                )
+            })?;
             let mut rai = false;
-            if afc & 2 != 0 {
-                if q >= p + 188 {
-                    continue;
+            if let Some(flags) = flags {
+                rai = flags & 0x40 != 0;
+                if flags & 0x10 != 0 {
+                    pcr_pid = Some(pid);
                 }
-                let alen = buf[q] as usize;
-                if alen > 0 && q + 1 < p + 188 {
-                    rai = buf[q + 1] & 0x40 != 0;
-                    if buf[q + 1] & 0x10 != 0 {
-                        pcr_pid = Some(pid);
-                    }
-                }
-                q += 1 + alen;
             }
-            if pid != video_pid || afc & 1 == 0 || q >= p + 188 {
+            if pid != video_pid || afc & 1 == 0 || q >= pkt_end {
                 continue;
             }
-            let n_packet = spn + (off / 192) as u32;
             if b1 & 0x40 != 0 {
                 // Finalize the previous video PES now that its full packet span is known.
                 if let Some((start, pts)) = pending.take() {
@@ -87,7 +237,7 @@ pub fn scan(path: &Path, video_pid: u16) -> Result<ClipScan> {
                         entries.push(Entry {
                             pts,
                             spn: start,
-                            size: n_packet.saturating_sub(start) * 192,
+                            size: n_packet.saturating_sub(start) * M2TS_PACKET_SIZE as u32,
                         });
                     }
                 }
@@ -95,40 +245,49 @@ pub fn scan(path: &Path, video_pid: u16) -> Result<ClipScan> {
                 pending_rai = false;
                 nal_zeros = 0;
                 nal_expect_header = false;
-                if q + 9 <= p + 188 && buf[q..q + 3] == [0, 0, 1] && buf[q + 7] & 0x80 != 0 {
-                    let hlen = buf[q + 8] as usize;
-                    let data_start = q + 9 + hlen;
-                    if data_start <= p + 188 {
-                        let pts = parse_pts(&buf, q + 9);
-                        pts_all.push(pts);
-                        pending = Some((n_packet, pts));
-                        pending_rai = rai;
-                        scan_h264_nals(
-                            &buf[data_start..p + 188],
-                            &mut nal_zeros,
-                            &mut nal_expect_header,
-                            &mut pending_key,
-                        );
+                if q + 9 <= pkt_end && buf[q..q + 3] == [0, 0, 1] {
+                    if let Some((pts, _)) =
+                        parse_pes_timestamps(&buf, q, pkt_end).with_context(|| {
+                            format!(
+                                "{}: malformed video PES at packet {}",
+                                path.display(),
+                                n_packet
+                            )
+                        })?
+                    {
+                        let hlen = buf[q + 8] as usize;
+                        let data_start = q + 9 + hlen;
+                        if data_start <= pkt_end {
+                            pts_all.push(pts);
+                            pending = Some((n_packet, pts));
+                            pending_rai = rai;
+                            scan_h264_nals(
+                                &buf[data_start..pkt_end],
+                                &mut nal_zeros,
+                                &mut nal_expect_header,
+                                &mut pending_key,
+                            );
+                        }
                     }
                 }
             } else if pending.is_some() {
                 // A frame spans multiple TS packets; collect H.264 NAL info across them.
                 scan_h264_nals(
-                    &buf[q..p + 188],
+                    &buf[q..pkt_end],
                     &mut nal_zeros,
                     &mut nal_expect_header,
                     &mut pending_key,
                 );
             }
         }
-        spn += (n / 192) as u32;
+        spn += (n / M2TS_PACKET_SIZE) as u32;
     }
     if let Some((start, pts)) = pending.take() {
         if pending_key || pending_rai {
             entries.push(Entry {
                 pts,
                 spn: start,
-                size: spn.saturating_sub(start) * 192,
+                size: spn.saturating_sub(start) * M2TS_PACKET_SIZE as u32,
             });
         }
     }
@@ -173,17 +332,9 @@ fn scan_h264_nals(bytes: &[u8], zeros: &mut usize, expect_header: &mut bool, key
     }
 }
 
-fn parse_pts(b: &[u8], i: usize) -> u64 {
-    (((b[i] as u64 >> 1) & 7) << 30)
-        | ((b[i + 1] as u64) << 22)
-        | (((b[i + 2] as u64) >> 1) << 15)
-        | ((b[i + 3] as u64) << 7)
-        | ((b[i + 4] as u64) >> 1)
-}
-
 pub fn stream_pids(path: &Path, pmt_pid: u16) -> Result<HashMap<u16, u8>> {
     let mut file = std::fs::File::open(path)?;
-    let mut pkt = [0u8; 192];
+    let mut pkt = [0u8; M2TS_PACKET_SIZE];
     while file.read_exact(&mut pkt).is_ok() {
         let p = 4;
         if ((pkt[p + 1] & 0x1F) as u16) << 8 | pkt[p + 2] as u16 != pmt_pid
@@ -191,24 +342,42 @@ pub fn stream_pids(path: &Path, pmt_pid: u16) -> Result<HashMap<u16, u8>> {
         {
             continue;
         }
-        let mut q = p + 4;
-        if pkt[p + 3] & 0x20 != 0 {
-            q += 1 + pkt[q] as usize;
-        }
-        q += 1 + pkt[q] as usize;
-        if q + 12 > 192 || pkt[q] != 0x02 {
+        let afc = (pkt[p + 3] >> 4) & 3;
+        let (payload, _) = adaptation_payload_start(&pkt, p, afc).with_context(|| {
+            format!(
+                "{}: malformed adaptation field in PMT packet",
+                path.display()
+            )
+        })?;
+        let Some((q, section_end)) = psi_section_bounds(&pkt, payload, p + TS_PACKET_SIZE)
+            .with_context(|| format!("{}: malformed PMT section", path.display()))?
+        else {
+            continue;
+        };
+        if pkt[q] != 0x02 {
             continue;
         }
-        let section_len = (((pkt[q + 1] & 0x0F) as usize) << 8) | pkt[q + 2] as usize;
-        let end = q + 3 + section_len - 4;
+        let crc_start = section_end - 4;
+        if q + 12 > crc_start {
+            bail!("{}: PMT section is too short", path.display());
+        }
         let e0 = q + 12 + (((pkt[q + 10] & 0x0F) as usize) << 8 | pkt[q + 11] as usize);
+        if e0 > crc_start {
+            bail!("{}: PMT program-info loop exceeds section", path.display());
+        }
         let mut e = e0;
         let mut pids = HashMap::new();
-        while e + 5 <= end.min(192) {
+        while e + 5 <= crc_start {
             let pid = (((pkt[e + 1] & 0x1F) as u16) << 8) | pkt[e + 2] as u16;
             let es_len = (((pkt[e + 3] & 0x0F) as usize) << 8) | pkt[e + 4] as usize;
+            let desc_end = e
+                .checked_add(5 + es_len)
+                .ok_or_else(|| anyhow::anyhow!("{}: PMT ES loop overflow", path.display()))?;
+            if desc_end > crc_start {
+                bail!("{}: PMT ES descriptor loop exceeds section", path.display());
+            }
             pids.insert(pid, pkt[e]);
-            e += 5 + es_len;
+            e = desc_end;
         }
         return Ok(pids);
     }
@@ -235,52 +404,49 @@ pub fn fix_separate_pcr(path: &Path, video_pid: u16, pcr_pid: u16) -> Result<()>
     let mut pcr_packets = Vec::<u32>::new();
     let mut video_events = Vec::<(u32, u64)>::new();
     loop {
-        let n = file.read(&mut buf)?;
+        let n = read_full_chunk(&mut file, &mut buf)?;
         if n == 0 {
             break;
         }
-        if n % 192 != 0 {
+        if n % M2TS_PACKET_SIZE != 0 {
             bail!(
                 "{} is not a BDAV stream (length is not 192 x n)",
                 path.display()
             );
         }
-        for off in (0..n).step_by(192) {
+        for off in (0..n).step_by(M2TS_PACKET_SIZE) {
             let p = off + 4;
+            let pkt_end = p + TS_PACKET_SIZE;
             if buf[p] != 0x47 {
                 bail!("{}: lost sync", path.display());
             }
             let b1 = buf[p + 1];
             let pid = ((b1 & 0x1F) as u16) << 8 | buf[p + 2] as u16;
             let afc = (buf[p + 3] >> 4) & 3;
-            let spn = spn_base + (off / 192) as u32;
-            let mut q = p + 4;
-            if afc & 2 != 0 {
-                let alen = buf[q] as usize;
-                if pid == pcr_pid && alen > 0 && q + 1 < p + 188 && buf[q + 1] & 0x10 != 0 {
+            let spn = spn_base + (off / M2TS_PACKET_SIZE) as u32;
+            let (q, flags) = adaptation_payload_start(&buf, p, afc)
+                .with_context(|| format!("{}: malformed adaptation field", path.display()))?;
+            if let Some(flags) = flags {
+                if pid == pcr_pid && flags & 0x10 != 0 {
+                    if q < p + 12 {
+                        bail!(
+                            "{}: PCR flag set but adaptation field too short",
+                            path.display()
+                        );
+                    }
                     pcr_packets.push(spn);
                 }
-                q += 1 + alen;
             }
-            if pid != video_pid || b1 & 0x40 == 0 || afc & 1 == 0 || q + 14 > p + 188 {
+            if pid != video_pid || b1 & 0x40 == 0 || afc & 1 == 0 || q >= pkt_end {
                 continue;
             }
-            if buf[q..q + 3] != [0, 0, 1] {
-                continue;
+            if let Some((pts, dts)) = parse_pes_timestamps(&buf, q, pkt_end)
+                .with_context(|| format!("{}: malformed video PES", path.display()))?
+            {
+                video_events.push((spn, dts.unwrap_or(pts)));
             }
-            let flags = buf[q + 7];
-            if flags & 0x80 == 0 {
-                continue;
-            }
-            let pts = parse_pts(&buf, q + 9);
-            let dts = if flags & 0x40 != 0 {
-                parse_pts(&buf, q + 14)
-            } else {
-                pts
-            };
-            video_events.push((spn, dts));
         }
-        spn_base += (n / 192) as u32;
+        spn_base += (n / M2TS_PACKET_SIZE) as u32;
     }
     if pcr_packets.is_empty() || video_events.is_empty() {
         bail!(
@@ -334,8 +500,9 @@ pub fn fix_separate_pcr(path: &Path, video_pid: u16, pcr_pid: u16) -> Result<()>
             if pid != pcr_pid || (buf[p + 3] >> 4) & 2 == 0 {
                 continue;
             }
-            let alen = buf[p + 4] as usize;
-            if alen == 0 || buf[p + 5] & 0x10 == 0 {
+            let (payload, flags) = adaptation_payload_start(&buf, p, (buf[p + 3] >> 4) & 3)
+                .with_context(|| format!("{}: malformed adaptation field", path.display()))?;
+            if payload < p + 12 || flags.is_none_or(|f| f & 0x10 == 0) {
                 continue;
             }
             while pi < pcr_packets.len() && pcr_packets[pi] < spn {
@@ -450,15 +617,10 @@ pub fn rewrite_audio_pes(
                     state.next_cc = Some(buf[p + 3] & 0x0F);
                 }
                 let afc = (buf[p + 3] >> 4) & 3;
-                let mut q = p + 4;
-                if afc & 2 != 0 {
-                    if q >= p + 188 {
-                        bail!("{}: malformed adaptation field", path.display());
-                    }
-                    q += 1 + buf[q] as usize;
-                }
-                let payload: &[u8] = if afc & 1 != 0 && q < p + 188 {
-                    &buf[q..p + 188]
+                let (q, _) = adaptation_payload_start(&buf, p, afc)
+                    .with_context(|| format!("{}: malformed adaptation field", path.display()))?;
+                let payload: &[u8] = if afc & 1 != 0 && q < p + TS_PACKET_SIZE {
+                    &buf[q..p + TS_PACKET_SIZE]
                 } else {
                     &[]
                 };
@@ -497,13 +659,11 @@ pub fn rewrite_audio_pes(
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
-    std::fs::remove_file(path)
-        .with_context(|| format!("could not replace audio clip {}", path.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| {
+    replace_file_transactional(&tmp, path).with_context(|| {
         format!(
-            "could not rename normalized audio clip {} to {}",
-            tmp.display(),
-            path.display()
+            "could not replace audio clip {} with {}",
+            path.display(),
+            tmp.display()
         )
     })?;
     Ok(())
@@ -513,6 +673,48 @@ fn temp_audio_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".audiotmp");
     PathBuf::from(os)
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak");
+    PathBuf::from(os)
+}
+
+fn replace_file_transactional(tmp: &Path, path: &Path) -> Result<()> {
+    replace_file_transactional_with(tmp, path, &mut |from, to| std::fs::rename(from, to))
+}
+
+fn replace_file_transactional_with(
+    tmp: &Path,
+    path: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let bak = backup_path(path);
+    if bak.exists() {
+        if bak.is_dir() {
+            std::fs::remove_dir_all(&bak)?;
+        } else {
+            std::fs::remove_file(&bak)?;
+        }
+    }
+    let had_old = path.exists();
+    if had_old {
+        rename(path, &bak).with_context(|| {
+            format!("could not back up {} to {}", path.display(), bak.display())
+        })?;
+    }
+    if let Err(err) = rename(tmp, path) {
+        if had_old {
+            let _ = rename(&bak, path);
+        }
+        let _ = std::fs::remove_file(tmp);
+        return Err(err).with_context(|| format!("could not install {}", path.display()));
+    }
+    if had_old {
+        let _ = std::fs::remove_file(&bak);
+    }
+    Ok(())
 }
 
 struct PendingPes {
@@ -559,10 +761,17 @@ fn flush_pending(state: &mut PidRewrite, out: &mut impl Write) -> Result<()> {
     if data.len() < 9 || data[..3] != [0, 0, 1] {
         bail!("audio PES on PID {:#06x} has a malformed header", state.pid);
     }
-    if data[7] & 0x80 == 0 {
+    let flags = data[7];
+    if flags & 0x80 == 0 {
         bail!("audio PES on PID {:#06x} does not carry a PTS", state.pid);
     }
     let hlen = data[8] as usize;
+    if hlen < 5 || (flags & 0x40 != 0 && hlen < 10) {
+        bail!(
+            "audio PES on PID {:#06x} has invalid PES header length {hlen}",
+            state.pid
+        );
+    }
     let payload_start = 9 + hlen;
     if payload_start > data.len() {
         bail!(
@@ -570,7 +779,8 @@ fn flush_pending(state: &mut PidRewrite, out: &mut impl Write) -> Result<()> {
             state.pid
         );
     }
-    let input_pts = parse_pts(&data, 9);
+    let input_pts = parse_pts(&data, 9)
+        .with_context(|| format!("audio PES on PID {:#06x} has malformed PTS", state.pid))?;
     let payload = &data[payload_start..];
     if payload.is_empty() {
         return Ok(());
@@ -969,30 +1179,24 @@ pub fn set_es_descriptors(path: &Path, pmt_pid: u16, updates: &[(u16, Vec<u8>)])
                 continue;
             }
             let afc = (buf[q + 3] >> 4) & 3;
-            let mut r = q + 4;
-            if afc & 2 != 0 {
-                if r >= q + 188 {
-                    continue;
-                }
-                r += 1 + buf[r] as usize;
-            }
-            if afc & 1 == 0 || r >= q + 188 {
+            let (payload, _) = adaptation_payload_start(&buf, q, afc)
+                .with_context(|| format!("{}: malformed adaptation field", path.display()))?;
+            if afc & 1 == 0 || payload >= q + 188 {
                 continue;
             }
-            let section_start = r + 1 + buf[r] as usize;
-            if section_start + 3 > q + 188 || buf[section_start] != 0x02 {
+            let Some((section_start, section_end)) = psi_section_bounds(&buf, payload, q + 188)
+                .with_context(|| format!("{}: malformed PMT section", path.display()))?
+            else {
+                continue;
+            };
+            if buf[section_start] != 0x02 {
                 continue;
             }
-            let section_len =
-                (((buf[section_start + 1] & 0x0F) as usize) << 8) | buf[section_start + 2] as usize;
-            let total = 3 + section_len;
-            if section_start + total > q + 188 {
-                bail!(
-                    "{}: PMT section spans more than one TS packet",
-                    path.display()
-                );
+            let total = section_end - section_start;
+            if total > 183 {
+                bail!("{}: PMT section spans too many bytes", path.display());
             }
-            let section = &buf[section_start..section_start + total];
+            let section = &buf[section_start..section_end];
             let Some(new_section) = replace_es_descriptors(section, updates) else {
                 continue;
             };
@@ -1087,30 +1291,24 @@ pub fn strip_es_descriptor_tag(path: &Path, pmt_pid: u16, tag: u8) -> Result<()>
                 continue;
             }
             let afc = (buf[q + 3] >> 4) & 3;
-            let mut r = q + 4;
-            if afc & 2 != 0 {
-                if r >= q + 188 {
-                    continue;
-                }
-                r += 1 + buf[r] as usize;
-            }
-            if afc & 1 == 0 || r >= q + 188 {
+            let (payload, _) = adaptation_payload_start(&buf, q, afc)
+                .with_context(|| format!("{}: malformed adaptation field", path.display()))?;
+            if afc & 1 == 0 || payload >= q + 188 {
                 continue;
             }
-            let section_start = r + 1 + buf[r] as usize;
-            if section_start + 3 > q + 188 || buf[section_start] != 0x02 {
+            let Some((section_start, section_end)) = psi_section_bounds(&buf, payload, q + 188)
+                .with_context(|| format!("{}: malformed PMT section", path.display()))?
+            else {
+                continue;
+            };
+            if buf[section_start] != 0x02 {
                 continue;
             }
-            let section_len =
-                (((buf[section_start + 1] & 0x0F) as usize) << 8) | buf[section_start + 2] as usize;
-            let total = 3 + section_len;
-            if section_start + total > q + 188 {
-                bail!(
-                    "{}: PMT section spans more than one TS packet",
-                    path.display()
-                );
+            let total = section_end - section_start;
+            if total > 183 {
+                bail!("{}: PMT section spans too many bytes", path.display());
             }
-            let section = &buf[section_start..section_start + total];
+            let section = &buf[section_start..section_end];
             let Some(new_section) = strip_descriptor_from_section(section, tag) else {
                 continue;
             };
@@ -1253,13 +1451,26 @@ fn replace_es_descriptors(section: &[u8], updates: &[(u16, Vec<u8>)]) -> Option<
 
 pub fn set_stream_types(path: &Path, types: &[(u16, u8)], pmt_pid: u16) -> Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    let chunk_size = (1usize << 22) / 192 * 192;
+    let len = file.metadata()?.len();
+    if len % M2TS_PACKET_SIZE as u64 != 0 {
+        bail!(
+            "{} is not a BDAV stream (length is not 192 x n)",
+            path.display()
+        );
+    }
+    let chunk_size = (1usize << 22) / M2TS_PACKET_SIZE * M2TS_PACKET_SIZE;
     let mut buf = vec![0u8; chunk_size];
     let mut pos: u64 = 0;
     loop {
-        let n = file.read(&mut buf)?;
+        let n = read_full_chunk(&mut file, &mut buf)?;
         if n == 0 {
             break;
+        }
+        if n % M2TS_PACKET_SIZE != 0 {
+            bail!(
+                "{} is not a BDAV stream (length is not 192 x n)",
+                path.display()
+            );
         }
         let needle = [0x47, 0x40 | (pmt_pid >> 8) as u8, (pmt_pid & 0xFF) as u8];
         let mut start = 0usize;
@@ -1269,9 +1480,11 @@ pub fn set_stream_types(path: &Path, types: &[(u16, u8)], pmt_pid: u16) -> Resul
             };
             let i = start + rel;
             let pkt_start = i.saturating_sub(4);
-            if pkt_start % 192 == 0 && pkt_start + 192 <= n {
-                let mut pkt = buf[pkt_start..pkt_start + 192].to_vec();
-                if retype(&mut pkt, types) {
+            if pkt_start % M2TS_PACKET_SIZE == 0 && pkt_start + M2TS_PACKET_SIZE <= n {
+                let mut pkt = buf[pkt_start..pkt_start + M2TS_PACKET_SIZE].to_vec();
+                if retype(&mut pkt, types)
+                    .with_context(|| format!("{}: malformed PMT packet", path.display()))?
+                {
                     file.seek(SeekFrom::Start(pos + pkt_start as u64))?;
                     file.write_all(&pkt)?;
                     file.seek(SeekFrom::Start(pos + n as u64))?;
@@ -1284,39 +1497,47 @@ pub fn set_stream_types(path: &Path, types: &[(u16, u8)], pmt_pid: u16) -> Resul
     Ok(())
 }
 
-fn retype(pkt: &mut [u8], types: &[(u16, u8)]) -> bool {
+fn retype(pkt: &mut [u8], types: &[(u16, u8)]) -> Result<bool> {
     let p = 4;
-    let mut q = p + 4;
-    if pkt[p + 3] & 0x20 != 0 {
-        q += 1 + pkt[q] as usize;
+    let afc = (pkt[p + 3] >> 4) & 3;
+    let (payload, _) = adaptation_payload_start(pkt, p, afc)?;
+    let Some((q, section_end)) = psi_section_bounds(pkt, payload, p + TS_PACKET_SIZE)? else {
+        return Ok(false);
+    };
+    if pkt[q] != 0x02 {
+        return Ok(false);
     }
-    q += 1 + pkt[q] as usize;
-    if q + 12 > pkt.len() || pkt[q] != 0x02 {
-        return false;
-    }
-    let section_len = (((pkt[q + 1] & 0x0F) as usize) << 8) | pkt[q + 2] as usize;
-    let end = q + 3 + section_len - 4;
-    if end + 4 > pkt.len() {
-        return false;
+    let end = section_end - 4;
+    if q + 12 > end {
+        bail!("PMT section is too short");
     }
     let mut e = q + 12 + (((pkt[q + 10] & 0x0F) as usize) << 8 | pkt[q + 11] as usize);
+    if e > end {
+        bail!("PMT program-info loop exceeds section");
+    }
     let mut changed = false;
     while e + 5 <= end {
         let pid = (((pkt[e + 1] & 0x1F) as u16) << 8) | pkt[e + 2] as u16;
         let es_len = (((pkt[e + 3] & 0x0F) as usize) << 8) | pkt[e + 4] as usize;
+        let desc_end = e
+            .checked_add(5 + es_len)
+            .ok_or_else(|| anyhow::anyhow!("PMT ES loop overflow"))?;
+        if desc_end > end {
+            bail!("PMT ES descriptor loop exceeds section");
+        }
         if let Some((_, ty)) = types.iter().find(|(p, _)| *p == pid) {
             if pkt[e] != *ty {
                 pkt[e] = *ty;
                 changed = true;
             }
         }
-        e += 5 + es_len;
+        e = desc_end;
     }
     if changed {
         let crc = crc32_mpeg(&pkt[q..end]);
         pkt[end..end + 4].copy_from_slice(&crc.to_be_bytes());
     }
-    changed
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -1480,7 +1701,7 @@ mod tests {
                 }
                 let hlen = payload[8] as usize;
                 let head = payload[..9 + hlen].to_vec();
-                let pts = parse_pts(payload, 9);
+                let pts = parse_pts(payload, 9).unwrap();
                 cur = Some((pts, head, payload[9 + hlen..].to_vec()));
             } else if let Some((_, _, data)) = cur.as_mut() {
                 data.extend_from_slice(payload);
@@ -1497,7 +1718,7 @@ mod tests {
         for pts in [0u64, 90_000, 126_090, 540_000_000, (1 << 33) - 1] {
             let mut p = [0u8; 5];
             write_pts(&mut p, pts);
-            assert_eq!(parse_pts(&p, 0), pts);
+            assert_eq!(parse_pts(&p, 0).unwrap(), pts);
         }
     }
 
@@ -1633,5 +1854,155 @@ mod tests {
         assert_eq!(pes.len(), 6);
         let pts: Vec<u64> = pes.iter().map(|(pts, _, _)| *pts).collect();
         assert_eq!(pts, [126_090, 126_090, 127_050, 127_050, 128_010, 128_010]);
+    }
+
+    #[test]
+    fn parse_pts_rejects_out_of_bounds_and_short_pes_headers() {
+        assert!(parse_pts(&[0u8; 4], 0).is_err());
+        assert!(parse_pts(&[0u8; 5], 1).is_err());
+        assert!(parse_pts(&[0u8; 5], 0).is_ok());
+
+        let mut pkt = [0u8; 192];
+        pkt[4] = 0x47;
+        pkt[5] = 0x40 | (VIDEO_PID_FOR_TEST >> 8) as u8;
+        pkt[6] = VIDEO_PID_FOR_TEST as u8;
+        pkt[7] = 0x10;
+        pkt[8..11].copy_from_slice(&[0, 0, 1]);
+        pkt[11] = 0xE0;
+        pkt[12] = 0;
+        pkt[13] = 0;
+        pkt[14] = 0x80; // PES byte 6
+        pkt[15] = 0x80; // PES flags, PTS only
+        pkt[16] = 4; // header length < 5
+        let err = parse_pes_timestamps(&pkt, 8, 8 + TS_PACKET_SIZE).unwrap_err();
+        assert!(err.to_string().contains("too short for PTS"));
+
+        pkt[15] = 0xC0; // PTS + DTS
+        pkt[16] = 9; // header length < 10
+        let err = parse_pes_timestamps(&pkt, 8, 8 + TS_PACKET_SIZE).unwrap_err();
+        assert!(err.to_string().contains("too short for PTS+DTS"));
+
+        pkt[15] = 0x80;
+        pkt[16] = 5;
+        pkt[17..22].copy_from_slice(&[0x21, 0, 1, 0, 1]);
+        let parsed = parse_pes_timestamps(&pkt, 8, 8 + TS_PACKET_SIZE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.1, None);
+    }
+
+    #[test]
+    fn scan_rejects_corrupt_adaptation_and_pes_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.m2ts");
+        let mut bad_adapt = vec![0xFFu8; 192];
+        bad_adapt[..4].copy_from_slice(&[0, 0, 0, 0]);
+        bad_adapt[4] = 0x47;
+        bad_adapt[5] = 0x40 | (VIDEO_PID_FOR_TEST >> 8) as u8;
+        bad_adapt[6] = VIDEO_PID_FOR_TEST as u8;
+        bad_adapt[7] = 0x30;
+        bad_adapt[8] = 190; // > 183
+        std::fs::write(&path, &bad_adapt).unwrap();
+        assert!(scan(&path, VIDEO_PID_FOR_TEST).is_err());
+
+        let mut bad_pes = vec![0u8; 192];
+        bad_pes[..4].copy_from_slice(&[0, 0, 0, 0]);
+        bad_pes[4] = 0x47;
+        bad_pes[5] = 0x40 | (VIDEO_PID_FOR_TEST >> 8) as u8;
+        bad_pes[6] = VIDEO_PID_FOR_TEST as u8;
+        bad_pes[7] = 0x10;
+        bad_pes[8..11].copy_from_slice(&[0, 0, 1]);
+        bad_pes[11] = 0xE0;
+        bad_pes[12] = 0;
+        bad_pes[13] = 0;
+        bad_pes[14] = 0x80;
+        bad_pes[15] = 0x80; // PES flags, PTS present
+        bad_pes[16] = 3; // PTS header length < 5
+        std::fs::write(&path, &bad_pes).unwrap();
+        let err = scan(&path, VIDEO_PID_FOR_TEST).unwrap_err();
+        assert!(format!("{err:#}").contains("too short for PTS"));
+    }
+
+    struct ChunkedFile<'a> {
+        data: &'a [u8],
+        pos: usize,
+        max_chunk: usize,
+    }
+
+    impl Read for ChunkedFile<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() || buf.is_empty() {
+                return Ok(0);
+            }
+            let n = self
+                .max_chunk
+                .min(buf.len())
+                .min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn partial_read_chunks_and_scan_complete_successfully() {
+        let data = vec![0u8; 7];
+        let mut reader = ChunkedFile {
+            data: &data,
+            pos: 0,
+            max_chunk: 3,
+        };
+        let mut out = [0u8; 7];
+        assert_eq!(read_full_chunk(&mut reader, &mut out).unwrap(), 7);
+        assert_eq!(out, data.as_slice());
+        assert_eq!(read_full_chunk(&mut reader, &mut out).unwrap(), 0);
+
+        let mut pcr = vec![0u8; 8];
+        pcr[0] = 183;
+        pcr[1] = 0x10;
+        let pts = 90_000u64;
+        let mut pes = vec![0x01, 0x40];
+        pes.extend_from_slice(&[0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5]);
+        let mut encoded = [0u8; 5];
+        write_pts(&mut encoded, pts);
+        pes.extend_from_slice(&encoded);
+        let mut all = Vec::new();
+        all.extend_from_slice(&m2ts_packet(0x1001, false, 2, &pcr));
+        all.extend_from_slice(&m2ts_packet(VIDEO_PID_FOR_TEST, true, 3, &pes));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chunked.m2ts");
+        let mut chunked = ChunkedFile {
+            data: &all,
+            pos: 0,
+            max_chunk: 17,
+        };
+        let scan = scan_reader(&mut chunked, &path, VIDEO_PID_FOR_TEST).unwrap();
+        assert_eq!(scan.first_pts, pts);
+        assert_eq!(scan.entries.len(), 1);
+    }
+
+    #[test]
+    fn transactional_m2t_replace_restores_old_file_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.m2ts");
+        let tmp = dir.path().join("clip.m2ts.audiotmp");
+        let bak = dir.path().join("clip.m2ts.bak");
+        std::fs::write(&path, b"old clip").unwrap();
+        std::fs::write(&tmp, b"new clip").unwrap();
+        let mut calls = 0usize;
+        let result = replace_file_transactional_with(&tmp, &path, &mut |from, to| {
+            calls += 1;
+            if calls == 2 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated locked clip",
+                ));
+            }
+            std::fs::rename(from, to)
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old clip");
+        assert!(!tmp.exists());
+        assert!(!bak.exists());
     }
 }

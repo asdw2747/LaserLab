@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.4.1) and is published on GitHub as an early preview.
+preview stage (0.4.2) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -9,8 +9,70 @@ preview stage (0.4.1) and is published on GitHub as an early preview.
 | --- | --- | --- | --- |
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
-| 0.4.0–0.4.1 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, and hardware-validated Setup/DTS/PGS fixes | Current |
+| 0.4.0–0.4.2 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, and v0.4.2 reliability hardening | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony codename roadmap | Planned |
+| 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio) | Planned |
+
+## 0.4.2 - 2026-12-27 — LaserLab v0.4.2 "Rarity" (reliability & hardening)
+
+### Hardened M2TS/PES parsing and cache self-heal
+
+- Made `parse_pts` fallible and added bounds validation before indexing into
+  188/192-byte transport packets: adaptation-field lengths (`<= 183`), PSI
+  pointer offsets, PSI section lengths (`>= 4`), and PES header lengths
+  (`>= 5` for PTS, `>= 10` for PTS+DTS).
+- Applied the same checked parsing to `scan`, `stream_pids`, `fix_separate_pcr`,
+  `rewrite_audio_pes`, `set_stream_types`, PMT descriptor rewriting, and audio
+  PES header handling.
+- Corrupted cache clips now return `Err(...)` cleanly instead of panicking, so
+  the existing cache self-heal path re-encodes automatically.
+
+### Transactional output replacement
+
+- `commit_staging` now keeps sibling backups (`BDMV.bak`, `CERTIFICATE.bak`)
+  through the whole install transaction and restores them on any backup/install
+  failure (including Windows Explorer/AV locks).
+- ISO installation now keeps `<name>.iso.bak` until installation succeeds and
+  restores the old ISO on failure.
+- Normalized audio `.m2ts` replacement uses the same `.bak` backup-and-restore
+  pattern on failure.
+
+### Background GUI media probing
+
+- Added a `TitleProbeWorker` background thread/channel for `ffprobe`, mirroring
+  the scene-thumbnail worker. Loading projects and batch-adding up to 24
+  episodes no longer blocks the egui UI thread.
+- Results are matched by title index, path, and request generation so stale
+  results are ignored after edits/removals; titles show a subtle `Probing…`
+  indicator/status until streams are ready, then validation and bitrate update.
+
+### Cache keys and partial-read safety
+
+- `movie_cache_key` now hashes full nanosecond modification times (`as_nanos()`)
+  for source video and subtitle files, preventing stale reuse after same-second
+  edits (CACHE_VERSION bumped to 15).
+- Added `read_full_chunk` looping over short reads in `m2ts::scan`,
+  `fix_separate_pcr`, and `set_stream_types`, so valid BDAV streams on NAS/SMB
+  shares are not falsely rejected on partial reads.
+
+### Version and roadmap
+
+- Bumped package version to `0.4.2` while keeping `RELEASE_CODENAME = "Rarity"`
+  (`RELEASE_TIMELINE` now shows `0.4.0–0.4.2` `"Rarity"`).
+- Added planned `2.0.0` `"Starlight"` milestone for 4K UHD Blu-ray, after
+  planned `1.0.0` `"Trixie"`.
+
+### GUI polish
+
+- Status-bar Easter-egg quotes now render their full text in a wrapping
+  right-aligned label instead of truncating longer Rarity quotes with `...`.
+
+### Tests
+
+- Added regression tests for corrupt M2TS/PES packet bounds and error handling,
+  partial-read chunk loops, transactional `BDMV`/`CERTIFICATE`/ISO/M2TS rollback,
+  and nanosecond cache keys. `cargo test` passes (131 tests) and
+  `./scripts/release-check.sh` passes.
 
 ## 0.4.1 - 2026-12-27 — LaserLab v0.4.1 "Rarity" (hardware validation fixes: Setup, real DTS, PGS)
 

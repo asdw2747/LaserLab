@@ -376,6 +376,8 @@ fn row_tone(state: &GuiState, i: usize) -> widgets::Tone {
     let validation_error = state.validation_errors.get(i).and_then(|e| e.as_ref());
     if media_error.is_some() || validation_error.is_some() {
         widgets::Tone::Danger
+    } else if state.is_probing(i) {
+        widgets::Tone::Accent
     } else if state.media_infos.get(i).and_then(|m| m.as_ref()).is_none() {
         widgets::Tone::Warning
     } else {
@@ -388,6 +390,9 @@ fn row_tooltip(state: &GuiState, i: usize, primary: &str, secondary: Option<&str
     if let Some(detail) = secondary {
         tooltip.push('\n');
         tooltip.push_str(detail);
+    }
+    if state.is_probing(i) {
+        tooltip.push_str("\nProbing source streams\u{2026}");
     }
     if let Some(err) = state
         .media_errors
@@ -426,6 +431,7 @@ fn build_feature_rows(state: &GuiState, series_mode: bool) -> Vec<RowData> {
                     scenes,
                     if scenes == 1 { "" } else { "s" }
                 ),
+                (None, _) if state.is_probing(i) => "Probing streams\u{2026}".to_string(),
                 (None, widgets::Tone::Danger) => "Needs attention".to_string(),
                 (None, _) => "No source video".to_string(),
             };
@@ -436,7 +442,10 @@ fn build_feature_rows(state: &GuiState, series_mode: bool) -> Vec<RowData> {
             } else {
                 title.name.clone()
             };
-            (format!("{:02}  {}", ordinal + 1, name), None)
+            let secondary = state
+                .is_probing(i)
+                .then(|| "Probing streams\u{2026}".to_string());
+            (format!("{:02}  {}", ordinal + 1, name), secondary)
         };
         let tooltip = row_tooltip(state, i, &primary, secondary.as_deref());
         rows.push(RowData {
@@ -464,6 +473,7 @@ fn build_special_rows(state: &GuiState) -> Vec<RowData> {
             .map(|info| util::fmt_time(info.duration));
         let secondary = match (duration, tone) {
             (Some(runtime), _) => format!("{runtime} · bonus clip"),
+            (None, _) if state.is_probing(i) => "Probing streams\u{2026}".to_string(),
             (None, widgets::Tone::Danger) => "Needs attention".to_string(),
             (None, _) => "No source video".to_string(),
         };

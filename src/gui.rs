@@ -176,6 +176,75 @@ fn recover_autosave_if_any() -> Option<Project> {
     }
 }
 
+struct TitleProbeRequest {
+    title_index: usize,
+    request_id: u64,
+    video: PathBuf,
+}
+
+struct TitleProbeResult {
+    title_index: usize,
+    request_id: u64,
+    video: PathBuf,
+    result: std::result::Result<MediaInfo, String>,
+}
+
+/// Background worker that probes title media off the egui UI thread.
+struct TitleProbeWorker {
+    tx: mpsc::Sender<TitleProbeRequest>,
+    rx: mpsc::Receiver<TitleProbeResult>,
+}
+
+impl TitleProbeWorker {
+    fn new() -> Self {
+        let (tx, req_rx) = mpsc::channel::<TitleProbeRequest>();
+        let (res_tx, rx) = mpsc::channel::<TitleProbeResult>();
+        let _ = std::thread::Builder::new()
+            .name("title-probes".to_string())
+            .spawn(move || {
+                while let Ok(req) = req_rx.recv() {
+                    let result = media::probe(&req.video).map_err(|err| format!("{err:#}"));
+                    if res_tx
+                        .send(TitleProbeResult {
+                            title_index: req.title_index,
+                            request_id: req.request_id,
+                            video: req.video,
+                            result,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        Self { tx, rx }
+    }
+
+    fn request(&self, title_index: usize, request_id: u64, video: PathBuf) -> bool {
+        self.tx
+            .send(TitleProbeRequest {
+                title_index,
+                request_id,
+                video,
+            })
+            .is_ok()
+    }
+
+    fn poll(&self) -> Vec<TitleProbeResult> {
+        let mut out = Vec::new();
+        while let Ok(result) = self.rx.try_recv() {
+            out.push(result);
+        }
+        out
+    }
+}
+
+#[derive(Clone)]
+struct ProbeToken {
+    request_id: u64,
+    video: PathBuf,
+}
+
 pub(crate) struct GuiState {
     pub(crate) project: Project,
     pub(crate) project_path: Option<PathBuf>,
@@ -194,6 +263,9 @@ pub(crate) struct GuiState {
     pub(crate) media_infos: Vec<Option<MediaInfo>>,
     pub(crate) media_errors: Vec<Option<String>>,
     pub(crate) validation_errors: Vec<Option<String>>,
+    probe_worker: TitleProbeWorker,
+    probe_pending: Vec<Option<ProbeToken>>,
+    probe_seq: u64,
     pub(crate) global_error: Option<String>,
     pub(crate) preview_tab: PreviewTab,
     pub(crate) preview_main: Option<egui::TextureHandle>,
@@ -279,6 +351,9 @@ impl GuiState {
             media_infos: Vec::new(),
             media_errors: Vec::new(),
             validation_errors: Vec::new(),
+            probe_worker: TitleProbeWorker::new(),
+            probe_pending: Vec::new(),
+            probe_seq: 0,
             global_error: None,
             preview_tab: PreviewTab::Main,
             preview_main: None,
@@ -340,6 +415,7 @@ impl GuiState {
         if let Some(cache) = &mut self.scene_thumbs {
             cache.poll(root.ctx());
         }
+        self.poll_probes(root.ctx());
         if self.building {
             root.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -586,7 +662,7 @@ impl GuiState {
         self.preview_auto_pending = true;
         self.preview_refresh_at = None;
         self.ensure_source_vecs();
-        if self.media_infos.get(idx).and_then(|m| m.as_ref()).is_none() {
+        if self.media_infos.get(idx).and_then(|m| m.as_ref()).is_none() && !self.is_probing(idx) {
             self.probe_title_info(idx);
         }
         self.revalidate_all();
@@ -806,25 +882,36 @@ impl GuiState {
         self.media_infos.resize_with(n, || None);
         self.media_errors.resize_with(n, || None);
         self.validation_errors.resize_with(n, || None);
+        self.probe_pending.resize_with(n, || None);
         self.media_infos.truncate(n);
         self.media_errors.truncate(n);
         self.validation_errors.truncate(n);
+        self.probe_pending.truncate(n);
     }
 
     pub(crate) fn refresh_sources_all(&mut self) {
         self.ensure_source_vecs();
+        self.probe_pending.fill(None);
         for i in 0..self.project.titles.len() {
             self.probe_title_info(i);
         }
         self.revalidate_all();
     }
 
+    pub(crate) fn is_probing(&self, idx: usize) -> bool {
+        self.probe_pending
+            .get(idx)
+            .is_some_and(|pending| pending.is_some())
+    }
+
     pub(crate) fn probe_title_info(&mut self, idx: usize) {
         if idx >= self.project.titles.len() {
             return;
         }
+        self.ensure_source_vecs();
         self.media_infos[idx] = None;
         self.media_errors[idx] = None;
+        self.probe_pending[idx] = None;
         let video = self.project.titles[idx].video.clone();
         if video.as_os_str().is_empty() {
             self.validation_errors[idx] = Some("Choose a source video to build this title.".into());
@@ -834,15 +921,58 @@ impl GuiState {
             self.media_errors[idx] = Some(format!("Video does not exist: {}", video.display()));
             return;
         }
-        match media::probe(&video) {
-            Ok(info) => {
-                if let Err(err) = info.check_supported_range() {
-                    self.media_errors[idx] = Some(format!("{err:#}"));
-                    return;
-                }
-                self.media_infos[idx] = Some(info);
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        let request_id = self.probe_seq;
+        if self.probe_worker.request(idx, request_id, video.clone()) {
+            self.probe_pending[idx] = Some(ProbeToken { request_id, video });
+        } else {
+            self.media_errors[idx] = Some("Background media probe is unavailable.".to_string());
+        }
+    }
+
+    pub(crate) fn poll_probes(&mut self, ctx: &egui::Context) {
+        let results = self.probe_worker.poll();
+        let mut changed = false;
+        for result in results {
+            let idx = result.title_index;
+            if idx >= self.project.titles.len() || idx >= self.probe_pending.len() {
+                continue;
             }
-            Err(err) => self.media_errors[idx] = Some(format!("{err:#}")),
+            if self.project.titles[idx].video != result.video {
+                continue;
+            }
+            let Some(token) = self.probe_pending[idx].as_ref() else {
+                continue;
+            };
+            if token.request_id != result.request_id || token.video != result.video {
+                continue;
+            }
+            self.probe_pending[idx] = None;
+            match result.result {
+                Ok(info) => match info.check_supported_range() {
+                    Ok(()) => {
+                        self.media_infos[idx] = Some(info);
+                        self.media_errors[idx] = None;
+                    }
+                    Err(err) => {
+                        self.media_errors[idx] = Some(format!("{err:#}"));
+                    }
+                },
+                Err(err) => {
+                    self.media_errors[idx] = Some(err);
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.revalidate_all();
+            self.preview_stale = true;
+            self.preview_auto_pending = true;
+            self.preview_refresh_at = None;
+            ctx.request_repaint();
+        }
+        if self.probe_pending.iter().any(|slot| slot.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
 

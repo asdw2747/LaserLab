@@ -1,4 +1,4 @@
-LaserLab 0.4.1 "Rarity" (Linux x86_64 AppImage, early preview)
+LaserLab 0.4.2 "Rarity" (Linux x86_64 AppImage, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.4.1-x86_64.AppImage
-  ./LaserLab-0.4.1-x86_64.AppImage
+  chmod +x LaserLab-0.4.2-x86_64.AppImage
+  ./LaserLab-0.4.2-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.4.1-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.4.2-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.4.1-x86_64.AppImage --version
-  ./LaserLab-0.4.1-x86_64.AppImage init mydisc
-  ./LaserLab-0.4.1-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.4.1-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.4.1-x86_64.AppImage --help
+  ./LaserLab-0.4.2-x86_64.AppImage --version
+  ./LaserLab-0.4.2-x86_64.AppImage init mydisc
+  ./LaserLab-0.4.2-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.4.2-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.4.2-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,12 +29,12 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.4.1-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.4.2-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
-- v0.4.1 "Rarity" studio workstation GUI: cobalt-and-slate theme, top toolbar
+- v0.4.2 "Rarity" studio workstation GUI: cobalt-and-slate theme, top toolbar
   with clickable codename pill (Rarity studio quotes; right-click/double-click
   or tooltip link opens the Release Codenames modal), ~250px Disc Summary +
   Titles/Episodes + Special Features sidebar, live 16:9 monitor preview with
@@ -64,7 +64,7 @@ Disc features
 - Multiple titles, scenes, audio tracks, and subtitles
 - AC-3, E-AC-3, DTS/DTS-HD, TrueHD/Atmos passthrough and LPCM/AC-3/E-AC-3
   encoding (DTS/DTS-HD are passthrough-only; synthetic DTS encoding was
-  removed in v0.4.1; hardware validation pending for several formats)
+  removed in v0.4.2; hardware validation pending for several formats)
 - PGS .sup import and SRT-to-PGS subtitle authoring with styling
 - Six menu templates and menu styling overrides
 - Disc size targeting (BD-25/BD-50/BD-100/Custom) with Smart Bitrate calculator and live ISO size/warnings
