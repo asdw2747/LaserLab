@@ -1,4 +1,4 @@
-//! LaserLab v0.4.3 "Rarity" studio workstation UI.
+//! LaserLab v0.5.0 "Rainbow" studio workstation UI.
 //!
 //! Presentation is split into focused modules while the backend modules remain
 //! untouched: toolbar, disc/title navigator, live preview monitor, scenes &

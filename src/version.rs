@@ -1,31 +1,33 @@
 //! Release metadata and LaserLab's Debian-style release-codename roadmap.
 //!
 //! LaserLab names each release after a My Little Pony character, following a
-//! roadmap of 0.x codenames that leads up to `"Trixie"` for the planned 1.0.0
-//! release. The 0.4.0–0.4.3 releases are `"Rarity"`.
+//! roadmap of 0.x hero codenames that leads up to `"Trixie"` for the planned
+//! 1.0.0 release, followed by the planned 2.x villain codename arc starting
+//! with `"Starlight"`. The 0.4.0–0.4.3 releases are `"Rarity"` and 0.5.0 is
+//! `"Rainbow"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
-pub const RELEASE_CODENAME: &str = "Rarity";
+pub const RELEASE_CODENAME: &str = "Rainbow";
 
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.4.3`).
+/// Cargo package version without a leading `v` (e.g. `0.5.0`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.4.3 "Rarity"`.
-pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Rarity\"");
+/// Display form used by the CLI, GUI toolbar and docs: `v0.5.0 "Rainbow"`.
+pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Rainbow\"");
 
 /// Full product version line used by `laserlab --version`.
 pub const CLI_VERSION: &str = VERSION_DISPLAY;
 
 /// Subtle studio easter eggs cycled by clicking the GUI version pill.
 pub const EASTER_EGG_QUOTES: &[&str] = &[
-    "Darlings, every disc deserves immaculate audio and darling typography.",
-    "Simply divine HDMV stream selection—not a single rough edge.",
-    "A true masterpiece of optical couture.",
-    "Saving 'Trixie' for v1.0.0!",
+    "20% cooler—and 10x faster—with hardware Blu-ray encoding.",
+    "Closed-GOP VBV compliance at sonic speed.",
+    "No need to wait all night for a double feature.",
+    "Saving 'Trixie' for v1.0.0 and 'Starlight' for v2.0.0!",
 ];
 
 /// One row in the in-app / docs release-codename timeline.
@@ -64,17 +66,24 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
+        version: "0.5.0",
+        codename: "Rainbow",
+        title: "Hardware Encoding & Smart Filter Bypass",
+        summary: "NVENC, QSV, and VA-API hardware H.264 Blu-ray encoding with strict closed-GOP/VBV/Level 4.1 flags, automatic x264 fallback, background hardware detection, and smart 1080p filter bypass for exact 1920x1080 sources.",
+        planned: false,
+    },
+    ReleaseMilestone {
         version: "1.0.0",
         codename: "Trixie",
         title: "Planned 1.0",
-        summary: "The grand finale of the My Little Pony codename roadmap — polishing LaserLab for its first stable release.",
+        summary: "The grand finale of the My Little Pony hero codename roadmap — polishing LaserLab for its first stable release.",
         planned: true,
     },
     ReleaseMilestone {
         version: "2.0.0",
         codename: "Starlight",
         title: "Planned 4K UHD Blu-ray",
-        summary: "Planned 4K UHD Blu-ray support with HEVC, HDR, and next-generation audio authoring beyond the 1.0.0 stable milestone.",
+        summary: "Planned 4K UHD Blu-ray support with HEVC, HDR, and next-generation audio authoring beyond the 1.0.0 stable milestone; starts the 2.x villain codename arc.",
         planned: true,
     },
 ];
@@ -104,28 +113,26 @@ mod tests {
 
     #[test]
     fn release_codename_roadmap_is_stable() {
-        assert_eq!(RELEASE_CODENAME, "Rarity");
+        assert_eq!(RELEASE_CODENAME, "Rainbow");
         assert_eq!(ROADMAP_FINAL_CODENAME, "Trixie");
         assert_eq!(
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert!(CLI_VERSION.starts_with("v0.4.3"));
+        assert!(CLI_VERSION.starts_with("v0.5.0"));
     }
 
     #[test]
     fn easter_egg_quotes_cycle_including_examples() {
         assert!(
-            EASTER_EGG_QUOTES.contains(
-                &"Darlings, every disc deserves immaculate audio and darling typography."
-            )
-        );
-        assert!(
             EASTER_EGG_QUOTES
-                .contains(&"Simply divine HDMV stream selection—not a single rough edge.")
+                .contains(&"20% cooler—and 10x faster—with hardware Blu-ray encoding.")
         );
-        assert!(EASTER_EGG_QUOTES.contains(&"A true masterpiece of optical couture."));
-        assert!(EASTER_EGG_QUOTES.contains(&"Saving 'Trixie' for v1.0.0!"));
+        assert!(EASTER_EGG_QUOTES.contains(&"Closed-GOP VBV compliance at sonic speed."));
+        assert!(EASTER_EGG_QUOTES.contains(&"No need to wait all night for a double feature."));
+        assert!(
+            EASTER_EGG_QUOTES.contains(&"Saving 'Trixie' for v1.0.0 and 'Starlight' for v2.0.0!")
+        );
         let mut cursor = 0;
         let first = next_easter_egg(&mut cursor);
         let second = next_easter_egg(&mut cursor);
@@ -154,17 +161,25 @@ mod tests {
                 && row.codename == "Rarity"
                 && !row.planned
         }));
+        assert!(rows.iter().any(|row| {
+            row.version == "0.5.0"
+                && row.codename == "Rainbow"
+                && !row.planned
+                && row.summary.contains("NVENC")
+        }));
         assert!(
             rows.iter()
                 .any(|row| row.version == "1.0.0" && row.codename == "Trixie" && row.planned)
         );
-        assert!(
-            rows.iter()
-                .any(|row| row.version == "2.0.0" && row.codename == "Starlight" && row.planned)
-        );
+        assert!(rows.iter().any(|row| {
+            row.version == "2.0.0"
+                && row.codename == "Starlight"
+                && row.planned
+                && row.summary.contains("villain")
+        }));
         assert_eq!(
             current_timeline_index().map(|i| rows[i].codename),
-            Some("Rarity")
+            Some("Rainbow")
         );
     }
 }

@@ -75,6 +75,12 @@ pub struct MediaInfo {
     pub width: u32,
     pub height: u32,
     pub fps: (u32, u32),
+    /// Average frame rate reported by ffprobe (None when unavailable).
+    pub avg_frame_rate: Option<(u32, u32)>,
+    /// Sample aspect ratio as reported by ffprobe (e.g. "1:1").
+    pub sample_aspect_ratio: Option<String>,
+    /// Field order as reported by ffprobe (e.g. "progressive", "tt", "bb").
+    pub field_order: Option<String>,
     pub has_audio: bool,
     pub audio_streams: Vec<AudioStreamInfo>,
     pub pix_fmt: String,
@@ -83,25 +89,33 @@ pub struct MediaInfo {
 }
 
 impl MediaInfo {
-    /// v1 authors 8-bit SDR Blu-ray video. HDR/high-bit-depth sources must be
-    /// converted before authoring so we do not silently produce washed-out
-    /// or clipped colours.
+    /// LaserLab authors 8-bit SDR Blu-ray video. HDR and higher-bit-depth
+    /// sources must be converted first; 10-bit SDR 4:2:0 (yuv420p10le) is
+    /// accepted only because it can be cleanly converted to 8-bit yuv420p.
     pub fn check_supported_range(&self) -> Result<()> {
         let pix = self.pix_fmt.to_ascii_lowercase();
-        let high_bit = self.bits_per_raw_sample.unwrap_or(8) > 8
-            || pix.contains("10le")
-            || pix.contains("10be")
-            || pix.ends_with("10")
-            || pix.contains("12le")
-            || pix.contains("12be")
-            || pix.ends_with("12")
-            || pix.contains("16le")
-            || pix.contains("16be")
-            || pix.ends_with("16")
-            || pix.starts_with("p010")
-            || pix.starts_with("p016")
-            || pix.starts_with("p210")
-            || pix.starts_with("p216");
+        let ten_bit_sdr_420 = matches!(pix.as_str(), "yuv420p10le" | "yuv420p10be");
+        let bits = self
+            .bits_per_raw_sample
+            .unwrap_or(if ten_bit_sdr_420 { 10 } else { 8 });
+        let high_bit = if ten_bit_sdr_420 {
+            bits > 10
+        } else {
+            bits > 8
+                || pix.contains("10le")
+                || pix.contains("10be")
+                || pix.ends_with("10")
+                || pix.contains("12le")
+                || pix.contains("12be")
+                || pix.ends_with("12")
+                || pix.contains("16le")
+                || pix.contains("16be")
+                || pix.ends_with("16")
+                || pix.starts_with("p010")
+                || pix.starts_with("p016")
+                || pix.starts_with("p210")
+                || pix.starts_with("p216")
+        };
         let hdr = matches!(
             self.color_transfer.as_deref(),
             Some("smpte2084") | Some("arib-std-b67")
@@ -130,7 +144,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=width,height,r_frame_rate,duration,pix_fmt,color_transfer,bits_per_raw_sample",
+        "stream=width,height,r_frame_rate,avg_frame_rate,duration,pix_fmt,sample_aspect_ratio,field_order,color_transfer,bits_per_raw_sample",
         "-show_entries",
         "format=duration",
         "-of",
@@ -155,6 +169,23 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         .map(parse_fps)
         .transpose()?
         .unwrap_or((24000, 1001));
+    let avg_frame_rate = stream
+        .get("avg_frame_rate")
+        .and_then(|v| v.as_str())
+        .and_then(|s| {
+            let (num, den) = s.split_once('/')?;
+            let num: u32 = num.trim().parse().ok()?;
+            let den: u32 = den.trim().parse().ok()?;
+            (num > 0 && den > 0).then_some((num, den))
+        });
+    let sample_aspect_ratio = stream
+        .get("sample_aspect_ratio")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let field_order = stream
+        .get("field_order")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     let stream_duration = stream
         .get("duration")
         .and_then(|v| v.as_str())
@@ -249,6 +280,9 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         width,
         height,
         fps,
+        avg_frame_rate,
+        sample_aspect_ratio,
+        field_order,
         has_audio,
         audio_streams,
         pix_fmt,
@@ -308,6 +342,7 @@ pub fn duration(path: &Path) -> Result<f64> {
 
 pub struct MovieEncode<'a> {
     pub source: &'a Path,
+    pub source_info: &'a MediaInfo,
     pub out: &'a Path,
     pub fps: (u32, u32),
     pub resolution: OutputResolution,
@@ -317,6 +352,8 @@ pub struct MovieEncode<'a> {
     pub subtitle_tracks: &'a [PathBuf],
     pub video_bitrate: Option<u64>,
     pub fast: bool,
+    pub encoder: &'a crate::encode::ResolvedEncoder,
+    pub source_override: bool,
     pub reporter: &'a Reporter,
     pub progress_base: f32,
     pub progress_span: f32,
@@ -368,7 +405,7 @@ fn audio_raw_plan(track: &ResolvedAudio) -> Result<(&'static str, &'static str, 
     Ok((ext, ffmpeg_format, tsmuxer_codec))
 }
 
-pub fn encode_movie(job: &MovieEncode<'_>) -> Result<()> {
+pub fn encode_movie(job: &MovieEncode<'_>) -> Result<crate::encode::EncoderOutcome> {
     job.reporter.check_cancel()?;
     let parent = job
         .out
@@ -389,22 +426,9 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<()> {
     std::fs::create_dir_all(&streams_dir)
         .with_context(|| format!("could not create {}", streams_dir.display()))?;
 
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<crate::encode::EncoderOutcome> {
         let (num, den) = job.fps;
-        let gop = (num as f64 / den as f64).round().max(1.0) as u32;
-        let fps = format!("{num}/{den}");
         let fps_value = format!("{:.6}", num as f64 / den as f64);
-        let width = job.resolution.width();
-        let height = job.resolution.height();
-        let interlace = if !job.resolution.is_720p() && is_interlaced_fps(job.fps) {
-            ":fake-interlaced=1:pic-struct=1"
-        } else {
-            ""
-        };
-        let max_rate = job
-            .video_bitrate
-            .unwrap_or(MAX_VIDEO_BPS)
-            .min(MAX_VIDEO_BPS);
         let duration = format!("{:.3}", job.duration);
 
         let video_weight = 5.0f32;
@@ -432,88 +456,75 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<()> {
         //    encodes; tsMuxeR builds the Blu-ray transport stream below.
         let video_path = streams_dir.join("video.264");
         let video_span = span_for(video_weight);
-        let mut vcmd = Command::new(ffmpeg());
-        vcmd.args([
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "error",
-            "-progress",
-            "pipe:1",
-            "-y",
-        ]);
-        vcmd.arg("-i").arg(job.source);
-        let filter = format!(
-            "[0:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,\
-             pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v]"
+        let filter_plan = crate::encode::plan_filter(
+            job.source_info,
+            job.resolution,
+            job.fps,
+            job.source_override,
         );
-        vcmd.args([
-            "-filter_complex",
-            &filter,
-            "-map",
-            "[v]",
-            "-an",
-            "-sn",
-            "-dn",
-        ]);
-        let preset = if job.fast { "ultrafast" } else { "medium" };
-        vcmd.args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            preset,
-            "-profile:v",
-            "high",
-            "-level",
-            "4.1",
-            "-pix_fmt",
-            "yuv420p",
-            "-aspect",
-            "16:9",
-            "-color_primaries",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-colorspace",
-            "bt709",
-            "-forced-idr",
-            "1",
-            "-maxrate",
-            &max_rate.to_string(),
-            "-bufsize",
-            &VBV_BUFFER.to_string(),
-            "-x264-params",
-            &format!(
-                "bluray-compat=1:slices=4:aud=1:nal-hrd=vbr:keyint={gop}:min-keyint=1:force-cfr=1{interlace}"
-            ),
-            "-r",
-            &fps,
-        ]);
-        if let Some(bitrate) = job.video_bitrate {
-            vcmd.args(["-b:v", &bitrate.to_string()]);
-        } else {
-            vcmd.args(["-crf", if job.fast { "24" } else { "19" }]);
+        if filter_plan == crate::encode::FilterPlan::Bypass {
+            job.reporter.log(
+                "1080p filter bypass active: exact 1920x1080 yuv420p source; skipping scale/pad",
+            );
+        } else if filter_plan == crate::encode::FilterPlan::FormatOnly {
+            job.reporter.log(
+                "1080p filter bypass active: exact 1920x1080 source; converting only to yuv420p",
+            );
         }
-        let keyframes: Vec<f64> = job.chapters.iter().copied().filter(|t| *t > 0.0).collect();
-        if !keyframes.is_empty() {
-            vcmd.args([
-                "-force_key_frames",
-                &keyframes
-                    .iter()
-                    .map(|t| format!("{t:.6}"))
-                    .collect::<Vec<_>>()
-                    .join(","),
-            ]);
-        }
-        vcmd.args(["-t", &duration, "-f", "h264"]).arg(&video_path);
-        run_ffmpeg(
-            &mut vcmd,
-            "ffmpeg video encode",
-            job.duration,
+        let outcome = crate::encode::encode_with_fallback(
+            job.encoder,
             job.reporter,
-            job.progress_label,
-            cursor,
-            video_span,
+            |backend, vaapi_device| {
+                job.reporter.check_cancel()?;
+                if video_path.exists() {
+                    std::fs::remove_file(&video_path).with_context(|| {
+                        format!("could not remove partial encode {}", video_path.display())
+                    })?;
+                }
+                let mut vcmd = Command::new(ffmpeg());
+                vcmd.args([
+                    "-hide_banner",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-progress",
+                    "pipe:1",
+                    "-y",
+                ]);
+                vcmd.args(crate::encode::pre_input_args(backend, vaapi_device)?);
+                vcmd.arg("-i").arg(job.source);
+                let plan = crate::encode::MovieVideoPlan {
+                    source_info: job.source_info,
+                    target: job.resolution,
+                    fps: job.fps,
+                    duration: job.duration,
+                    chapters: job.chapters,
+                    video_bitrate: job.video_bitrate,
+                    fast: job.fast,
+                    backend,
+                    vaapi_device,
+                    source_override: job.source_override,
+                    out: &video_path,
+                };
+                vcmd.args(crate::encode::movie_video_args(&plan)?);
+                run_ffmpeg(
+                    &mut vcmd,
+                    "ffmpeg video encode",
+                    job.duration,
+                    job.reporter,
+                    job.progress_label,
+                    cursor,
+                    video_span,
+                )?;
+                if backend.is_hardware() {
+                    crate::encode::validate_encoded_video(
+                        &video_path,
+                        job.resolution.width(),
+                        job.resolution.height(),
+                    )?;
+                }
+                Ok(())
+            },
         )?;
         cursor += video_span;
         job.reporter.check_cancel()?;
@@ -728,7 +739,7 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<()> {
             .with_context(|| format!("could not install title stream {}", job.out.display()))?;
         cursor += span_for(mux_weight);
         job.reporter.progress(cursor, "Finalizing title");
-        Ok(())
+        Ok(outcome)
     })();
 
     let _ = std::fs::remove_dir_all(&streams_dir);
@@ -1019,6 +1030,9 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: (24000, 1001),
+            avg_frame_rate: Some((24000, 1001)),
+            sample_aspect_ratio: Some("1:1".to_string()),
+            field_order: Some("progressive".to_string()),
             has_audio: true,
             audio_streams: vec![AudioStreamInfo {
                 codec: "aac".to_string(),
@@ -1047,9 +1061,19 @@ mod tests {
     }
 
     #[test]
-    fn ten_bit_and_hdr_are_rejected() {
+    fn ten_bit_sdr_420_is_accepted_but_other_high_bit_and_hdr_are_rejected() {
         assert!(
             info("yuv420p10le", Some("bt709"), Some(10))
+                .check_supported_range()
+                .is_ok()
+        );
+        assert!(
+            info("yuv422p10le", Some("bt709"), Some(10))
+                .check_supported_range()
+                .is_err()
+        );
+        assert!(
+            info("yuv420p12le", Some("bt709"), Some(12))
                 .check_supported_range()
                 .is_err()
         );

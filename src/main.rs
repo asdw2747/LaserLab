@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use laserlab::build::{BuildOptions, build, build_diagnostic};
 use laserlab::progress::Reporter;
-use laserlab::project::{DiscMode, Project, write_demo_project};
+use laserlab::project::{DiscMode, Project, VideoEncoderMode, write_demo_project};
 use laserlab::{gui, media, util};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,6 +45,9 @@ enum Commands {
         /// Override the output folder from the project file.
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Video encoder: auto, x264, nvenc, qsv, or vaapi.
+        #[arg(long, value_parser = parse_encoder_mode)]
+        encoder: Option<VideoEncoderMode>,
     },
     /// Print source and project information.
     Info { project: PathBuf },
@@ -62,6 +65,9 @@ enum Commands {
         /// Also write a UDF ISO next to the diagnostic folder.
         #[arg(long)]
         iso: bool,
+        /// Video encoder: auto, x264, nvenc, qsv, or vaapi.
+        #[arg(long, value_parser = parse_encoder_mode)]
+        encoder: Option<VideoEncoderMode>,
     },
     /// Open the desktop editor.
     Gui {
@@ -77,6 +83,10 @@ fn main() {
     }
 }
 
+fn parse_encoder_mode(value: &str) -> Result<VideoEncoderMode, String> {
+    value.parse()
+}
+
 fn run() -> Result<()> {
     match Cli::parse().command {
         Commands::Init { dir } => init(&dir),
@@ -87,6 +97,7 @@ fn run() -> Result<()> {
             iso,
             no_menu,
             output,
+            encoder,
         } => {
             let mut project = Project::load(&project)?;
             if fast {
@@ -94,6 +105,9 @@ fn run() -> Result<()> {
             }
             if let Some(output) = output {
                 project.output = output;
+            }
+            if let Some(encoder) = encoder {
+                project.encoding.encoder = encoder;
             }
             build(
                 &project,
@@ -110,6 +124,7 @@ fn run() -> Result<()> {
             let project = Project::load(&project)?;
             println!("project: {}", project.name);
             println!("output:  {}", project.output.display());
+            println!("encoder: {}", project.encoding.encoder.as_str());
             println!(
                 "media:   {}, {}, template {}",
                 project.resolution().as_str(),
@@ -211,8 +226,12 @@ fn run() -> Result<()> {
             output,
             keep_work,
             iso,
+            encoder,
         } => {
             let mut project = Project::load(&project)?;
+            if let Some(encoder) = encoder {
+                project.encoding.encoder = encoder;
+            }
             project.output = output.unwrap_or_else(|| {
                 project.output.with_file_name(format!(
                     "{}-diagnostic",

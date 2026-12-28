@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.4.3 "Rarity" — early preview.** LaserLab is published as an
+**LaserLab v0.5.0 "Rainbow" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,15 +15,18 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.4.3 "Rarity" is an early-preview release. Releases follow a
+LaserLab v0.5.0 "Rainbow" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
 `laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
-`"Rarity"`, 0.3.0 was `"Twilight"`, and all past/current/planned codenames stay visible in
-the in-app **Release Codenames** timeline (right-click or double-click the
-version pill, or use the hover tooltip link). See [CHANGELOG.md](CHANGELOG.md)
-for what is included and [FEATURE_MAP.md](FEATURE_MAP.md) for the complete
-picture of implemented, hardware-validated, pending, and planned work.
+`"Rarity"`, 0.5.0 is `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
+is `"Trixie"` followed by the planned 2.x villain codename arc led by
+`"Starlight"` for 4K UHD Blu-ray. All past/current/planned codenames stay
+visible in the in-app **Release Codenames** timeline (right-click or
+double-click the version pill, or use the hover tooltip link). See
+[CHANGELOG.md](CHANGELOG.md) for what is included and
+[FEATURE_MAP.md](FEATURE_MAP.md) for the complete picture of implemented,
+hardware-validated, pending, and planned work.
 
 **Validated on hardware**
 
@@ -60,7 +63,8 @@ picture of implemented, hardware-validated, pending, and planned work.
 | --- | --- | --- | --- |
 | 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
-| 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Current |
+| 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
+| 0.5.0 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags and x264 fallback, background hardware detection, and smart 1080p filter bypass | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC, HDR, next-generation audio) | Planned |
 
@@ -143,9 +147,23 @@ picture of implemented, hardware-validated, pending, and planned work.
   and the inspector offers a one-click project-named subfolder
 - **native UDF 2.50 ISO writer in Rust** (no Python `udfkit` or `genisoimage`
   dependency)
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.4.3
-  "Rarity"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.4.3 "Rarity"` release
+- **Hardware H.264 Blu-ray encoding**: **Encode & Output → Encoder** offers
+  **Auto (GPU if available)**, **x264 (Software — Best Quality)**, **NVIDIA
+  NVENC**, **Intel QSV**, and **VA-API**, with background hardware detection
+  and status badges. GPU encodes enforce High profile / Level 4.1, closed GOP,
+  1-second keyframe intervals, strict IDR/forced keyframes for chapter
+  seeking, VBV rate control below 40 Mbps (30,000k buffer), and BT.709 color
+  tags. **Auto** and unavailable/failed explicit hardware encoders fall back
+  cleanly to x264 with a Build Log line. `--encoder` overrides the setting
+  from `build` and `diagnostic` CLI commands.
+- **Smart 1080p filter bypass**: when a title is already exact 1920×1080
+  square-pixel progressive `yuv420p` at the target frame rate (and has no
+  active source transform), encoders skip the redundant CPU
+  `scale`/`pad`/`fps` filter graph. Exact 1080p `yuv420p10le` SDR sources
+  keep only the 8-bit `yuv420p` conversion. Short menu clips remain x264.
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.0
+  "Rainbow"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
+  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.0 "Rainbow"` release
   badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
@@ -160,10 +178,11 @@ picture of implemented, hardware-validated, pending, and planned work.
   parsing/sidecar matching, Apply Track & Chapter Rules, Series Main/Episode
   Grid/Scenes previews), Special Features and Setup preview tabs, bonus-clip
   type selection, SRT subtitle styling, colored track/readiness badges, live
-  build log, progress and cancellation. The version pill cycles Rarity studio
-  quotes on click; right-click or double-click (or the hover-tooltip Codename
-  Timeline link) opens the Release Codenames modal without touching project
-  state.
+  build log, progress and cancellation, plus the Encoder selector with
+  detected-GPU badges and fallback warnings. The version pill cycles Rainbow
+  studio quotes on click; right-click or double-click (or the hover-tooltip
+  Codename Timeline link) opens the Release Codenames modal without touching
+  project state.
 - portable Windows ZIP packaging with bundled `ffmpeg.exe`, `ffprobe.exe`, and `tsmuxer.exe`
 
 Burning is intentionally left to ImgBurn (or another reliable burner): LaserLab
@@ -185,6 +204,9 @@ For development/source builds:
 
 - Rust 1.95+
 - `ffmpeg` and `ffprobe` with libx264 and AC-3 support
+- optional hardware H.264 encoding: `ffmpeg` built with `h264_nvenc`,
+  `h264_qsv`, or `h264_vaapi` plus a supported GPU/driver (Auto falls back to
+  x264 when unavailable)
 - `tsmuxer` (tsMuxeR CLI) on `PATH` for title `.m2ts` multiplexing
 - on Linux for the GUI: a working desktop/OpenGL environment
 
@@ -217,6 +239,8 @@ Build from the command line:
 cargo run -- build path/to/project.toml
 cargo run -- build path/to/project.toml --iso
 cargo run -- build path/to/project.toml --fast --keep-work
+cargo run -- build path/to/project.toml --encoder auto   # or x264|nvenc|qsv|vaapi
+cargo run -- diagnostic path/to/project.toml --encoder nvenc
 cargo run -- check path/to/project.toml
 ```
 
@@ -278,8 +302,8 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.4.3 "Rarity"`
-  pill cycles a short Rarity status-bar quote (also previewed on hover) without
+- **Studio quotes and Release Codenames**: left-clicking the `v0.5.0 "Rainbow"`
+  pill cycles a short Rainbow status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
   **Release Codenames** modal, showing past, current, and planned codenames.
@@ -305,7 +329,7 @@ cargo test
 ./scripts/smoke-v04.sh      # v0.4.0 Movie + Series: Special Features pagination/return routing, Setup SetStream menus, background framing, bytecode graph
 ```
 
-`cargo test` (136 tests) covers the release codename quotes and
+`cargo test` (145 tests) covers the release codename quotes and
 `RELEASE_TIMELINE` (`src/version.rs`), background transform clamping/math,
 `SetStream` bytecode, Movie and Series Special Features/Play All exclusion and
 navigation graphs, project schema defaults/validation/round-trips (including
@@ -314,8 +338,9 @@ theme palette constants, track/subtitle badge labels, strict PGS
 authoring/timing/RLE invariants, DTS-passthrough vs removed synthetic DTS-encode
 validation, M2TS/PES bounds/partial-read safety, transactional output rollback,
 nanosecond cache keys, ISO packing filtered to `BDMV`/`CERTIFICATE`, GUI
-build-blocker/probe validation parity, long audio-source label truncation, and
-16:9 preview fitting.
+build-blocker/probe validation parity, long audio-source label truncation,
+1080p filter-bypass decisions, NVENC/VA-API/QSV Blu-ray command flags and
+fallback behavior, and 16:9 preview fitting.
 The GUI is visually checked in Movie and TV Series modes down to `1280×720` (including Special Features, Setup,
 framing sliders/drag, and the Release Codenames modal).
 
@@ -433,6 +458,7 @@ audio_bitrate = 192000
 fast = false
 disc_size = "bd25"           # bd25 | bd50 | bd100 | custom
 smart_bitrate = true         # auto-target the selected disc capacity
+encoder = "x264"             # auto | x264 | nvenc | qsv | vaapi
 
 [[titles]]
 name = "Main Feature"
@@ -548,8 +574,16 @@ kind = "special_feature"   # "feature" (default) | "special_feature"
   (1280x720).
 - `fps` supports 24000/1001, 24/1, 25/1 and 30000/1001. 25/29.97 at 1080p are
   authored as 1080i with x264's Blu-ray-compatible fake-interlaced/pic-struct
-  settings; 720p output stays progressive.
-- Input video must be 8-bit SDR; HDR/10-bit sources are rejected.
+  settings; 720p output stays progressive. GPU encoding falls back to x264 for
+  that 1080p fake-interlaced cadence; GPU is used for 1080p23.976/24 and 720p.
+- `encoder` selects `auto`, `x264` (default; best compression efficiency),
+  `nvenc`, `qsv`, or `vaapi`. Auto uses the best detected GPU encoder
+  (NVENC → QSV → VA-API) and falls back to x264 when none is available or GPU
+  initialization/encoding fails. CLI `build`/`diagnostic` accept
+  `--encoder auto|x264|nvenc|qsv|vaapi`.
+- Input video authors 8-bit SDR Blu-ray H.264. HDR and >8-bit formats are
+  rejected except 10-bit SDR 4:2:0 (`yuv420p10le`), which is converted to
+  8-bit `yuv420p` (no scale/pad when already exact 1080p).
 - Video bitrate must be 1–40 Mbit/s; AC-3 audio bitrate must be
   32–640 kbit/s.
 - Old single-title project files with top-level `video` and `chapters` fields
@@ -635,7 +669,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.4.3 "Rarity", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.5.0 "Rainbow", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
   `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
@@ -643,11 +677,13 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   Timeline deck (with bonus-clip placeholder), 350px four-tab inspector with
   clip-type, Special Features/Setup policy, and background framing controls,
   bottom build action bar with collapsible log drawer, track/readiness pills,
-  clickable release-codename version badge with Rarity studio quotes, and the
-  Release Codenames timeline modal
+  clickable release-codename version badge with Rainbow studio quotes, and the
+  Release Codenames timeline modal, plus hardware-encoder selection and
+  background detected-GPU badges
 - Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
-  `"Rarity"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is `"Trixie"`, and planned
-  2.0.0 is `"Starlight"` (4K UHD Blu-ray); past
+  `"Rarity"`, 0.5.0 is `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
+  `"Trixie"`, and planned 2.0.0 is `"Starlight"` (4K UHD Blu-ray), which starts
+  the 2.x villain codename arc; past
   codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables
 - Toggleable Special Features menu with paginated 2×2 bonus-clip cards,
   Prev/Next/Main navigation, return-to-page playback routing, exclusion from

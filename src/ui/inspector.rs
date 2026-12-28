@@ -10,6 +10,7 @@ use crate::pgs::{self, SubtitlePosition};
 use crate::project::{
     AudioCodec, AudioMode, AudioTrackConfig, ClipKind, DiscMode, DiscSize, MAX_AUDIO_TRACKS,
     MAX_SUBTITLE_TRACKS, MenuTemplate, OutputResolution, SetupMenuMode, SubtitleTrackConfig,
+    VideoEncoderMode,
 };
 use crate::template;
 use crate::ui::preview::SeriesPreviewTab;
@@ -1301,11 +1302,80 @@ fn audio_source_display_label(full: &str, combo_width: f32) -> String {
     widgets::truncate_chars(full, audio_source_max_chars(combo_width))
 }
 
+fn encoder_status_ui(
+    ui: &mut egui::Ui,
+    mode: VideoEncoderMode,
+    support: Option<&crate::encode::HardwareSupport>,
+) {
+    let Some(support) = support else {
+        widgets::hint(ui, "Detecting GPU H.264 encoders…");
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+        let detected = support.detected_names();
+        if detected.is_empty() {
+            widgets::badge(ui, "No GPU encoders detected", widgets::Tone::Neutral);
+        } else {
+            widgets::badge(
+                ui,
+                &format!("GPU ready: {}", detected.join(" · ")),
+                widgets::Tone::Success,
+            );
+        }
+    });
+    let requested = match mode {
+        VideoEncoderMode::Nvenc => Some(crate::encode::HardwareEncoder::Nvenc),
+        VideoEncoderMode::Qsv => Some(crate::encode::HardwareEncoder::Qsv),
+        VideoEncoderMode::Vaapi => Some(crate::encode::HardwareEncoder::Vaapi),
+        VideoEncoderMode::Auto | VideoEncoderMode::X264 => None,
+    };
+    if let Some(hardware) = requested {
+        if support.supports(hardware) {
+            widgets::hint(
+                ui,
+                &format!(
+                    "{} selected; falls back to x264 if initialization fails.",
+                    hardware.display_name()
+                ),
+            );
+        } else {
+            ui.label(
+                RichText::new(format!(
+                    "{} not detected — builds will fall back to x264.",
+                    hardware.display_name()
+                ))
+                .size(10.5)
+                .color(theme::WARNING),
+            );
+        }
+    } else if mode == VideoEncoderMode::Auto {
+        if let Some(best) = support.best() {
+            widgets::hint(
+                ui,
+                &format!(
+                    "Auto will use {}; falls back to x264 if initialization fails.",
+                    best.display_name()
+                ),
+            );
+        } else {
+            widgets::hint(ui, "No GPU H.264 encoder detected; Auto will use x264.");
+        }
+    } else {
+        widgets::hint(ui, "x264 software encoding — best compression efficiency.");
+    }
+    widgets::hint(
+        ui,
+        "Hardware encoding accelerates title, episode, and Special Feature encodes; short menus stay x264.",
+    );
+}
+
 fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let mut changed = false;
     let mut disc_or_smart_changed = false;
     let output_warning = state.project.output_guardrail_error();
     let suggested_output = state.project.suggested_output_subfolder();
+    let encoder_support = state.encoder_support.clone();
 
     widgets::section(ui, "Output", |ui| {
         widgets::field_label(ui, "Output folder");
@@ -1408,6 +1478,24 @@ fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     changed = true;
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Encoder").size(11.0).color(theme::MUTED));
+                let combo_w = (ui.available_width() - ui.spacing().item_spacing.x).max(140.0);
+                egui::ComboBox::from_id_salt("encoder-select")
+                    .width(combo_w)
+                    .selected_text(project.encoding.encoder.label())
+                    .show_ui(ui, |ui| {
+                        for mode in VideoEncoderMode::ALL {
+                            if ui
+                                .selectable_value(&mut project.encoding.encoder, mode, mode.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            encoder_status_ui(ui, project.encoding.encoder, encoder_support.as_ref());
         });
 
         ui.add_space(6.0);

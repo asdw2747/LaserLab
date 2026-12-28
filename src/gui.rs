@@ -239,6 +239,38 @@ impl TitleProbeWorker {
     }
 }
 
+/// Background worker that probes hardware H.264 encoders without blocking the
+/// egui thread.
+struct EncoderProbeWorker {
+    rx: Receiver<crate::encode::HardwareSupport>,
+}
+
+impl EncoderProbeWorker {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("encoder-probes".to_string())
+            .spawn(move || {
+                let _ = tx.send(crate::encode::detect_hardware_support());
+            });
+        Self { rx }
+    }
+
+    #[cfg(test)]
+    fn stub() -> Self {
+        let (_tx, rx) = mpsc::channel();
+        Self { rx }
+    }
+
+    fn poll(&self) -> Option<crate::encode::HardwareSupport> {
+        match self.rx.try_recv() {
+            Ok(support) => Some(support),
+            Err(TryRecvError::Disconnected) => Some(crate::encode::HardwareSupport::none()),
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ProbeToken {
     request_id: u64,
@@ -273,6 +305,8 @@ pub(crate) struct GuiState {
     probe_worker: TitleProbeWorker,
     probe_pending: Vec<Option<ProbeToken>>,
     probe_seq: u64,
+    encoder_probe: EncoderProbeWorker,
+    pub(crate) encoder_support: Option<crate::encode::HardwareSupport>,
     pub(crate) global_error: Option<String>,
     validation_blockers: Vec<String>,
     pub(crate) preview_tab: PreviewTab,
@@ -362,6 +396,8 @@ impl GuiState {
             probe_worker: TitleProbeWorker::new(),
             probe_pending: Vec::new(),
             probe_seq: 0,
+            encoder_probe: EncoderProbeWorker::new(),
+            encoder_support: None,
             global_error: None,
             validation_blockers: Vec::new(),
             preview_tab: PreviewTab::Main,
@@ -425,6 +461,14 @@ impl GuiState {
             cache.poll(root.ctx());
         }
         self.poll_probes(root.ctx());
+        if self.encoder_support.is_none() {
+            if let Some(support) = self.encoder_probe.poll() {
+                self.encoder_support = Some(support);
+                root.ctx().request_repaint();
+            } else {
+                root.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+        }
         if self.building {
             root.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -1900,6 +1944,9 @@ mod tests {
             width: 1280,
             height: 720,
             fps: (24000, 1001),
+            avg_frame_rate: Some((24000, 1001)),
+            sample_aspect_ratio: Some("1:1".to_string()),
+            field_order: Some("progressive".to_string()),
             has_audio: false,
             audio_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
@@ -1930,6 +1977,8 @@ mod tests {
             probe_worker: TitleProbeWorker::new(),
             probe_pending: Vec::new(),
             probe_seq: 0,
+            encoder_probe: EncoderProbeWorker::stub(),
+            encoder_support: None,
             global_error: None,
             validation_blockers: Vec::new(),
             preview_tab: PreviewTab::Main,

@@ -1,4 +1,4 @@
-LaserLab 0.4.3 "Rarity" (Linux x86_64 AppImage, early preview)
+LaserLab 0.5.0 "Rainbow" (Linux x86_64 AppImage, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.4.3-x86_64.AppImage
-  ./LaserLab-0.4.3-x86_64.AppImage
+  chmod +x LaserLab-0.5.0-x86_64.AppImage
+  ./LaserLab-0.5.0-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.4.3-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.5.0-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.4.3-x86_64.AppImage --version
-  ./LaserLab-0.4.3-x86_64.AppImage init mydisc
-  ./LaserLab-0.4.3-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.4.3-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.4.3-x86_64.AppImage --help
+  ./LaserLab-0.5.0-x86_64.AppImage --version
+  ./LaserLab-0.5.0-x86_64.AppImage init mydisc
+  ./LaserLab-0.5.0-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.5.0-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.5.0-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,12 +29,12 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.4.3-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.5.0-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
-- v0.4.3 "Rarity" studio workstation GUI: cobalt-and-slate theme, top toolbar
+- v0.5.0 "Rainbow" studio workstation GUI: cobalt-and-slate theme, top toolbar
   with clickable codename pill (Rarity studio quotes; right-click/double-click
   or tooltip link opens the Release Codenames modal), ~250px Disc Summary +
   Titles/Episodes + Special Features sidebar, live 16:9 monitor preview with
@@ -74,6 +74,11 @@ Disc features
 - Undo/redo (Ctrl+Z / Ctrl+Y), Ctrl+S, autosave recovery, and Recent projects
 - ISO output for burning with ImgBurn or another disc burner; ISO packing
   includes only BDMV and CERTIFICATE (unrelated sibling files are ignored)
+- Hardware H.264 Blu-ray encoding via NVENC, Intel QSV, or VA-API with strict
+  closed-GOP/VBV/Level 4.1/IDR compliance flags and automatic fallback to x264
+  (Auto or explicit selection in Encode & Output; --encoder on build/diagnostic)
+- Smart 1080p filter bypass skips redundant CPU scale/pad/fps filters for
+  exact 1920x1080 yuv420p sources; 10-bit SDR yuv420p10le converts to 8-bit
 - Output-folder guardrail rejects writing directly into Home, Desktop,
   Downloads, or Documents and offers a project-named subfolder in the GUI;
   audio Source selectors truncate long stream labels with full hover details,
@@ -91,7 +96,9 @@ playback; classic template with styling overrides.
 
 Pending hardware validation (BD-RW planned): non-classic menu
 templates/branding, 720p authored PGS sanity, TrueHD/Atmos + AC-3 core,
-E-AC-3, DTS-HD HR, and multichannel LPCM.
+E-AC-3, DTS-HD HR, multichannel LPCM, and GPU-encoded (NVENC/QSV/VA-API)
+Blu-ray playback on Samsung/Sony/Panasonic players. Local NVENC encode smoke
+passed.
 
 License
 -------

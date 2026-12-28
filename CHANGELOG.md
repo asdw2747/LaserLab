@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.4.3) and is published on GitHub as an early preview.
+preview stage (0.5.0) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -9,9 +9,69 @@ preview stage (0.4.3) and is published on GitHub as an early preview.
 | --- | --- | --- | --- |
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
-| 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Current |
-| 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony codename roadmap | Planned |
-| 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio) | Planned |
+| 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
+| 0.5.0 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, and smart 1080p filter bypass | Current |
+| 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
+| 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.5.0 - 2026-12-28 — LaserLab v0.5.0 "Rainbow" (hardware encoding & 1080p filter bypass)
+
+### Hardware H.264 Blu-ray encoding
+
+- Added `encoder` to `[encoding]`: `auto`, `x264` (default, best compression
+  efficiency), `nvenc`, `qsv`, or `vaapi`.
+- Added `src/encode.rs` with background hardware probing (`h264_nvenc`,
+  `h264_qsv`, `h264_vaapi`), encoder resolution, strict Blu-ray command
+  argument generation, stream validation, and graceful fallback to x264.
+- GPU encodes enforce High profile / Level 4.1, 8-bit 4:2:0 output, closed GOP,
+  1-second keyframe intervals (`-g 24` for 23.976/24p, `-g 30` for 29.97p,
+  `-g 60` for 59.94p), forced IDR flags for chapter keyframes, VBV rate
+  control capped at 35 Mbps (`-bufsize 30000k`), and BT.709 color tags.
+- NVENC uses `-bluray-compat 1`, `-strict_gop 1`, `-forced-idr 1`,
+  `-no-scenecut 1`, `-bf 2`, and `-b_ref_mode disabled`. QSV/VA-API use
+  hardware upload/filter setup with strict IDR (`-forced-idr 1`,
+  `-idr_interval 0`, `-flags +cgop`) and VBR rate control.
+- `auto` picks NVENC → QSV → VA-API when available, else x264. Explicitly
+  selected unavailable encoders or runtime initialization/encode failures log
+  a clear warning and fall back to x264 instead of failing the build.
+  Hardware output is validated before caching/muxing; menus stay x264.
+- 1080p 25/29.97 fake-interlaced cadence keeps x264 for Blu-ray compliance
+  until GPU interlaced output is hardware-validated.
+- Added **Encode & Output → Encoder** selector with detected-GPU badges,
+  selection warnings, and background startup probing; added `--encoder` to
+  `build` and `diagnostic` CLI commands and `encoder` output to `laserlab info`.
+- Cache version bumped to 16; encode cache keys include the resolved backend
+  and filter plan. Runtime fallback commits under the actual x264 cache key.
+
+### Smart 1080p filter bypass
+
+- `MediaInfo` now probes `sample_aspect_ratio`, `field_order`, and
+  `avg_frame_rate`.
+- Exact 1920×1080, square-pixel, progressive, yuv420p sources at the target
+  frame rate skip the redundant CPU `scale`/`pad`/`setsar`/`fps` filter graph
+  entirely (for x264/NVENC; GPU upload filters remain where required).
+- Exact 1080p `yuv420p10le` SDR sources use only the 8-bit `format=yuv420p`
+  conversion path; HDR and other high-bit-depth formats remain rejected.
+- Bypass is disabled for mismatched size/fps, non-square SAR, interlaced or
+  unknown field order, and active source transforms.
+
+### Version, quotes, and roadmap
+
+- Bumped package version to `0.5.0` and `RELEASE_CODENAME = "Rainbow"`.
+- Added Rainbow speed quotes (20% cooler, closed-GOP VBV at sonic speed,
+  double-feature waits, and saving Trixie/Starlight for v1.0.0/v2.0.0).
+- `RELEASE_TIMELINE` now shows `0.5.0 "Rainbow"` alongside shipped
+  `0.4.0–0.4.3 "Rarity"`, `0.3.0 "Twilight"`, planned `1.0.0 "Trixie"`, and
+  planned `2.0.0 "Starlight"` (noting the 2.x villain codename arc).
+
+### Tests
+
+- Added tests for 1080p filter-bypass detection, NVENC/VA-API/QSV argument
+  generation (`-g`, `-maxrate`, `-bufsize 30000k`, `-level:v 4.1`,
+  `-forced-idr 1`, closed-GOP/rate caps), auto/explicit/runtime fallback
+  behavior, encoder-list parsing, cache-key isolation, and Rainbow timeline
+  metadata. `cargo test` passes (145 tests) and `./scripts/release-check.sh`
+  passes.
 
 ## 0.4.3 - 2026-12-28 — LaserLab v0.4.3 "Rarity" (UX & safety fixes)
 

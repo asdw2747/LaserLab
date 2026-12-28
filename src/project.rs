@@ -844,6 +844,67 @@ impl DiscSize {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoEncoderMode {
+    /// Use the best available hardware encoder, falling back to x264.
+    Auto,
+    /// Software x264 (best compression efficiency and hardware-validated baseline).
+    #[default]
+    X264,
+    /// NVIDIA NVENC (h264_nvenc).
+    Nvenc,
+    /// Intel Quick Sync Video (h264_qsv).
+    Qsv,
+    /// VA-API (h264_vaapi).
+    Vaapi,
+}
+
+impl VideoEncoderMode {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::X264, Self::Nvenc, Self::Qsv, Self::Vaapi];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::X264 => "x264",
+            Self::Nvenc => "nvenc",
+            Self::Qsv => "qsv",
+            Self::Vaapi => "vaapi",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (GPU if available)",
+            Self::X264 => "x264 (Software — Best Quality)",
+            Self::Nvenc => "NVIDIA NVENC",
+            Self::Qsv => "Intel QSV",
+            Self::Vaapi => "VA-API",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::X264)
+    }
+}
+
+impl std::str::FromStr for VideoEncoderMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "x264" => Ok(Self::X264),
+            "nvenc" => Ok(Self::Nvenc),
+            "qsv" => Ok(Self::Qsv),
+            "vaapi" | "va-api" => Ok(Self::Vaapi),
+            other => Err(format!(
+                "unknown video encoder {other:?}; choose auto, x264, nvenc, qsv, or vaapi"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct EncodingConfig {
     /// e.g. "24000/1001", "25/1", "30000/1001"
@@ -860,6 +921,9 @@ pub struct EncodingConfig {
     /// Automatically choose a safe video bitrate for the selected disc size.
     #[serde(default = "default_smart_bitrate")]
     pub smart_bitrate: bool,
+    /// Video H.264 encoder preference (`auto`, `x264`, `nvenc`, `qsv`, `vaapi`).
+    #[serde(default, skip_serializing_if = "VideoEncoderMode::is_default")]
+    pub encoder: VideoEncoderMode,
 }
 
 fn default_smart_bitrate() -> bool {
@@ -876,6 +940,7 @@ impl Default for EncodingConfig {
             fast: false,
             disc_size: DiscSize::Bd25,
             smart_bitrate: true,
+            encoder: VideoEncoderMode::X264,
         }
     }
 }
@@ -896,6 +961,8 @@ struct EncodingConfigRaw {
     disc_size: Option<DiscSize>,
     #[serde(default)]
     smart_bitrate: Option<bool>,
+    #[serde(default)]
+    encoder: VideoEncoderMode,
 }
 
 impl EncodingConfig {
@@ -919,6 +986,7 @@ impl EncodingConfig {
             fast: raw.fast,
             disc_size,
             smart_bitrate,
+            encoder: raw.encoder,
         }
     }
 }
@@ -1349,6 +1417,7 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             fast: false,
             disc_size: DiscSize::Bd25,
             smart_bitrate: false,
+            encoder: VideoEncoderMode::X264,
         },
         disc_mode: DiscMode::Movie,
         series: None,
@@ -1962,6 +2031,64 @@ fps = "24000/1001"
                 .push(AudioTrackConfig::new(i, "eng", Some(192_000)));
         }
         assert!(p.validate_for_build(&[12.0]).is_err());
+    }
+
+    #[test]
+    fn video_encoder_modes_default_load_save_and_round_trip() {
+        assert_eq!(EncodingConfig::default().encoder, VideoEncoderMode::X264);
+        assert_eq!(
+            "auto".parse::<VideoEncoderMode>().unwrap(),
+            VideoEncoderMode::Auto
+        );
+        assert_eq!(
+            "x264".parse::<VideoEncoderMode>().unwrap(),
+            VideoEncoderMode::X264
+        );
+        assert_eq!(
+            "nvenc".parse::<VideoEncoderMode>().unwrap(),
+            VideoEncoderMode::Nvenc
+        );
+        assert_eq!(
+            "qsv".parse::<VideoEncoderMode>().unwrap(),
+            VideoEncoderMode::Qsv
+        );
+        assert_eq!(
+            "vaapi".parse::<VideoEncoderMode>().unwrap(),
+            VideoEncoderMode::Vaapi
+        );
+        assert!("bogus".parse::<VideoEncoderMode>().is_err());
+
+        let legacy = load_encoding_snippet("fps = \"24000/1001\"");
+        assert_eq!(legacy.encoder, VideoEncoderMode::X264);
+
+        for (value, expected) in [
+            ("auto", VideoEncoderMode::Auto),
+            ("x264", VideoEncoderMode::X264),
+            ("nvenc", VideoEncoderMode::Nvenc),
+            ("qsv", VideoEncoderMode::Qsv),
+            ("vaapi", VideoEncoderMode::Vaapi),
+        ] {
+            let loaded =
+                load_encoding_snippet(&format!("fps = \"24000/1001\"\nencoder = \"{value}\""));
+            assert_eq!(loaded.encoder, expected);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(vec![0.0]);
+        p.encoding.encoder = VideoEncoderMode::Nvenc;
+        let path = dir.path().join("project.toml");
+        p.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("encoder = \"nvenc\""));
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.encoding.encoder, VideoEncoderMode::Nvenc);
+
+        // Default x264 stays omitted so legacy project files keep their shape.
+        let mut default = project(vec![0.0]);
+        default.encoding.encoder = VideoEncoderMode::X264;
+        default.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("encoder ="));
     }
 
     #[test]

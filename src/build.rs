@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::audio::{ResolvedAudio, resolve_title_audio};
+use crate::encode::{EncoderBackend, FilterPlan, ResolvedEncoder};
 use crate::features::{self, SPECIAL_FEATURES_PER_PAGE};
 use crate::hdmv::{
     AudioAttr, Mark, PlayItem, VideoAttr, chapter_marks, clpi, index_bdmv, jump_object, jump_title,
@@ -219,6 +220,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         }
     }
     let project = &effective;
+    let encoder = crate::encode::preflight_encoder(project.encoding.encoder, reporter);
 
     let fps = if project.encoding.fps.is_some() {
         project.fps()?
@@ -282,6 +284,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             &output,
             &audio_resolved,
             &subtitle_paths,
+            &encoder,
             reporter,
             base,
             movie_progress_span,
@@ -1869,6 +1872,7 @@ pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<Pat
     let resolution = project.resolution();
     let video_attr = VideoAttr::from_fps_resolution(fps, resolution)?;
     let (audio_resolved, audio_attrs) = plan_title_audio(project, title, &info)?;
+    let encoder = crate::encode::preflight_encoder(project.encoding.encoder, reporter);
     let movie_clip = cached_movie(
         project,
         title,
@@ -1877,6 +1881,7 @@ pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<Pat
         &output,
         &audio_resolved,
         &[],
+        &encoder,
         reporter,
         0.05,
         0.50,
@@ -2091,6 +2096,7 @@ fn cached_movie(
     output: &Path,
     audio_tracks: &[ResolvedAudio],
     subtitle_tracks: &[PathBuf],
+    encoder: &ResolvedEncoder,
     reporter: &Reporter,
     progress_base: f32,
     progress_span: f32,
@@ -2098,8 +2104,33 @@ fn cached_movie(
 ) -> Result<PathBuf> {
     let cache = cache_dir(output);
     ensure_dir(&cache)?;
-    let key = movie_cache_key(project, title, info, fps, audio_tracks, subtitle_tracks)?;
-    let path = cache.join(format!("movie-{key}.m2ts"));
+    let filter_plan = crate::encode::plan_filter(info, project.resolution(), fps, false);
+    let mut resolved = encoder.clone();
+    if resolved.backend.is_hardware()
+        && !project.resolution().is_720p()
+        && crate::media::is_interlaced_fps(fps)
+    {
+        let reason = format!(
+            "{} cannot emit LaserLab's Blu-ray fake-interlaced 1080p cadence for {}/{} fps; using x264 for {:?}",
+            resolved.backend.display_name(),
+            fps.0,
+            fps.1,
+            title.name
+        );
+        reporter.warn(reason.clone());
+        resolved = resolved.with_x264_fallback(reason);
+    }
+    let lookup_key = movie_cache_key(
+        project,
+        title,
+        info,
+        fps,
+        audio_tracks,
+        subtitle_tracks,
+        resolved.backend,
+        filter_plan,
+    )?;
+    let path = cache.join(format!("movie-{lookup_key}.m2ts"));
     if path.exists() {
         match scan(&path, VIDEO_PID) {
             Ok(_) => {
@@ -2120,7 +2151,7 @@ fn cached_movie(
         }
     }
 
-    let tmp = cache.join(format!(".movie-{key}.tmp"));
+    let tmp = cache.join(format!(".movie-{lookup_key}.tmp"));
     if tmp.exists() {
         std::fs::remove_file(&tmp)
             .with_context(|| format!("could not remove stale cache temp {}", tmp.display()))?;
@@ -2129,33 +2160,82 @@ fn cached_movie(
         "Encoding title {:?} (first build; later scene edits reuse this)...",
         title.name
     ));
-    let result = encode_movie(&MovieEncode {
-        source: &title.video,
-        out: &tmp,
-        fps,
-        resolution: project.resolution(),
-        chapters: &title.chapters,
-        duration: info.duration,
-        audio_tracks,
-        subtitle_tracks,
-        video_bitrate: project.encoding.video_bitrate,
-        fast: project.encoding.fast,
-        reporter,
-        progress_base,
-        progress_span,
-        progress_label,
-    });
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
+    let run_encode = |resolved: &ResolvedEncoder| -> Result<crate::encode::EncoderOutcome> {
+        encode_movie(&MovieEncode {
+            source: &title.video,
+            source_info: info,
+            out: &tmp,
+            fps,
+            resolution: project.resolution(),
+            chapters: &title.chapters,
+            duration: info.duration,
+            audio_tracks,
+            subtitle_tracks,
+            video_bitrate: project.encoding.video_bitrate,
+            fast: project.encoding.fast,
+            encoder: resolved,
+            source_override: false,
+            reporter,
+            progress_base,
+            progress_span,
+            progress_label,
+        })
+    };
+    let mut outcome = match run_encode(&resolved) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    };
+    if outcome.backend.is_hardware() {
+        let validation = scan(&tmp, VIDEO_PID).and_then(|scan| {
+            let marks = chapter_marks(&title.chapters, &scan);
+            let scene_len = title.scene_chapters().len();
+            if scene_len > 0 && marks.len() < scene_len + 1 {
+                bail!("chapter points did not all land on distinct key frames");
+            }
+            Ok(())
+        });
+        if let Err(err) = validation {
+            let reason = format!(
+                "hardware-encoded title {:?} failed stream/chapter validation ({err:#}); using x264",
+                title.name
+            );
+            reporter.warn(reason.clone());
+            let _ = std::fs::remove_file(&tmp);
+            let fallback = resolved.with_x264_fallback(reason);
+            outcome = match run_encode(&fallback) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err);
+                }
+            };
+        }
     }
     if let Err(err) = scan(&tmp, VIDEO_PID) {
         let _ = std::fs::remove_file(&tmp);
         bail!("the encoded title is unreadable: {err}");
     }
-    std::fs::rename(&tmp, &path)
-        .with_context(|| format!("could not commit encoded title {}", path.display()))?;
-    Ok(path)
+    let final_key = movie_cache_key(
+        project,
+        title,
+        info,
+        fps,
+        audio_tracks,
+        subtitle_tracks,
+        outcome.backend,
+        filter_plan,
+    )?;
+    let final_path = cache.join(format!("movie-{final_key}.m2ts"));
+    if final_path.exists() {
+        std::fs::remove_file(&final_path)
+            .with_context(|| format!("could not replace cache {}", final_path.display()))?;
+    }
+    std::fs::rename(&tmp, &final_path)
+        .with_context(|| format!("could not commit encoded title {}", final_path.display()))?;
+    Ok(final_path)
 }
 
 fn prepare_srt_subtitle(
@@ -2238,14 +2318,18 @@ fn movie_cache_key(
     fps: (u32, u32),
     audio_tracks: &[ResolvedAudio],
     subtitle_tracks: &[PathBuf],
+    encoder: EncoderBackend,
+    filter_plan: FilterPlan,
 ) -> Result<String> {
     let metadata = std::fs::metadata(&title.video)
         .with_context(|| format!("could not stat {}", title.video.display()))?;
     let modified = modified_nanos(&metadata);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // Bump when encoder or mux parameters change.
-    const CACHE_VERSION: u32 = 15;
+    const CACHE_VERSION: u32 = 16;
     CACHE_VERSION.hash(&mut hasher);
+    encoder.id().hash(&mut hasher);
+    (filter_plan as u8).hash(&mut hasher);
     title.video.hash(&mut hasher);
     metadata.len().hash(&mut hasher);
     modified.hash(&mut hasher);
@@ -2441,6 +2525,9 @@ mod tests {
             width: 1280,
             height: 720,
             fps: (24000, 1001),
+            avg_frame_rate: Some((24000, 1001)),
+            sample_aspect_ratio: Some("1:1".to_string()),
+            field_order: Some("progressive".to_string()),
             has_audio: false,
             audio_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
@@ -2455,7 +2542,17 @@ mod tests {
         file.set_modified(base + std::time::Duration::from_nanos(111))
             .unwrap();
         drop(file);
-        let key1 = movie_cache_key(&project, &title, &info, (24000, 1001), &[], &[]).unwrap();
+        let x264_key = movie_cache_key(
+            &project,
+            &title,
+            &info,
+            (24000, 1001),
+            &[],
+            &[],
+            EncoderBackend::X264,
+            FilterPlan::Full,
+        )
+        .unwrap();
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(&video)
@@ -2463,8 +2560,42 @@ mod tests {
         file.set_modified(base + std::time::Duration::from_nanos(999))
             .unwrap();
         drop(file);
-        let key2 = movie_cache_key(&project, &title, &info, (24000, 1001), &[], &[]).unwrap();
-        assert_ne!(key1, key2);
+        let key2 = movie_cache_key(
+            &project,
+            &title,
+            &info,
+            (24000, 1001),
+            &[],
+            &[],
+            EncoderBackend::X264,
+            FilterPlan::Full,
+        )
+        .unwrap();
+        assert_ne!(x264_key, key2);
+        let nvenc_key = movie_cache_key(
+            &project,
+            &title,
+            &info,
+            (24000, 1001),
+            &[],
+            &[],
+            EncoderBackend::Hardware(crate::encode::HardwareEncoder::Nvenc),
+            FilterPlan::Full,
+        )
+        .unwrap();
+        assert_ne!(key2, nvenc_key);
+        let bypass_key = movie_cache_key(
+            &project,
+            &title,
+            &info,
+            (24000, 1001),
+            &[],
+            &[],
+            EncoderBackend::X264,
+            FilterPlan::Bypass,
+        )
+        .unwrap();
+        assert_ne!(key2, bypass_key);
     }
 
     fn setup_commit_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
