@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use laserlab::build::{BuildOptions, build, build_diagnostic};
 use laserlab::progress::Reporter;
@@ -116,6 +116,7 @@ fn run() -> Result<()> {
                     iso,
                     no_menu,
                     reporter: Reporter::console(),
+                    hardware_support: None,
                 },
             )?;
             Ok(())
@@ -179,7 +180,9 @@ fn run() -> Result<()> {
                         },
                         info.width,
                         info.height,
-                        info.fps.0 as f64 / info.fps.1 as f64,
+                        info.fps
+                            .map(|(n, d)| format!("{:.3} fps", n as f64 / d as f64))
+                            .unwrap_or_else(|| "unknown fps".to_string()),
                         info.duration,
                         title.audio.len(),
                         title.subtitles.len()
@@ -190,7 +193,9 @@ fn run() -> Result<()> {
                         title.name,
                         info.width,
                         info.height,
-                        info.fps.0 as f64 / info.fps.1 as f64,
+                        info.fps
+                            .map(|(n, d)| format!("{:.3} fps", n as f64 / d as f64))
+                            .unwrap_or_else(|| "unknown fps".to_string()),
                         info.duration,
                         title.audio.len(),
                         title.subtitles.len()
@@ -203,7 +208,9 @@ fn run() -> Result<()> {
                         title.name,
                         info.width,
                         info.height,
-                        info.fps.0 as f64 / info.fps.1 as f64,
+                        info.fps
+                            .map(|(n, d)| format!("{:.3} fps", n as f64 / d as f64))
+                            .unwrap_or_else(|| "unknown fps".to_string()),
                         info.duration,
                         title.audio.len(),
                         title.subtitles.len()
@@ -249,6 +256,7 @@ fn run() -> Result<()> {
                     iso,
                     no_menu: false,
                     reporter: Reporter::console(),
+                    hardware_support: None,
                 },
             )?;
             Ok(())
@@ -269,25 +277,17 @@ fn check(project: &Project) -> Result<()> {
     let bd_info = util::find_tool("bd_info");
     if let Some(tool) = bd_info {
         println!("\nlibbluray (bd_info):");
-        let status = Command::new(tool)
-            .arg(&project.output)
-            .status()
-            .context("could not run bd_info")?;
-        if !status.success() {
-            anyhow::bail!("bd_info reported a problem");
-        }
+        let mut cmd = Command::new(tool);
+        cmd.arg(&project.output);
+        util::run_status(&mut cmd, "bd_info")?;
     } else {
         println!("bd_info not found; install libbluray-tools to check the disc.");
     }
     if let Some(tool) = util::find_tool("hdmv-menus") {
         println!("\nHDMV menus:");
-        let status = Command::new(tool)
-            .arg(&project.output)
-            .status()
-            .context("could not run hdmv-menus")?;
-        if !status.success() {
-            anyhow::bail!("hdmv-menus reported a problem");
-        }
+        let mut cmd = Command::new(tool);
+        cmd.arg(&project.output);
+        util::run_status(&mut cmd, "hdmv-menus")?;
     }
     Ok(())
 }

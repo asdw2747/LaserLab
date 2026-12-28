@@ -1,10 +1,52 @@
 use anyhow::{Context, Result, bail};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::Duration;
 
 use crate::progress::Reporter;
+
+type SharedChild = Arc<Mutex<Child>>;
+
+fn active_children_registry() -> &'static Mutex<Vec<Weak<Mutex<Child>>>> {
+    static REGISTRY: OnceLock<Mutex<Vec<Weak<Mutex<Child>>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn spawn_tracked(cmd: &mut Command, what: &str) -> Result<SharedChild> {
+    hide_console(cmd);
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("failed to start {what}: {cmd:?}"))?;
+    let shared = Arc::new(Mutex::new(child));
+    let registry = active_children_registry();
+    let mut tracked = registry.lock().unwrap();
+    tracked.retain(|weak| weak.strong_count() > 0);
+    tracked.push(Arc::downgrade(&shared));
+    Ok(shared)
+}
+
+/// Kill any child process still running (used during GUI shutdown and
+/// cancellation so ffmpeg/tsMuxeR cannot keep locks on cache/temp files).
+pub fn terminate_active_children() {
+    let registry = active_children_registry();
+    let tracked = registry.lock().unwrap();
+    for weak in tracked.iter() {
+        if let Some(child) = weak.upgrade() {
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+            }
+        }
+    }
+}
+
+fn kill_and_wait(shared: &SharedChild) {
+    if let Ok(mut child) = shared.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
 
 pub fn put_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_be_bytes());
@@ -65,6 +107,82 @@ pub fn run(cmd: &mut Command, what: &str) -> Result<()> {
         if !stderr.trim().is_empty() {
             eprintln!("{}", stderr.trim());
         }
+    }
+    Ok(())
+}
+
+/// Run a process while polling the reporter's cancel flag. Stdout/stderr are
+/// drained on reader threads so long-running tools cannot block on full pipes.
+pub fn run_cancellable(cmd: &mut Command, what: &str, reporter: &Reporter) -> Result<()> {
+    reporter.check_cancel()?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let shared = spawn_tracked(cmd, what)?;
+    let (stdout, stderr) = {
+        let mut child = shared.lock().unwrap();
+        (child.stdout.take(), child.stderr.take())
+    };
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let status = loop {
+        if reporter.cancelled() {
+            kill_and_wait(&shared);
+            let _ = out_thread.join();
+            let _ = err_thread.join();
+            bail!("build cancelled");
+        }
+        let waited = {
+            let mut child = shared.lock().unwrap();
+            child.try_wait()
+        };
+        match waited {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(err) => {
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(err).with_context(|| format!("could not wait for {what}"));
+            }
+        }
+    };
+    let _stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    let stderr_text = String::from_utf8_lossy(&stderr);
+    if !status.success() {
+        bail!(
+            "{what} failed with {status}: {}\n{}",
+            cmd_debug(cmd),
+            stderr_text.trim()
+        );
+    }
+    if std::env::var_os("LASERLAB_VERBOSE").is_some() && !stderr_text.trim().is_empty() {
+        eprintln!("{}", stderr_text.trim());
+    }
+    Ok(())
+}
+
+/// Run a child while inheriting stdio (for CLI check subprocesses) with the
+/// shared hidden-console treatment on Windows.
+pub fn run_status(cmd: &mut Command, what: &str) -> Result<()> {
+    hide_console(cmd);
+    let status = cmd
+        .status()
+        .with_context(|| format!("could not run {what}: {cmd:?}"))?;
+    if !status.success() {
+        bail!("{what} reported a problem");
     }
     Ok(())
 }
@@ -287,11 +405,11 @@ pub fn run_ffmpeg(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("failed to start {what}: {cmd:?}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let shared = spawn_tracked(cmd, what)?;
+    let (stdout, stderr) = {
+        let mut child = shared.lock().unwrap();
+        (child.stdout.take(), child.stderr.take())
+    };
     let stderr_text = Arc::new(Mutex::new(String::new()));
     let stderr_buf = Arc::clone(&stderr_text);
     let err_thread = std::thread::spawn(move || {
@@ -321,8 +439,7 @@ pub fn run_ffmpeg(
     });
     let status = loop {
         if reporter.cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_and_wait(&shared);
             let _ = out_thread.join();
             let _ = err_thread.join();
             bail!("build cancelled");
@@ -330,7 +447,11 @@ pub fn run_ffmpeg(
         while let Ok(fraction) = progress_rx.try_recv() {
             reporter.progress(base + span * fraction.clamp(0.0, 1.0), label);
         }
-        match child.try_wait()? {
+        let waited = {
+            let mut child = shared.lock().unwrap();
+            child.try_wait()
+        };
+        match waited? {
             Some(status) => break status,
             None => std::thread::sleep(Duration::from_millis(80)),
         }
@@ -426,4 +547,41 @@ pub fn parse_fps(s: &str) -> Result<(u32, u32)> {
         bail!("fps numerator and denominator must be positive");
     }
     Ok((num, den))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::Reporter;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    #[test]
+    fn run_cancellable_kills_long_running_child_on_cancel() {
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "sleep 5"]);
+            cmd
+        };
+        let (tx, _rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let reporter = Reporter::channel(tx, Arc::clone(&cancel));
+        let flag = Arc::clone(&cancel);
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let err = run_cancellable(&mut cmd, "fake tsMuxeR mux", &reporter).unwrap_err();
+        trigger.join().unwrap();
+        assert!(format!("{err:#}").contains("cancelled"));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "cancellable child should stop promptly"
+        );
+    }
 }

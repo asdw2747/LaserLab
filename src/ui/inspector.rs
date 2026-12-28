@@ -156,11 +156,11 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         &format!("{}×{}", info.width, info.height),
                         widgets::Tone::Accent,
                     );
-                    widgets::badge(
-                        ui,
-                        &format!("{:.3} fps", info.fps.0 as f64 / info.fps.1 as f64),
-                        widgets::Tone::Neutral,
-                    );
+                    let fps_badge = info
+                        .fps
+                        .map(|(n, d)| format!("{:.3} fps", n as f64 / d as f64))
+                        .unwrap_or_else(|| "unknown fps".to_string());
+                    widgets::badge(ui, &fps_badge, widgets::Tone::Neutral);
                     widgets::badge(ui, &util::fmt_time(info.duration), widgets::Tone::Neutral);
                     widgets::badge(
                         ui,

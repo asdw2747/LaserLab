@@ -1,4 +1,4 @@
-LaserLab 0.5.0 "Rainbow" (Windows portable, early preview)
+LaserLab 0.5.1 "Rainbow" (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -73,7 +73,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.5.0 "Rainbow" pill in the toolbar to cycle Rainbow studio quotes in
+   the v0.5.1 "Rainbow" pill in the toolbar to cycle Rainbow studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -105,7 +105,7 @@ Disc features
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
   margin, and color styling
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.5.0 "Rainbow" studio workstation UI with named cobalt accents
+- v0.5.1 "Rainbow" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN), track/readiness badges
   (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
   a clickable release-codename version pill with Rarity studio quotes, and the
@@ -139,8 +139,17 @@ Disc features
 - Hardware H.264 Blu-ray encoding via NVENC, Intel QSV, or VA-API with strict
   closed-GOP/VBV/Level 4.1/IDR compliance flags and automatic fallback to x264
   (Auto or explicit selection in Encode & Output; --encoder on build/diagnostic).
-- Smart 1080p filter bypass skips redundant CPU scale/pad/fps filters for exact
-  1920x1080 yuv420p sources; 10-bit SDR yuv420p10le converts to 8-bit.
+- Smart 1080p filter bypass skips redundant CPU scale/pad/fps filters for
+  exact 1920x1080 limited-range yuv420p sources; full-range (pc/jpeg) and
+  10-bit SDR yuv420p10le sources normalize to limited-range BT.709 rather than
+  relabeling, and missing frame-rate metadata uses the full filter graph.
+- Level 4.1 DPB/ref compliance: NVENC -dpb_size 4, QSV
+  -max_dec_frame_buffering 4 -refs 2, VA-API -b_depth 1 -bf 2; 1080p output
+  with refs > 4 is rejected and falls back to x264. Hardware encoding is gated
+  to Blu-ray-valid 1080p23.976/24 and 720p50/59.94 cadences; other rates use x264.
+- Deterministic cancellation/clean shutdown: tsMuxeR muxing, ffmpeg children,
+  cache renames, and BDMV staging check cancellation; closing the GUI kills
+  active children and joins build/probe/thumbnail workers within bounds.
 - Output-folder guardrail rejects writing directly into Home, Desktop,
   Downloads, or Documents and offers a project-named subfolder in the GUI;
   audio Source selectors truncate long labels with full hover details, and

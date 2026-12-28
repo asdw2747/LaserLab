@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::audio::{ResolvedAudio, resolve_title_audio};
-use crate::encode::{EncoderBackend, FilterPlan, ResolvedEncoder};
+use crate::encode::{EncoderBackend, FilterPlan, HardwareSupport, ResolvedEncoder};
 use crate::features::{self, SPECIAL_FEATURES_PER_PAGE};
 use crate::hdmv::{
     AudioAttr, Mark, PlayItem, VideoAttr, chapter_marks, clpi, index_bdmv, jump_object, jump_title,
@@ -37,6 +37,9 @@ pub struct BuildOptions {
     pub iso: bool,
     pub no_menu: bool,
     pub reporter: Reporter,
+    /// Hardware encoder support already detected by the GUI startup worker.
+    /// CLI builds pass `None` so preflight probes normally.
+    pub hardware_support: Option<HardwareSupport>,
 }
 
 struct TitleRun {
@@ -143,12 +146,16 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         }
         let info = probe(&title.video)
             .with_context(|| format!("could not probe title {} video", title.name))?;
+        let fps_text = info
+            .fps
+            .map(|(num, den)| format!("{:.3}", num as f64 / den as f64))
+            .unwrap_or_else(|| "unknown".to_string());
         reporter.log(format!(
-            "  title {}: {}x{} at {:.3} fps, {:.2}s{}",
+            "  title {}: {}x{} at {} fps, {:.2}s{}",
             title.name,
             info.width,
             info.height,
-            info.fps.0 as f64 / info.fps.1 as f64,
+            fps_text,
             info.duration,
             if info.has_audio {
                 ", audio"
@@ -220,12 +227,21 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         }
     }
     let project = &effective;
-    let encoder = crate::encode::preflight_encoder(project.encoding.encoder, reporter);
+    let encoder = crate::encode::preflight_encoder_with_support(
+        project.encoding.encoder,
+        reporter,
+        options.hardware_support.as_ref(),
+    );
 
     let fps = if project.encoding.fps.is_some() {
         project.fps()?
     } else {
-        infos[0].fps
+        infos[0].fps.ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not determine the source frame rate for title {:?}; set [encoding] fps",
+                project.titles[0].name
+            )
+        })?
     };
     let resolution = project.resolution();
     let video_attr = VideoAttr::from_fps_resolution(fps, resolution)?;
@@ -866,6 +882,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     )?;
     write_pair(&bdmv, "MovieObject.bdmv", &movie_objects(&graph.objects))?;
 
+    reporter.check_cancel()?;
     commit_staging(staging.path(), &output)?;
     drop(staging);
     if options.keep_work {
@@ -1515,6 +1532,7 @@ fn build_series(
     )?;
     write_pair(&bdmv, "MovieObject.bdmv", &movie_objects(&graph.objects))?;
 
+    reporter.check_cancel()?;
     commit_staging(staging, output)?;
     if options.keep_work {
         reporter.log(format!("  work files kept in {}", work.display()));
@@ -1551,6 +1569,7 @@ fn build_no_menu(
     video_attr: &VideoAttr,
 ) -> Result<PathBuf> {
     let reporter = &options.reporter;
+    reporter.check_cancel()?;
     let bdmv = staging.join("BDMV");
     let cert = staging.join("CERTIFICATE");
     for dir in [
@@ -1611,6 +1630,7 @@ fn build_no_menu(
         "MovieObject.bdmv",
         &movie_objects(&[vec![play_pl(1)], vec![jump_title(1)], vec![jump_title(1)]]),
     )?;
+    reporter.check_cancel()?;
     commit_staging(staging, output)?;
     if options.keep_work {
         reporter.log(format!("  work files kept in {}", work.display()));
@@ -1867,12 +1887,21 @@ pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<Pat
     let fps = if project.encoding.fps.is_some() {
         project.fps()?
     } else {
-        info.fps
+        info.fps.ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not determine the source frame rate for title {:?}; set [encoding] fps",
+                project.titles[0].name
+            )
+        })?
     };
     let resolution = project.resolution();
     let video_attr = VideoAttr::from_fps_resolution(fps, resolution)?;
     let (audio_resolved, audio_attrs) = plan_title_audio(project, title, &info)?;
-    let encoder = crate::encode::preflight_encoder(project.encoding.encoder, reporter);
+    let encoder = crate::encode::preflight_encoder_with_support(
+        project.encoding.encoder,
+        reporter,
+        options.hardware_support.as_ref(),
+    );
     let movie_clip = cached_movie(
         project,
         title,
@@ -2047,6 +2076,7 @@ pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<Pat
         vec![play_pl_mark(1, 0), jump_title(2)],
     ];
     write_pair(&bdmv, "MovieObject.bdmv", &movie_objects(&objects))?;
+    reporter.check_cancel()?;
     commit_staging(staging.path(), &output)?;
     drop(staging);
     if options.keep_work {
@@ -2088,6 +2118,34 @@ fn plan_title_audio(
     Ok((tracks, attrs))
 }
 
+fn find_cached_title<F>(
+    cache: &Path,
+    keys: &[String],
+    mut validate: F,
+    reporter: &Reporter,
+) -> Result<Option<PathBuf>>
+where
+    F: FnMut(&Path) -> Result<()>,
+{
+    for key in keys {
+        let path = cache.join(format!("movie-{key}.m2ts"));
+        if !path.exists() {
+            continue;
+        }
+        match validate(&path) {
+            Ok(()) => return Ok(Some(path)),
+            Err(err) => {
+                reporter.warn(format!(
+                    "Cached title is unreadable ({err}); re-encoding it."
+                ));
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("could not remove bad cache {}", path.display()))?;
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn cached_movie(
     project: &Project,
     title: &crate::project::TitleConfig,
@@ -2107,16 +2165,24 @@ fn cached_movie(
     let filter_plan = crate::encode::plan_filter(info, project.resolution(), fps, false);
     let mut resolved = encoder.clone();
     if resolved.backend.is_hardware()
-        && !project.resolution().is_720p()
-        && crate::media::is_interlaced_fps(fps)
+        && !crate::encode::hardware_cadence_supported(project.resolution(), fps)
     {
-        let reason = format!(
-            "{} cannot emit LaserLab's Blu-ray fake-interlaced 1080p cadence for {}/{} fps; using x264 for {:?}",
-            resolved.backend.display_name(),
-            fps.0,
-            fps.1,
-            title.name
-        );
+        let reason = match project.resolution() {
+            OutputResolution::P720 => format!(
+                "{} hardware encoding is limited to Blu-ray 50p/59.94p cadences; using x264 for {:?} at {}/{} fps",
+                resolved.backend.display_name(),
+                title.name,
+                fps.0,
+                fps.1
+            ),
+            OutputResolution::P1080 => format!(
+                "{} cannot emit LaserLab's Blu-ray fake-interlaced 1080p cadence for {}/{} fps; using x264 for {:?}",
+                resolved.backend.display_name(),
+                fps.0,
+                fps.1,
+                title.name
+            ),
+        };
         reporter.warn(reason.clone());
         resolved = resolved.with_x264_fallback(reason);
     }
@@ -2130,25 +2196,43 @@ fn cached_movie(
         resolved.backend,
         filter_plan,
     )?;
-    let path = cache.join(format!("movie-{lookup_key}.m2ts"));
-    if path.exists() {
-        match scan(&path, VIDEO_PID) {
-            Ok(_) => {
-                reporter.log("Title encode is cached; reusing it.");
-                reporter.progress(
-                    progress_base + progress_span * 0.9,
-                    format!("Using cached {:?}", title.name),
-                );
-                return Ok(path);
-            }
-            Err(err) => {
-                reporter.warn(format!(
-                    "Cached title is unreadable ({err}); re-encoding it."
-                ));
-                std::fs::remove_file(&path)
-                    .with_context(|| format!("could not remove bad cache {}", path.display()))?;
-            }
+    let x264_fallback_key = if resolved.backend.is_hardware() {
+        Some(movie_cache_key(
+            project,
+            title,
+            info,
+            fps,
+            audio_tracks,
+            subtitle_tracks,
+            EncoderBackend::X264,
+            filter_plan,
+        )?)
+    } else {
+        None
+    };
+    let mut lookup_keys = vec![lookup_key.clone()];
+    if let Some(key) = &x264_fallback_key {
+        lookup_keys.push(key.clone());
+    }
+    if let Some(cached) = find_cached_title(
+        &cache,
+        &lookup_keys,
+        |path| scan(path, VIDEO_PID).map(|_| ()),
+        reporter,
+    )? {
+        let used_x264_fallback = x264_fallback_key
+            .as_ref()
+            .is_some_and(|key| cached == cache.join(format!("movie-{key}.m2ts")));
+        if used_x264_fallback {
+            reporter.log("Using cached x264 fallback title encode; skipping GPU retry.");
+        } else {
+            reporter.log("Title encode is cached; reusing it.");
         }
+        reporter.progress(
+            progress_base + progress_span * 0.9,
+            format!("Using cached {:?}", title.name),
+        );
+        return Ok(cached);
     }
 
     let tmp = cache.join(format!(".movie-{lookup_key}.tmp"));
@@ -2228,6 +2312,10 @@ fn cached_movie(
         outcome.backend,
         filter_plan,
     )?;
+    if let Err(err) = reporter.check_cancel() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
     let final_path = cache.join(format!("movie-{final_key}.m2ts"));
     if final_path.exists() {
         std::fs::remove_file(&final_path)
@@ -2326,7 +2414,7 @@ fn movie_cache_key(
     let modified = modified_nanos(&metadata);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // Bump when encoder or mux parameters change.
-    const CACHE_VERSION: u32 = 16;
+    const CACHE_VERSION: u32 = 17;
     CACHE_VERSION.hash(&mut hasher);
     encoder.id().hash(&mut hasher);
     (filter_plan as u8).hash(&mut hasher);
@@ -2524,14 +2612,17 @@ mod tests {
             duration: 2.0,
             width: 1280,
             height: 720,
-            fps: (24000, 1001),
+            fps: Some((24000, 1001)),
             avg_frame_rate: Some((24000, 1001)),
             sample_aspect_ratio: Some("1:1".to_string()),
             field_order: Some("progressive".to_string()),
             has_audio: false,
             audio_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
-            color_transfer: None,
+            color_range: Some("tv".to_string()),
+            color_primaries: Some("bt709".to_string()),
+            color_transfer: Some("bt709".to_string()),
+            color_space: Some("bt709".to_string()),
             bits_per_raw_sample: None,
         };
         let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
@@ -2679,5 +2770,38 @@ mod tests {
         assert!(!output.join("CERTIFICATE/old.txt").exists());
         assert!(!output.join("BDMV.bak").exists());
         assert!(!output.join("CERTIFICATE.bak").exists());
+    }
+
+    #[test]
+    fn cached_x264_fallback_is_reused_when_gpu_cache_key_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let preferred = "gpu-preferred-key";
+        let x264 = "x264-fallback-key";
+        let corrupt_path = cache.join(format!("movie-{preferred}.m2ts"));
+        let x264_path = cache.join(format!("movie-{x264}.m2ts"));
+        std::fs::write(&corrupt_path, b"corrupt gpu cache").unwrap();
+        std::fs::write(&x264_path, b"valid x264 cache").unwrap();
+        let keys = vec![preferred.to_string(), x264.to_string()];
+        let found = find_cached_title(
+            &cache,
+            &keys,
+            |path| {
+                if path == corrupt_path {
+                    bail!("simulated unreadable GPU cache");
+                }
+                Ok(())
+            },
+            &Reporter::quiet(),
+        )
+        .unwrap()
+        .expect("x264 fallback cache should be found");
+        assert_eq!(found, x264_path);
+        assert!(
+            !corrupt_path.exists(),
+            "corrupt GPU cache entry should be removed"
+        );
+        assert_eq!(std::fs::read(&found).unwrap(), b"valid x264 cache");
     }
 }

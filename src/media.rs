@@ -9,7 +9,7 @@ use crate::hdmv::{
 };
 use crate::progress::Reporter;
 use crate::project::OutputResolution;
-use crate::util::{ffmpeg, ffprobe, parse_fps, run, run_capture, run_ffmpeg, tsmuxer};
+use crate::util::{ffmpeg, ffprobe, run_cancellable, run_capture, run_ffmpeg, tsmuxer};
 
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
@@ -74,8 +74,9 @@ pub struct MediaInfo {
     pub duration: f64,
     pub width: u32,
     pub height: u32,
-    pub fps: (u32, u32),
-    /// Average frame rate reported by ffprobe (None when unavailable).
+    /// Source frame rate from `r_frame_rate`; None when missing or `0/0`.
+    pub fps: Option<(u32, u32)>,
+    /// Average frame rate reported by ffprobe (None when unavailable/0/0).
     pub avg_frame_rate: Option<(u32, u32)>,
     /// Sample aspect ratio as reported by ffprobe (e.g. "1:1").
     pub sample_aspect_ratio: Option<String>,
@@ -84,7 +85,11 @@ pub struct MediaInfo {
     pub has_audio: bool,
     pub audio_streams: Vec<AudioStreamInfo>,
     pub pix_fmt: String,
+    /// Video range reported by ffprobe (`tv`/`pc`/`jpeg` etc.).
+    pub color_range: Option<String>,
+    pub color_primaries: Option<String>,
     pub color_transfer: Option<String>,
+    pub color_space: Option<String>,
     pub bits_per_raw_sample: Option<u32>,
 }
 
@@ -144,7 +149,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=width,height,r_frame_rate,avg_frame_rate,duration,pix_fmt,sample_aspect_ratio,field_order,color_transfer,bits_per_raw_sample",
+        "stream=width,height,r_frame_rate,avg_frame_rate,duration,pix_fmt,sample_aspect_ratio,field_order,color_range,color_primaries,color_transfer,color_space,bits_per_raw_sample",
         "-show_entries",
         "format=duration",
         "-of",
@@ -163,27 +168,36 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
     if width == 0 || height == 0 {
         bail!("{} has an unknown video size", path.display());
     }
-    let fps = stream
-        .get("r_frame_rate")
-        .and_then(|v| v.as_str())
-        .map(parse_fps)
-        .transpose()?
-        .unwrap_or((24000, 1001));
-    let avg_frame_rate = stream
-        .get("avg_frame_rate")
-        .and_then(|v| v.as_str())
-        .and_then(|s| {
-            let (num, den) = s.split_once('/')?;
-            let num: u32 = num.trim().parse().ok()?;
-            let den: u32 = den.trim().parse().ok()?;
-            (num > 0 && den > 0).then_some((num, den))
-        });
+    let parse_positive_ratio = |value: Option<&serde_json::Value>| -> Option<(u32, u32)> {
+        let (num, den) = value?.as_str()?.split_once('/')?;
+        let num: u32 = num.trim().parse().ok()?;
+        let den: u32 = den.trim().parse().ok()?;
+        (num > 0 && den > 0).then_some((num, den))
+    };
+    let fps = parse_positive_ratio(stream.get("r_frame_rate"));
+    let avg_frame_rate = parse_positive_ratio(stream.get("avg_frame_rate"));
     let sample_aspect_ratio = stream
         .get("sample_aspect_ratio")
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let field_order = stream
         .get("field_order")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let color_range = stream
+        .get("color_range")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let color_primaries = stream
+        .get("color_primaries")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let color_transfer = stream
+        .get("color_transfer")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let color_space = stream
+        .get("color_space")
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let stream_duration = stream
@@ -265,10 +279,6 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
-    let color_transfer = stream
-        .get("color_transfer")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
     let bits_per_raw_sample = stream.get("bits_per_raw_sample").and_then(|v| {
         v.as_u64()
             .map(|n| n as u32)
@@ -286,7 +296,10 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         has_audio,
         audio_streams,
         pix_fmt,
+        color_range,
+        color_primaries,
         color_transfer,
+        color_space,
         bits_per_raw_sample,
     })
 }
@@ -362,6 +375,17 @@ pub struct MovieEncode<'a> {
 
 fn meta_quote(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy().replace('"', ""))
+}
+
+fn install_muxed_title(muxed_path: &Path, out: &Path, reporter: &Reporter) -> Result<()> {
+    reporter.check_cancel()?;
+    if out.exists() {
+        std::fs::remove_file(out)
+            .with_context(|| format!("could not replace {}", out.display()))?;
+    }
+    std::fs::rename(muxed_path, out)
+        .with_context(|| format!("could not install title stream {}", out.display()))?;
+    Ok(())
 }
 
 /// Return `(file extension, FFmpeg raw muxer, tsMuxeR track codec)` for one
@@ -724,19 +748,15 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<crate::encode::EncoderOutco
         tcmd.arg(&meta_path).arg(&muxed_path);
         job.reporter
             .log("Muxing title transport stream with tsMuxeR...");
-        run(&mut tcmd, "tsMuxeR title mux")?;
+        run_cancellable(&mut tcmd, "tsMuxeR title mux", job.reporter)?;
         if !muxed_path.is_file() || std::fs::metadata(&muxed_path)?.len() == 0 {
             bail!(
                 "tsMuxeR did not create a title stream at {}",
                 muxed_path.display()
             );
         }
-        if job.out.exists() {
-            std::fs::remove_file(job.out)
-                .with_context(|| format!("could not replace {}", job.out.display()))?;
-        }
-        std::fs::rename(&muxed_path, job.out)
-            .with_context(|| format!("could not install title stream {}", job.out.display()))?;
+        job.reporter.check_cancel()?;
+        install_muxed_title(&muxed_path, job.out, job.reporter)?;
         cursor += span_for(mux_weight);
         job.reporter.progress(cursor, "Finalizing title");
         Ok(outcome)
@@ -804,7 +824,7 @@ pub fn encode_menu(job: &MenuEncode<'_>) -> Result<()> {
                 "ac3",
             ])
             .arg(&silent_audio_path);
-            run(&mut scmd, "ffmpeg silent menu audio")?;
+            run_cancellable(&mut scmd, "ffmpeg silent menu audio", job.reporter)?;
         }
         if job.dummy_pg > 0 {
             let empty = crate::pgs::encode_empty_sup(
@@ -907,6 +927,8 @@ pub fn encode_menu(job: &MenuEncode<'_>) -> Result<()> {
             "bt709",
             "-colorspace",
             "bt709",
+            "-color_range",
+            "tv",
             "-forced-idr",
             "1",
             "-crf",
@@ -1029,7 +1051,7 @@ mod tests {
             duration: 10.0,
             width: 1920,
             height: 1080,
-            fps: (24000, 1001),
+            fps: Some((24000, 1001)),
             avg_frame_rate: Some((24000, 1001)),
             sample_aspect_ratio: Some("1:1".to_string()),
             field_order: Some("progressive".to_string()),
@@ -1046,7 +1068,10 @@ mod tests {
                 title: None,
             }],
             pix_fmt: pix_fmt.to_string(),
+            color_range: Some("tv".to_string()),
+            color_primaries: Some("bt709".to_string()),
             color_transfer: transfer.map(str::to_string),
+            color_space: Some("bt709".to_string()),
             bits_per_raw_sample: bits,
         }
     }
@@ -1082,5 +1107,27 @@ mod tests {
                 .check_supported_range()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn cancelled_mux_install_preserves_existing_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let muxed = dir.path().join("muxed.m2ts");
+        let out = dir.path().join("title.m2ts");
+        std::fs::write(&muxed, b"new muxed bytes").unwrap();
+        std::fs::write(&out, b"old title bytes").unwrap();
+        let reporter = Reporter::channel(
+            std::sync::mpsc::channel().0,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        );
+        let err = install_muxed_title(&muxed, &out, &reporter).unwrap_err();
+        assert!(format!("{err:#}").contains("cancelled"));
+        assert_eq!(std::fs::read(&out).unwrap(), b"old title bytes");
+        assert_eq!(std::fs::read(&muxed).unwrap(), b"new muxed bytes");
+
+        let ok = Reporter::quiet();
+        install_muxed_title(&muxed, &out, &ok).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"new muxed bytes");
+        assert!(!muxed.exists());
     }
 }

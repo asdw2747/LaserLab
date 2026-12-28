@@ -2,8 +2,9 @@ use anyhow::Result;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::audio::resolve_audio_track;
@@ -54,6 +55,26 @@ struct GuiApp {
 impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.state.ui(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.state.shutdown();
+    }
+}
+
+impl Drop for GuiApp {
+    fn drop(&mut self) {
+        self.state.shutdown();
+    }
+}
+
+fn join_bounded(handle: JoinHandle<()>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
     }
 }
 
@@ -193,16 +214,31 @@ struct TitleProbeResult {
 struct TitleProbeWorker {
     tx: mpsc::Sender<TitleProbeRequest>,
     rx: mpsc::Receiver<TitleProbeResult>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl TitleProbeWorker {
     fn new() -> Self {
         let (tx, req_rx) = mpsc::channel::<TitleProbeRequest>();
         let (res_tx, rx) = mpsc::channel::<TitleProbeResult>();
-        let _ = std::thread::Builder::new()
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
             .name("title-probes".to_string())
             .spawn(move || {
-                while let Ok(req) = req_rx.recv() {
+                loop {
+                    if worker_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let req = match req_rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(req) => req,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    if worker_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let result = media::probe(&req.video).map_err(|err| format!("{err:#}"));
                     if res_tx
                         .send(TitleProbeResult {
@@ -216,8 +252,21 @@ impl TitleProbeWorker {
                         break;
                     }
                 }
-            });
-        Self { tx, rx }
+            })
+            .ok();
+        Self {
+            tx,
+            rx,
+            stop,
+            handle,
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            join_bounded(handle, Duration::from_secs(1));
+        }
     }
 
     fn request(&self, title_index: usize, request_id: u64, video: PathBuf) -> bool {
@@ -243,23 +292,41 @@ impl TitleProbeWorker {
 /// egui thread.
 struct EncoderProbeWorker {
     rx: Receiver<crate::encode::HardwareSupport>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl EncoderProbeWorker {
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
             .name("encoder-probes".to_string())
             .spawn(move || {
-                let _ = tx.send(crate::encode::detect_hardware_support());
-            });
-        Self { rx }
+                let _ = tx.send(crate::encode::detect_hardware_support_with_stop(Some(
+                    &worker_stop,
+                )));
+            })
+            .ok();
+        Self { rx, stop, handle }
     }
 
     #[cfg(test)]
     fn stub() -> Self {
         let (_tx, rx) = mpsc::channel();
-        Self { rx }
+        Self {
+            rx,
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            join_bounded(handle, Duration::from_secs(1));
+        }
     }
 
     fn poll(&self) -> Option<crate::encode::HardwareSupport> {
@@ -290,6 +357,7 @@ pub(crate) struct GuiState {
     pub(crate) dirty: bool,
     pub(crate) building: bool,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
+    build_thread: Option<JoinHandle<()>>,
     pub(crate) event_rx: Option<Receiver<BuildEvent>>,
     pub(crate) result_rx: Option<Receiver<Result<PathBuf>>>,
     pub(crate) status: String,
@@ -381,6 +449,7 @@ impl GuiState {
             dirty,
             building: false,
             cancel: None,
+            build_thread: None,
             event_rx: None,
             result_rx: None,
             status,
@@ -441,6 +510,22 @@ impl GuiState {
         };
         state.refresh_sources_all();
         state
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        util::terminate_active_children();
+        if let Some(handle) = self.build_thread.take() {
+            join_bounded(handle, Duration::from_secs(2));
+        }
+        self.probe_worker.shutdown();
+        self.encoder_probe.shutdown();
+        if let Some(cache) = &mut self.scene_thumbs {
+            cache.shutdown();
+        }
+        util::terminate_active_children();
     }
 
     pub(crate) fn title_count(&self) -> usize {
@@ -1816,7 +1901,8 @@ impl GuiState {
         };
         self.log.push(self.status.clone());
         let reporter = Reporter::channel(event_tx, cancel);
-        std::thread::spawn(move || {
+        let hardware_support = self.encoder_support.clone();
+        self.build_thread = Some(std::thread::spawn(move || {
             let result = build(
                 &project,
                 &BuildOptions {
@@ -1824,10 +1910,11 @@ impl GuiState {
                     iso,
                     no_menu: false,
                     reporter,
+                    hardware_support,
                 },
             );
             let _ = result_tx.send(result);
-        });
+        }));
     }
 
     pub(crate) fn poll_build(&mut self) {
@@ -1895,6 +1982,9 @@ impl GuiState {
                     self.log.push(self.status.clone());
                 }
             }
+            if let Some(handle) = self.build_thread.take() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -1943,14 +2033,17 @@ mod tests {
             duration,
             width: 1280,
             height: 720,
-            fps: (24000, 1001),
+            fps: Some((24000, 1001)),
             avg_frame_rate: Some((24000, 1001)),
             sample_aspect_ratio: Some("1:1".to_string()),
             field_order: Some("progressive".to_string()),
             has_audio: false,
             audio_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
-            color_transfer: None,
+            color_range: Some("tv".to_string()),
+            color_primaries: Some("bt709".to_string()),
+            color_transfer: Some("bt709".to_string()),
+            color_space: Some("bt709".to_string()),
             bits_per_raw_sample: None,
         }
     }
@@ -1962,6 +2055,7 @@ mod tests {
             dirty: false,
             building: false,
             cancel: None,
+            build_thread: None,
             event_rx: None,
             result_rx: None,
             status: "Ready".to_string(),

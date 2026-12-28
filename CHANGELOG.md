@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.5.0) and is published on GitHub as an early preview.
+preview stage (0.5.1) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -10,9 +10,68 @@ preview stage (0.5.0) and is published on GitHub as an early preview.
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, and smart 1080p filter bypass | Current |
+| 0.5.0–0.5.1 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, and deterministic cancellation/clean shutdown | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.5.1 - 2026-12-28 — LaserLab v0.5.1 "Rainbow" (hardware compliance & stability)
+
+### Level 4.1 DPB enforcement
+
+- NVENC now passes `-dpb_size 4` alongside `-level:v 4.1`, `-bf 2`,
+  `-b_ref_mode disabled`, and the existing `-forced-idr 1 -no-scenecut 1`
+  closed-GOP flags. Added documentation clarifying that closed GOP comes from
+  forced IDR/no-scenecut/bluray-compat flags rather than `-strict_gop` (which
+  only stabilizes GOP-level rate control).
+- QSV now passes `-max_dec_frame_buffering 4 -refs 2` with `-level:v 4.1` and
+  `-bf 2`; VA-API retains conservative `-b_depth 1 -bf 2`.
+- `validate_encoded_video` now inspects `ffprobe` `refs` and `has_b_frames`
+  and rejects 1080p hardware output with `refs > 4`, automatically triggering
+  the existing x264 fallback instead of producing non-compliant discs.
+
+### Color range and strict cadence gates
+
+- `MediaInfo`/`probe` now reads `color_range`, `color_primaries`, and
+  `color_space` and represents missing/invalid frame rates as unknown instead
+  of guessing `23.976`.
+- Every output encode signals `-color_range tv`. Full-range (`pc`/`jpeg`) and
+  10-bit SDR `yuv420p10le` sources go through explicit
+  `scale=in_range=full:out_range=tv:out_color_matrix=bt709` conversion plus
+  BT.709 `setparams` metadata instead of being relabeled as limited range.
+- Filter bypass now requires reliable matching `r_frame_rate` and
+  `avg_frame_rate`; missing/0/0 rates force the full filter graph.
+- GPU encoding is gated to Blu-ray-valid cadences: 1080p23.976/24 and
+  720p50/59.94; other 720p/1080p cadences fall back to x264 with a log line.
+
+### Cancellation, cache reuse, and clean shutdown
+
+- When a GPU cache key misses, `cached_movie` also checks the equivalent x264
+  cache key and reuses a valid cached x264 fallback instead of retrying the
+  failing GPU every build. `CACHE_VERSION` bumped to 17.
+- GUI builds pass startup-detected `HardwareSupport` through `BuildOptions`, so
+  builds skip redundant 6-second hardware probe runs.
+- Added tracked/cancellable child-process handling in `util.rs`
+  (`run_cancellable`, `terminate_active_children`, tracked `run_ffmpeg`);
+  tsMuxeR title muxing and silent-menu audio are now cancellable and killed
+  cleanly on cancel/exit.
+- Added `check_cancel()` immediately before muxed-title installation, cache
+  renaming, and BDMV staging commits (including `build_no_menu`).
+- Added `GuiApp::on_exit`/`Drop` shutdown: sets build cancellation, terminates
+  active ffmpeg/tsMuxeR children, performs bounded joins on the build thread
+  and probe/thumbnail workers, and signals probe workers to stop.
+- Routed CLI `check()` subprocesses (`bd_info`, `hdmv-menus`) through the
+  shared hidden-console runner.
+
+### Tests and version
+
+- Added regression tests for NVENC/QSV DPB args, 1080p `refs > 4` rejection,
+  full-range `yuv420p10le` normalization and `-color_range tv`, missing
+  `avg_frame_rate` forcing `Full`, hardware cadence gates, cached x264 fallback
+  reuse, cancellable child termination, and cancelled mux install preserving
+  existing output. `cargo test` passes (152 tests) and
+  `./scripts/release-check.sh` passes.
+- Bumped version to `0.5.1` while keeping `RELEASE_CODENAME = "Rainbow"`
+  (`RELEASE_TIMELINE` shows `0.5.0–0.5.1` `"Rainbow"`).
 
 ## 0.5.0 - 2026-12-28 — LaserLab v0.5.0 "Rainbow" (hardware encoding & 1080p filter bypass)
 

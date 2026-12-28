@@ -3,8 +3,8 @@
 //! LaserLab names each release after a My Little Pony character, following a
 //! roadmap of 0.x hero codenames that leads up to `"Trixie"` for the planned
 //! 1.0.0 release, followed by the planned 2.x villain codename arc starting
-//! with `"Starlight"`. The 0.4.0–0.4.3 releases are `"Rarity"` and 0.5.0 is
-//! `"Rainbow"`.
+//! with `"Starlight"`. The 0.4.0–0.4.3 releases are `"Rarity"` and the
+//! 0.5.0–0.5.1 releases are `"Rainbow"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
@@ -13,10 +13,10 @@ pub const RELEASE_CODENAME: &str = "Rainbow";
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.5.0`).
+/// Cargo package version without a leading `v` (e.g. `0.5.1`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.5.0 "Rainbow"`.
+/// Display form used by the CLI, GUI toolbar and docs: `v0.5.1 "Rainbow"`.
 pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Rainbow\"");
 
 /// Full product version line used by `laserlab --version`.
@@ -66,10 +66,10 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
-        version: "0.5.0",
+        version: "0.5.0–0.5.1",
         codename: "Rainbow",
-        title: "Hardware Encoding & Smart Filter Bypass",
-        summary: "NVENC, QSV, and VA-API hardware H.264 Blu-ray encoding with strict closed-GOP/VBV/Level 4.1 flags, automatic x264 fallback, background hardware detection, and smart 1080p filter bypass for exact 1920x1080 sources.",
+        title: "Hardware Encoding, Smart Filter Bypass & Compliance Hardening",
+        summary: "NVENC, QSV, and VA-API hardware H.264 Blu-ray encoding with strict closed-GOP/VBV/Level 4.1 DPB flags, automatic x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, and v0.5.1 compliance fixes.",
         planned: false,
     },
     ReleaseMilestone {
@@ -119,7 +119,7 @@ mod tests {
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert!(CLI_VERSION.starts_with("v0.5.0"));
+        assert!(CLI_VERSION.starts_with("v0.5.1"));
     }
 
     #[test]
@@ -162,10 +162,12 @@ mod tests {
                 && !row.planned
         }));
         assert!(rows.iter().any(|row| {
-            row.version == "0.5.0"
+            row.version.contains("0.5.0")
+                && row.version.contains("0.5.1")
                 && row.codename == "Rainbow"
                 && !row.planned
                 && row.summary.contains("NVENC")
+                && row.summary.contains("v0.5.1")
         }));
         assert!(
             rows.iter()

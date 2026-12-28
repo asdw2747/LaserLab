@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Stroke, vec2};
@@ -96,16 +99,31 @@ pub(crate) struct SceneThumbCache {
     rx: std::sync::mpsc::Receiver<SceneThumbResult>,
     entries: HashMap<SceneThumbKey, SceneThumbEntry>,
     pending: usize,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl SceneThumbCache {
     pub(crate) fn new(ctx: egui::Context) -> Self {
         let (tx, req_rx) = std::sync::mpsc::channel::<SceneThumbRequest>();
         let (res_tx, rx) = std::sync::mpsc::channel::<SceneThumbResult>();
-        let _ = std::thread::Builder::new()
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
             .name("scene-thumbnails".to_string())
             .spawn(move || {
-                while let Ok(req) = req_rx.recv() {
+                loop {
+                    if worker_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let req = match req_rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(req) => req,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    if worker_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let result =
                         media::thumbnail(&req.video, req.time).map_err(|err| format!("{err:#}"));
                     if res_tx
@@ -119,12 +137,28 @@ impl SceneThumbCache {
                     }
                     ctx.request_repaint();
                 }
-            });
+            })
+            .ok();
         Self {
             tx,
             rx,
             entries: HashMap::new(),
             pending: 0,
+            stop,
+            handle,
+        }
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
     }
 

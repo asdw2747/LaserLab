@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::media::{MAX_VIDEO_BPS, MediaInfo, VBV_BUFFER, is_interlaced_fps};
@@ -247,16 +248,31 @@ pub fn resolve_encoder(mode: VideoEncoderMode, support: &HardwareSupport) -> Res
 }
 
 /// Run the preflight encoder probe and log the selected backend. x264 needs no
-/// hardware probe and is returned immediately.
-pub fn preflight_encoder(mode: VideoEncoderMode, reporter: &Reporter) -> ResolvedEncoder {
+/// hardware probe and is returned immediately. When `cached_support` is
+/// supplied (GUI startup probe), no hardware probe is run.
+pub fn preflight_encoder_with_support(
+    mode: VideoEncoderMode,
+    reporter: &Reporter,
+    cached_support: Option<&HardwareSupport>,
+) -> ResolvedEncoder {
     if mode == VideoEncoderMode::X264 {
         reporter.log("Video encoder: x264 (software)");
         return ResolvedEncoder::x264(mode, None);
     }
-    reporter.log("Checking hardware H.264 encoders...");
-    let support = detect_hardware_support();
+    let detected;
+    let support = match cached_support {
+        Some(support) => {
+            reporter.log("Using cached hardware encoder detection...");
+            support
+        }
+        None => {
+            reporter.log("Checking hardware H.264 encoders...");
+            detected = detect_hardware_support();
+            &detected
+        }
+    };
     reporter.log(format!("  hardware encoders: {}", support.summary()));
-    let resolved = resolve_encoder(mode, &support);
+    let resolved = resolve_encoder(mode, support);
     if resolved.backend.is_hardware() {
         reporter.log(format!(
             "Video encoder: {} ({})",
@@ -270,15 +286,49 @@ pub fn preflight_encoder(mode: VideoEncoderMode, reporter: &Reporter) -> Resolve
     resolved
 }
 
+pub fn preflight_encoder(mode: VideoEncoderMode, reporter: &Reporter) -> ResolvedEncoder {
+    preflight_encoder_with_support(mode, reporter, None)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterPlan {
-    /// Exact 1080p yuv420p square-pixel progressive source at the target fps:
-    /// omit the CPU scale/pad/fps/format filter graph entirely.
+    /// Exact limited-range 1080p yuv420p square-pixel progressive source at the
+    /// target fps: omit the CPU scale/pad/fps/format filter graph entirely.
     Bypass,
-    /// Exact 1080p source needing only 10-bit SDR -> 8-bit yuv420p conversion.
+    /// Exact 1080p source needing only range/color or 10-bit SDR -> 8-bit
+    /// yuv420p normalization (no scale/pad/fps).
     FormatOnly,
     /// Normal scaling/padding/fps/format filter graph.
     Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ColorConversion {
+    pub convert: bool,
+    pub input_full_range: bool,
+}
+
+/// Decide whether source samples need range/matrix/bit-depth conversion
+/// instead of simply being relabeled as limited-range BT.709.
+pub fn color_conversion(info: &MediaInfo) -> ColorConversion {
+    let range = info.color_range.as_deref().map(str::to_ascii_lowercase);
+    let full = matches!(range.as_deref(), Some("pc" | "jpeg" | "full"));
+    let pix = info.pix_fmt.to_ascii_lowercase();
+    let ten_bit = matches!(pix.as_str(), "yuv420p10le" | "yuv420p10be");
+    ColorConversion {
+        convert: full || ten_bit,
+        input_full_range: full,
+    }
+}
+
+/// True when the target resolution/frame-rate pair is a conservative hardware
+/// encoder candidate. Non-standard 720p rates (anything except Blu-ray 50p /
+/// 59.94p) and 1080p fake-interlaced 25/29.97 stay on x264.
+pub fn hardware_cadence_supported(target: OutputResolution, fps: (u32, u32)) -> bool {
+    match target {
+        OutputResolution::P1080 => matches!(fps, (24000, 1001) | (24, 1)),
+        OutputResolution::P720 => matches!(fps, (50, 1) | (60000, 1001)),
+    }
 }
 
 pub fn gop_for_fps(fps: (u32, u32)) -> u32 {
@@ -303,8 +353,8 @@ fn square_pixel_aspect(sar: Option<&str>) -> bool {
 }
 
 /// Decide whether the CPU 1080p scale/pad filter graph is redundant for this
-/// source. Missing SAR/field-order metadata deliberately uses the full filter
-/// path so we never guess about framing or cadence.
+/// source. Missing SAR/field-order/frame-rate metadata deliberately uses the
+/// full filter path so we never guess about framing or cadence.
 pub fn plan_filter(
     info: &MediaInfo,
     target: OutputResolution,
@@ -320,11 +370,13 @@ pub fn plan_filter(
     if crate::hdmv::VideoAttr::from_fps_resolution(target_fps, target).is_err() {
         return FilterPlan::Full;
     }
-    if !fps_equal(info.fps, target_fps)
-        || info
-            .avg_frame_rate
-            .is_some_and(|avg| !fps_equal(avg, target_fps))
-    {
+    let Some(source_fps) = info.fps else {
+        return FilterPlan::Full;
+    };
+    let Some(avg_fps) = info.avg_frame_rate else {
+        return FilterPlan::Full;
+    };
+    if !fps_equal(source_fps, target_fps) || !fps_equal(avg_fps, target_fps) {
         return FilterPlan::Full;
     }
     if !square_pixel_aspect(info.sample_aspect_ratio.as_deref()) {
@@ -337,9 +389,10 @@ pub fn plan_filter(
     if !progressive {
         return FilterPlan::Full;
     }
+    let color = color_conversion(info);
     match info.pix_fmt.to_ascii_lowercase().as_str() {
-        "yuv420p" => FilterPlan::Bypass,
-        "yuv420p10le" => FilterPlan::FormatOnly,
+        "yuv420p" if !color.convert => FilterPlan::Bypass,
+        "yuv420p" | "yuv420p10le" => FilterPlan::FormatOnly,
         _ => FilterPlan::Full,
     }
 }
@@ -358,14 +411,29 @@ pub struct MovieVideoPlan<'a> {
     pub out: &'a Path,
 }
 
-fn scale_pad_filter(target: OutputResolution, fps: (u32, u32)) -> String {
+fn scale_pad_chain(target: OutputResolution, fps: (u32, u32)) -> String {
     let width = target.width();
     let height = target.height();
     let fps = format!("{}/{}", fps.0, fps.1);
     format!(
         "scale={width}:{height}:force_original_aspect_ratio=decrease,\
-         pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p"
+         pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}"
     )
+}
+
+fn target_pixel_format(backend: EncoderBackend) -> &'static str {
+    match backend {
+        EncoderBackend::Hardware(HardwareEncoder::Vaapi | HardwareEncoder::Qsv) => "nv12",
+        EncoderBackend::X264 | EncoderBackend::Hardware(HardwareEncoder::Nvenc) => "yuv420p",
+    }
+}
+
+fn gpu_upload_tail(backend: EncoderBackend) -> Option<&'static str> {
+    match backend {
+        EncoderBackend::Hardware(HardwareEncoder::Vaapi) => Some("hwupload"),
+        EncoderBackend::Hardware(HardwareEncoder::Qsv) => Some("hwupload=extra_hw_frames=64"),
+        EncoderBackend::Hardware(HardwareEncoder::Nvenc) | EncoderBackend::X264 => None,
+    }
 }
 
 fn gpu_upload_filter(backend: EncoderBackend) -> Option<&'static str> {
@@ -378,6 +446,22 @@ fn gpu_upload_filter(backend: EncoderBackend) -> Option<&'static str> {
     }
 }
 
+fn color_normalize_chain(color: ColorConversion, backend: EncoderBackend) -> String {
+    let input_range = if color.input_full_range { "full" } else { "tv" };
+    format!(
+        "scale=iw:ih:in_range={input_range}:out_range=tv:out_color_matrix=bt709,\
+         format={},setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        target_pixel_format(backend)
+    )
+}
+
+fn append_upload_if_gpu(filter: String, backend: EncoderBackend) -> String {
+    match gpu_upload_tail(backend) {
+        Some(tail) => format!("{filter},{tail}"),
+        None => filter,
+    }
+}
+
 struct FilterCommand {
     args: Vec<String>,
     map: &'static str,
@@ -385,56 +469,67 @@ struct FilterCommand {
 
 fn filter_command(
     plan: FilterPlan,
+    color: ColorConversion,
     target: OutputResolution,
     fps: (u32, u32),
     backend: EncoderBackend,
 ) -> FilterCommand {
     let upload = gpu_upload_filter(backend);
-    match (plan, backend, upload) {
-        (
-            FilterPlan::Bypass,
-            EncoderBackend::X264 | EncoderBackend::Hardware(HardwareEncoder::Nvenc),
-            _,
-        ) => FilterCommand {
+    let software_video = matches!(
+        backend,
+        EncoderBackend::X264 | EncoderBackend::Hardware(HardwareEncoder::Nvenc)
+    );
+    match (plan, software_video) {
+        (FilterPlan::Bypass, true) => FilterCommand {
             args: Vec::new(),
             map: "0:v:0",
         },
-        (
-            FilterPlan::FormatOnly,
-            EncoderBackend::X264 | EncoderBackend::Hardware(HardwareEncoder::Nvenc),
-            _,
-        ) => FilterCommand {
-            args: vec!["-vf".to_string(), "format=yuv420p".to_string()],
+        (FilterPlan::Bypass, false) => FilterCommand {
+            args: vec![
+                "-vf".to_string(),
+                upload.unwrap_or("format=nv12,hwupload").to_string(),
+            ],
             map: "0:v:0",
         },
-        (
-            FilterPlan::Full,
-            EncoderBackend::X264 | EncoderBackend::Hardware(HardwareEncoder::Nvenc),
-            _,
-        ) => {
-            let filter = format!("[0:v:0]{}[v]", scale_pad_filter(target, fps));
+        (FilterPlan::FormatOnly, _) => {
+            let chain = if color.convert {
+                color_normalize_chain(color, backend)
+            } else {
+                format!("format={}", target_pixel_format(backend))
+            };
+            let chain = append_upload_if_gpu(chain, backend);
+            FilterCommand {
+                args: vec!["-vf".to_string(), chain],
+                map: "0:v:0",
+            }
+        }
+        (FilterPlan::Full, true) => {
+            let mut chain = scale_pad_chain(target, fps);
+            if color.convert {
+                chain.push(',');
+                chain.push_str(&color_normalize_chain(color, backend));
+            } else {
+                chain.push_str(&format!(",format={}", target_pixel_format(backend)));
+            }
+            let filter = format!("[0:v:0]{chain}[v]");
             FilterCommand {
                 args: vec!["-filter_complex".to_string(), filter],
                 map: "[v]",
             }
         }
-        (FilterPlan::Bypass | FilterPlan::FormatOnly, _backend, Some(upload)) => FilterCommand {
-            args: vec!["-vf".to_string(), upload.to_string()],
-            map: "0:v:0",
-        },
-        (FilterPlan::Full, _backend, Some(upload)) => {
-            let filter = scale_pad_filter(target, fps);
-            let filter = filter
-                .strip_suffix(",format=yuv420p")
-                .unwrap_or(&filter)
-                .to_string();
+        (FilterPlan::Full, false) => {
+            let mut chain = scale_pad_chain(target, fps);
+            if color.convert {
+                chain.push(',');
+                chain.push_str(&color_normalize_chain(color, backend));
+            } else {
+                chain.push_str(&format!(",format={}", target_pixel_format(backend)));
+            }
+            let chain = append_upload_if_gpu(chain, backend);
             FilterCommand {
-                args: vec!["-vf".to_string(), format!("{filter},{upload}")],
+                args: vec!["-vf".to_string(), chain],
                 map: "0:v:0",
             }
-        }
-        (_, EncoderBackend::Hardware(HardwareEncoder::Vaapi | HardwareEncoder::Qsv), None) => {
-            unreachable!("GPU upload filter is always defined for Vaapi/Qsv")
         }
     }
 }
@@ -497,6 +592,8 @@ pub fn encoder_args(
                 "yuv420p".to_string(),
                 "-aspect".to_string(),
                 "16:9".to_string(),
+                "-color_range".to_string(),
+                "tv".to_string(),
                 "-color_primaries".to_string(),
                 "bt709".to_string(),
                 "-color_trc".to_string(),
@@ -545,6 +642,9 @@ pub fn encoder_args(
             match hardware {
                 HardwareEncoder::Nvenc => {
                     let preset = if fast { "p3" } else { "p4" };
+                    // NVENC `-strict_gop` only stabilizes GOP-to-GOP rate
+                    // control; closed GOP is enforced by `-forced-idr 1`,
+                    // no scene-cut insertion, and `-bluray-compat 1`.
                     args.extend([
                         "-preset".to_string(),
                         preset.to_string(),
@@ -554,6 +654,10 @@ pub fn encoder_args(
                         gop_s.clone(),
                         "-bf".to_string(),
                         "2".to_string(),
+                        "-b_ref_mode".to_string(),
+                        "disabled".to_string(),
+                        "-dpb_size".to_string(),
+                        "4".to_string(),
                         "-forced-idr".to_string(),
                         "1".to_string(),
                         "-no-scenecut".to_string(),
@@ -566,12 +670,11 @@ pub fn encoder_args(
                         "1".to_string(),
                         "-rc".to_string(),
                         "vbr".to_string(),
-                        "-b_ref_mode".to_string(),
-                        "disabled".to_string(),
                     ]);
                 }
                 HardwareEncoder::Qsv => {
                     let preset = if fast { "veryfast" } else { "medium" };
+                    // Level 4.1 1080p DPB: force 4-frame buffering and 2 refs.
                     args.extend([
                         "-preset".to_string(),
                         preset.to_string(),
@@ -579,6 +682,10 @@ pub fn encoder_args(
                         gop_s.clone(),
                         "-bf".to_string(),
                         "2".to_string(),
+                        "-refs".to_string(),
+                        "2".to_string(),
+                        "-max_dec_frame_buffering".to_string(),
+                        "4".to_string(),
                         "-forced-idr".to_string(),
                         "1".to_string(),
                         "-forced_idr".to_string(),
@@ -590,6 +697,9 @@ pub fn encoder_args(
                     ]);
                 }
                 HardwareEncoder::Vaapi => {
+                    // Conservative Level 4.1 DPB bounds: 2 B-frames and
+                    // B-frame reference depth 1; post-encode refs validation
+                    // catches drivers that ignore these hints.
                     args.extend([
                         "-g".to_string(),
                         gop_s.clone(),
@@ -619,6 +729,8 @@ pub fn encoder_args(
                 bufsize_val,
                 "-aspect".to_string(),
                 "16:9".to_string(),
+                "-color_range".to_string(),
+                "tv".to_string(),
                 "-color_primaries".to_string(),
                 "bt709".to_string(),
                 "-color_trc".to_string(),
@@ -657,7 +769,8 @@ pub fn movie_video_args(plan: &MovieVideoPlan<'_>) -> Result<Vec<String>> {
         plan.fps,
         plan.source_override,
     );
-    let filter = filter_command(filter_plan, plan.target, plan.fps, plan.backend);
+    let color = color_conversion(plan.source_info);
+    let filter = filter_command(filter_plan, color, plan.target, plan.fps, plan.backend);
     let mut args = filter.args;
     args.extend([
         "-map".to_string(),
@@ -736,25 +849,16 @@ fn first_error_line(err: &anyhow::Error) -> String {
     }
 }
 
-/// Verify the raw H.264 output has the Blu-ray-compliant High profile,
-/// Level 4.1, 8-bit 4:2:0 pixel format, and expected dimensions.
-pub fn validate_encoded_video(path: &Path, width: u32, height: u32) -> Result<()> {
-    let mut cmd = Command::new(ffprobe());
-    cmd.args([
-        "-v",
-        "error",
-        "-f",
-        "h264",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "stream=codec_name,profile,level,pix_fmt,width,height",
-        "-of",
-        "json",
-    ])
-    .arg(path);
-    let out = run_capture(&mut cmd, "ffprobe encoded video")?;
-    let value: serde_json::Value = serde_json::from_slice(&out)?;
+fn json_optional_u64(value: Option<&serde_json::Value>) -> Option<u64> {
+    match value? {
+        serde_json::Value::Number(n) => n.as_u64(),
+        serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+/// Validate the ffprobe-JSON metadata for an encoded title stream.
+fn validate_encoded_metadata(value: &serde_json::Value, width: u32, height: u32) -> Result<()> {
     let stream = value
         .get("streams")
         .and_then(|v| v.as_array())
@@ -766,15 +870,11 @@ pub fn validate_encoded_video(path: &Path, width: u32, height: u32) -> Result<()
         .unwrap_or("");
     let profile = stream.get("profile").and_then(|v| v.as_str()).unwrap_or("");
     let pix_fmt = stream.get("pix_fmt").and_then(|v| v.as_str()).unwrap_or("");
-    let level = stream
-        .get("level")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-        })
-        .unwrap_or(0);
-    let actual_width = stream.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-    let actual_height = stream.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+    let level = json_optional_u64(stream.get("level")).unwrap_or(0);
+    let refs = json_optional_u64(stream.get("refs"));
+    let has_b_frames = json_optional_u64(stream.get("has_b_frames"));
+    let actual_width = json_optional_u64(stream.get("width")).unwrap_or(0);
+    let actual_height = json_optional_u64(stream.get("height")).unwrap_or(0);
     if !codec.eq_ignore_ascii_case("h264")
         || !profile.eq_ignore_ascii_case("high")
         || level != 41
@@ -786,7 +886,38 @@ pub fn validate_encoded_video(path: &Path, width: u32, height: u32) -> Result<()
             "encoded video is not Blu-ray compliant (codec={codec:?}, profile={profile:?}, level={level}, pix_fmt={pix_fmt:?}, size={actual_width}x{actual_height}; expected h264/High/4.1/yuv420p/{width}x{height})"
         );
     }
+    // Level 4.1 permits a maximum of 4 reference frames in the 1080p DPB.
+    // Reject streams from drivers that ignored -dpb_size/-max_dec_frame_buffering
+    // so the encoder fallback re-encodes them with x264.
+    if width == 1920 && height == 1080 && refs.is_some_and(|refs| refs > 4) {
+        bail!(
+            "encoded 1080p stream exceeds the Level 4.1 DPB limit (refs={refs:?}, has_b_frames={has_b_frames:?}; maximum refs is 4)"
+        );
+    }
     Ok(())
+}
+
+/// Verify the raw H.264 output has the Blu-ray-compliant High profile,
+/// Level 4.1, 8-bit 4:2:0 pixel format, expected dimensions, and a 1080p DPB
+/// reference count within Level 4.1 limits.
+pub fn validate_encoded_video(path: &Path, width: u32, height: u32) -> Result<()> {
+    let mut cmd = Command::new(ffprobe());
+    cmd.args([
+        "-v",
+        "error",
+        "-f",
+        "h264",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name,profile,level,pix_fmt,width,height,refs,has_b_frames",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let out = run_capture(&mut cmd, "ffprobe encoded video")?;
+    let value: serde_json::Value = serde_json::from_slice(&out)?;
+    validate_encoded_metadata(&value, width, height)
 }
 
 /// Parse `ffmpeg -encoders` output into a set of encoder names.
@@ -845,7 +976,11 @@ fn find_vaapi_devices() -> Vec<PathBuf> {
     }
 }
 
-fn probe_success(mut cmd: Command, output: &Path) -> bool {
+fn stop_requested(stop: Option<&AtomicBool>) -> bool {
+    stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn probe_success(mut cmd: Command, output: &Path, stop: Option<&AtomicBool>) -> bool {
     hide_console(&mut cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -855,6 +990,11 @@ fn probe_success(mut cmd: Command, output: &Path) -> bool {
     };
     let start = Instant::now();
     let status = loop {
+        if stop_requested(stop) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
@@ -882,6 +1022,7 @@ fn probe_hardware_encoder(
     ffmpeg_path: &Path,
     hardware: HardwareEncoder,
     vaapi_device: Option<&Path>,
+    stop: Option<&AtomicBool>,
 ) -> bool {
     let temp = match tempfile::tempdir() {
         Ok(dir) => dir,
@@ -919,24 +1060,33 @@ fn probe_hardware_encoder(
         &[],
     ));
     cmd.args(["-f", "h264"]).arg(&output);
-    probe_success(cmd, &output)
+    probe_success(cmd, &output, stop)
 }
 
 /// Probe all hardware H.264 encoders. Each probe runs a tiny real encode with
 /// the same compliance flags as production and verifies non-empty output.
 pub fn detect_hardware_support() -> HardwareSupport {
+    detect_hardware_support_with_stop(None)
+}
+
+pub fn detect_hardware_support_with_stop(stop: Option<&AtomicBool>) -> HardwareSupport {
+    if stop_requested(stop) {
+        return HardwareSupport::none();
+    }
     let listed = available_ffmpeg_encoders();
     if listed.is_empty() {
         return HardwareSupport::none();
     }
     let ffmpeg_path = ffmpeg();
-    let nvenc = listed.contains("h264_nvenc")
-        && probe_hardware_encoder(&ffmpeg_path, HardwareEncoder::Nvenc, None);
-    let qsv = listed.contains("h264_qsv")
-        && probe_hardware_encoder(&ffmpeg_path, HardwareEncoder::Qsv, None);
-    let vaapi_device = if listed.contains("h264_vaapi") {
+    let nvenc = !stop_requested(stop)
+        && listed.contains("h264_nvenc")
+        && probe_hardware_encoder(&ffmpeg_path, HardwareEncoder::Nvenc, None, stop);
+    let qsv = !stop_requested(stop)
+        && listed.contains("h264_qsv")
+        && probe_hardware_encoder(&ffmpeg_path, HardwareEncoder::Qsv, None, stop);
+    let vaapi_device = if !stop_requested(stop) && listed.contains("h264_vaapi") {
         find_vaapi_devices().into_iter().find(|device| {
-            probe_hardware_encoder(&ffmpeg_path, HardwareEncoder::Vaapi, Some(device))
+            probe_hardware_encoder(&ffmpeg_path, HardwareEncoder::Vaapi, Some(device), stop)
         })
     } else {
         None
@@ -959,14 +1109,17 @@ mod tests {
             duration: 12.0,
             width,
             height,
-            fps: (24000, 1001),
+            fps: Some((24000, 1001)),
             avg_frame_rate: Some((24000, 1001)),
             sample_aspect_ratio: Some("1:1".to_string()),
             field_order: Some("progressive".to_string()),
             has_audio: false,
             audio_streams: Vec::<AudioStreamInfo>::new(),
             pix_fmt: pix_fmt.to_string(),
+            color_range: Some("tv".to_string()),
+            color_primaries: Some("bt709".to_string()),
             color_transfer: Some("bt709".to_string()),
+            color_space: Some("bt709".to_string()),
             bits_per_raw_sample: None,
         }
     }
@@ -1002,6 +1155,7 @@ mod tests {
         );
         let filter = filter_command(
             FilterPlan::Bypass,
+            color_conversion(&info),
             OutputResolution::P1080,
             (24000, 1001),
             EncoderBackend::X264,
@@ -1055,7 +1209,7 @@ mod tests {
         );
 
         let mut wrong_fps = source_info(1920, 1080, "yuv420p");
-        wrong_fps.fps = (25, 1);
+        wrong_fps.fps = Some((25, 1));
         wrong_fps.avg_frame_rate = Some((25, 1));
         assert_eq!(
             plan_filter(&wrong_fps, target, fps, false),
@@ -1067,6 +1221,22 @@ mod tests {
         assert_eq!(
             plan_filter(&wrong_avg, target, fps, false),
             FilterPlan::Full
+        );
+
+        let mut missing_avg = source_info(1920, 1080, "yuv420p");
+        missing_avg.avg_frame_rate = None;
+        assert_eq!(
+            plan_filter(&missing_avg, target, fps, false),
+            FilterPlan::Full,
+            "missing avg_frame_rate must not bypass the fps filter"
+        );
+
+        let mut missing_r = source_info(1920, 1080, "yuv420p");
+        missing_r.fps = None;
+        assert_eq!(
+            plan_filter(&missing_r, target, fps, false),
+            FilterPlan::Full,
+            "missing r_frame_rate must not guess 23.976 or bypass filters"
         );
 
         let mut non_square = source_info(1920, 1080, "yuv420p");
@@ -1098,8 +1268,17 @@ mod tests {
             plan_filter(&ten_bit_sdr, target, fps, false),
             FilterPlan::FormatOnly
         );
-        let filter = filter_command(FilterPlan::FormatOnly, target, fps, EncoderBackend::X264);
-        assert_eq!(filter.args, vec!["-vf", "format=yuv420p"]);
+        let filter = filter_command(
+            FilterPlan::FormatOnly,
+            color_conversion(&ten_bit_sdr),
+            target,
+            fps,
+            EncoderBackend::X264,
+        );
+        let filter_text = filter.args.join(" ");
+        assert!(filter_text.contains("scale=iw:ih:in_range=tv:out_range=tv"));
+        assert!(filter_text.contains("format=yuv420p"));
+        assert!(!filter_text.contains("pad="));
         assert_eq!(filter.map, "0:v:0");
 
         ten_bit_sdr.pix_fmt = "yuv422p10le".to_string();
@@ -1149,6 +1328,7 @@ mod tests {
                 assert_eq!(arg_value(&args, "-bufsize"), vec!["30000k"]);
                 assert_eq!(arg_value(&args, "-forced-idr"), vec!["1"]);
                 assert_eq!(arg_value(&args, "-bf"), vec!["2"]);
+                assert_eq!(arg_value(&args, "-color_range"), vec!["tv"]);
                 assert_eq!(arg_value(&args, "-color_primaries"), vec!["bt709"]);
                 assert_eq!(arg_value(&args, "-color_trc"), vec!["bt709"]);
                 assert_eq!(arg_value(&args, "-colorspace"), vec!["bt709"]);
@@ -1164,17 +1344,22 @@ mod tests {
                         assert_eq!(arg_value(&args, "-bluray-compat"), vec!["1"]);
                         assert_eq!(arg_value(&args, "-aud"), vec!["1"]);
                         assert_eq!(arg_value(&args, "-pix_fmt"), vec!["yuv420p"]);
+                        assert_eq!(arg_value(&args, "-dpb_size"), vec!["4"]);
+                        assert_eq!(arg_value(&args, "-b_ref_mode"), vec!["disabled"]);
                     }
                     HardwareEncoder::Qsv => {
                         assert_eq!(arg_value(&args, "-forced_idr"), vec!["1"]);
                         assert_eq!(arg_value(&args, "-idr_interval"), vec!["0"]);
                         assert_eq!(arg_value(&args, "-aud"), vec!["1"]);
+                        assert_eq!(arg_value(&args, "-max_dec_frame_buffering"), vec!["4"]);
+                        assert_eq!(arg_value(&args, "-refs"), vec!["2"]);
                     }
                     HardwareEncoder::Vaapi => {
                         assert_eq!(arg_value(&args, "-idr_interval"), vec!["0"]);
                         assert_eq!(arg_value(&args, "-flags"), vec!["+cgop"]);
                         assert_eq!(arg_value(&args, "-aud"), vec!["1"]);
                         assert_eq!(arg_value(&args, "-rc_mode"), vec!["VBR"]);
+                        assert_eq!(arg_value(&args, "-b_depth"), vec!["1"]);
                     }
                 }
             }
@@ -1213,6 +1398,7 @@ mod tests {
         for hardware in [HardwareEncoder::Vaapi, HardwareEncoder::Qsv] {
             let filter = filter_command(
                 FilterPlan::Bypass,
+                ColorConversion::default(),
                 OutputResolution::P1080,
                 (24000, 1001),
                 EncoderBackend::Hardware(hardware),
@@ -1224,6 +1410,7 @@ mod tests {
             assert_eq!(filter.map, "0:v:0");
             let full = filter_command(
                 FilterPlan::Full,
+                ColorConversion::default(),
                 OutputResolution::P1080,
                 (24000, 1001),
                 EncoderBackend::Hardware(hardware),
@@ -1355,5 +1542,150 @@ Encoders:
         assert!(parsed.contains("h264_qsv"));
         assert!(parsed.contains("h264_vaapi"));
         assert!(!parsed.contains("aac"));
+    }
+
+    #[test]
+    fn full_range_yuv420p10le_normalizes_to_tv_bt709() {
+        let mut info = source_info(1920, 1080, "yuv420p10le");
+        info.color_range = Some("pc".to_string());
+        assert_eq!(
+            color_conversion(&info),
+            ColorConversion {
+                convert: true,
+                input_full_range: true
+            }
+        );
+        assert_eq!(
+            plan_filter(&info, OutputResolution::P1080, (24000, 1001), false),
+            FilterPlan::FormatOnly
+        );
+        let filter = filter_command(
+            FilterPlan::FormatOnly,
+            color_conversion(&info),
+            OutputResolution::P1080,
+            (24000, 1001),
+            EncoderBackend::X264,
+        );
+        let filter_text = filter.args.join(" ");
+        assert!(filter_text.contains("in_range=full:out_range=tv"));
+        assert!(filter_text.contains("out_color_matrix=bt709"));
+        assert!(filter_text.contains("format=yuv420p"));
+        assert!(filter_text.contains("setparams=range=tv:color_primaries=bt709"));
+        assert!(!filter_text.contains("pad="));
+
+        let vaapi = filter_command(
+            FilterPlan::FormatOnly,
+            color_conversion(&info),
+            OutputResolution::P1080,
+            (24000, 1001),
+            EncoderBackend::Hardware(HardwareEncoder::Vaapi),
+        );
+        let vaapi_text = vaapi.args.join(" ");
+        assert!(vaapi_text.contains("in_range=full:out_range=tv"));
+        assert!(vaapi_text.contains("format=nv12"));
+        assert!(vaapi_text.contains("hwupload"));
+
+        let plan = MovieVideoPlan {
+            source_info: &info,
+            target: OutputResolution::P1080,
+            fps: (24000, 1001),
+            duration: 12.0,
+            chapters: &[],
+            video_bitrate: Some(20_000_000),
+            fast: false,
+            backend: EncoderBackend::X264,
+            vaapi_device: None,
+            source_override: false,
+            out: Path::new("/tmp/out.264"),
+        };
+        let args = movie_video_args(&plan).unwrap();
+        assert_eq!(arg_value(&args, "-color_range"), vec!["tv"]);
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("in_range=full:out_range=tv"))
+        );
+
+        // Full-range 8-bit sources also need conversion rather than relabeling.
+        let mut full_8bit = source_info(1920, 1080, "yuv420p");
+        full_8bit.color_range = Some("jpeg".to_string());
+        assert_eq!(
+            plan_filter(&full_8bit, OutputResolution::P1080, (24000, 1001), false),
+            FilterPlan::FormatOnly
+        );
+    }
+
+    #[test]
+    fn encoded_metadata_rejects_1080p_refs_above_four() {
+        let stream = |refs: u64| {
+            serde_json::json!({
+                "streams": [{
+                    "codec_name": "h264",
+                    "profile": "High",
+                    "level": 41,
+                    "pix_fmt": "yuv420p",
+                    "width": 1920,
+                    "height": 1080,
+                    "refs": refs,
+                    "has_b_frames": 2
+                }]
+            })
+        };
+        assert!(validate_encoded_metadata(&stream(4), 1920, 1080).is_ok());
+        let err = validate_encoded_metadata(&stream(5), 1920, 1080).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("DPB limit"),
+            "unexpected error: {err:#}"
+        );
+
+        // The 4-reference limit is the 1080p Level 4.1 DPB guard; 720p uses
+        // the same metadata shape without this 1080p-specific rejection.
+        let mut ok_720 = stream(5);
+        ok_720["streams"][0]["width"] = serde_json::json!(1280);
+        ok_720["streams"][0]["height"] = serde_json::json!(720);
+        assert!(validate_encoded_metadata(&ok_720, 1280, 720).is_ok());
+    }
+
+    #[test]
+    fn hardware_cadence_gate_allows_only_valid_gpu_cadences() {
+        assert!(hardware_cadence_supported(
+            OutputResolution::P1080,
+            (24000, 1001)
+        ));
+        assert!(hardware_cadence_supported(OutputResolution::P1080, (24, 1)));
+        assert!(!hardware_cadence_supported(
+            OutputResolution::P1080,
+            (25, 1)
+        ));
+        assert!(!hardware_cadence_supported(
+            OutputResolution::P1080,
+            (30000, 1001)
+        ));
+        assert!(hardware_cadence_supported(OutputResolution::P720, (50, 1)));
+        assert!(hardware_cadence_supported(
+            OutputResolution::P720,
+            (60000, 1001)
+        ));
+        for fps in [(24000, 1001), (24, 1), (25, 1), (30000, 1001)] {
+            assert!(
+                !hardware_cadence_supported(OutputResolution::P720, fps),
+                "unexpected GPU eligibility for 720p {fps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn preflight_uses_cached_hardware_support_without_probing() {
+        let support = support_with(&[HardwareEncoder::Nvenc]);
+        let reporter = Reporter::quiet();
+        let resolved =
+            preflight_encoder_with_support(VideoEncoderMode::Auto, &reporter, Some(&support));
+        assert_eq!(
+            resolved.backend,
+            EncoderBackend::Hardware(HardwareEncoder::Nvenc)
+        );
+        let resolved_qsv =
+            preflight_encoder_with_support(VideoEncoderMode::Qsv, &reporter, Some(&support));
+        assert_eq!(resolved_qsv.backend, EncoderBackend::X264);
+        assert!(resolved_qsv.fallback_reason.is_some());
     }
 }
