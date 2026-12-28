@@ -15,6 +15,166 @@ pub const MAX_SPECIAL_FEATURES: usize = 12;
 pub const MAX_AUDIO_TRACKS: usize = 8;
 pub const MAX_SUBTITLE_TRACKS: usize = 8;
 
+/// Personal library folders that must never be used directly as a build
+/// output root (LaserLab writes BDMV/CERTIFICATE/ISO/cache entries there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedOutputRoot {
+    Home,
+    Desktop,
+    Downloads,
+    Documents,
+}
+
+impl SharedOutputRoot {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Home => "the home folder",
+            Self::Desktop => "the Desktop folder",
+            Self::Downloads => "the Downloads folder",
+            Self::Documents => "the Documents folder",
+        }
+    }
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            if !profile.is_empty() {
+                return Some(PathBuf::from(profile));
+            }
+        }
+        if let (Some(drive), Some(path)) =
+            (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
+        {
+            if !drive.is_empty() && !path.is_empty() {
+                let mut home = std::ffi::OsString::from(drive);
+                home.push(path);
+                return Some(PathBuf::from(home));
+            }
+        }
+    }
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Canonicalize existing components and resolve symlinks in the longest
+/// existing ancestor, so paths that do not exist yet compare consistently.
+fn normalize_output_path(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut clean = PathBuf::new();
+    for component in absolute.components() {
+        use std::path::Component;
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = clean.as_path();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(cursor) {
+            let mut resolved = real;
+            for part in suffix.iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        match (cursor.parent(), cursor.file_name()) {
+            (Some(parent), Some(name)) => {
+                suffix.push(name.to_os_string());
+                cursor = parent;
+            }
+            _ => break,
+        }
+    }
+    clean
+}
+
+fn output_path_eq(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+pub(crate) fn shared_output_root_kind_in(output: &Path, home: &Path) -> Option<SharedOutputRoot> {
+    let output = normalize_output_path(output);
+    let home = normalize_output_path(home);
+    if output_path_eq(&output, &home) {
+        return Some(SharedOutputRoot::Home);
+    }
+    for (kind, folder) in [
+        (SharedOutputRoot::Desktop, "Desktop"),
+        (SharedOutputRoot::Downloads, "Downloads"),
+        (SharedOutputRoot::Documents, "Documents"),
+    ] {
+        let candidate = normalize_output_path(&home.join(folder));
+        if output_path_eq(&output, &candidate) {
+            return Some(kind);
+        }
+    }
+    None
+}
+
+fn project_output_folder_name(name: &str) -> String {
+    let mut sanitized = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            sanitized.push('_');
+        } else {
+            sanitized.push(ch);
+        }
+    }
+    let trimmed = sanitized
+        .trim()
+        .trim_matches('.')
+        .trim()
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let trimmed = trimmed.trim().trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "LaserLab Disc".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn validate_output_root(output: &Path, project_name: &str, home: Option<&Path>) -> Result<()> {
+    let Some(home) = home else {
+        return Ok(());
+    };
+    let Some(kind) = shared_output_root_kind_in(output, home) else {
+        return Ok(());
+    };
+    let suggestion = output.join(project_output_folder_name(project_name));
+    bail!(
+        "output folder {} points directly to {}; choose a project-named subfolder such as {} instead of writing BDMV/ISO files into a shared folder",
+        output.display(),
+        kind.description(),
+        suggestion.display()
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum OutputResolution {
     #[serde(rename = "1080p")]
@@ -970,6 +1130,23 @@ impl Project {
         Ok(())
     }
 
+    pub fn validate_output_folder(&self) -> Result<()> {
+        let home = user_home_dir();
+        validate_output_root(&self.output, &self.name, home.as_deref())
+    }
+
+    pub(crate) fn output_guardrail_error(&self) -> Option<String> {
+        self.validate_output_folder()
+            .err()
+            .map(|err| format!("{err:#}"))
+    }
+
+    pub(crate) fn suggested_output_subfolder(&self) -> Option<PathBuf> {
+        let home = user_home_dir()?;
+        shared_output_root_kind_in(&self.output, &home)?;
+        Some(self.output.join(project_output_folder_name(&self.name)))
+    }
+
     pub fn validate_for_build(&mut self, durations: &[f64]) -> Result<()> {
         if self.titles.is_empty() {
             bail!("the project has no titles");
@@ -978,6 +1155,7 @@ impl Project {
             bail!("internal error: title duration count does not match project titles");
         }
         self.validate_disc_mode()?;
+        self.validate_output_folder()?;
         if let Some(background) = &self.menu.background {
             if !background.is_file() {
                 bail!(
@@ -1784,5 +1962,90 @@ fps = "24000/1001"
                 .push(AudioTrackConfig::new(i, "eng", Some(192_000)));
         }
         assert!(p.validate_for_build(&[12.0]).is_err());
+    }
+
+    #[test]
+    fn shared_output_roots_are_detected_and_project_subfolders_are_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        for folder in ["Desktop", "Downloads", "Documents", "Videos"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        assert_eq!(
+            shared_output_root_kind_in(&home, &home),
+            Some(SharedOutputRoot::Home)
+        );
+        for (folder, kind) in [
+            ("Desktop", SharedOutputRoot::Desktop),
+            ("Downloads", SharedOutputRoot::Downloads),
+            ("Documents", SharedOutputRoot::Documents),
+        ] {
+            assert_eq!(
+                shared_output_root_kind_in(&home.join(folder), &home),
+                Some(kind)
+            );
+            // Trailing separators / dot components normalize to the same root.
+            assert_eq!(
+                shared_output_root_kind_in(&home.join(folder).join("."), &home),
+                Some(kind)
+            );
+        }
+        for allowed in [
+            home.join("Desktop").join("My Disc"),
+            home.join("Downloads").join("LaserLab"),
+            home.join("Documents").join("Edits").join("Disc"),
+            home.join("Videos").join("Disc"),
+        ] {
+            assert_eq!(shared_output_root_kind_in(&allowed, &home), None);
+        }
+
+        let err = format!(
+            "{:#}",
+            validate_output_root(&home.join("Desktop"), "My Disc", Some(&home)).unwrap_err()
+        );
+        assert!(err.contains("Desktop"), "unexpected error: {err}");
+        assert!(
+            err.contains("project-named subfolder"),
+            "unexpected error: {err}"
+        );
+        assert!(err.contains("My Disc"), "unexpected error: {err}");
+        validate_output_root(
+            &home.join("Desktop").join("My Disc"),
+            "My Disc",
+            Some(&home),
+        )
+        .unwrap();
+
+        assert_eq!(project_output_folder_name("My Disc"), "My Disc");
+        assert_eq!(project_output_folder_name("A/B: C?"), "A_B_ C_");
+        assert_eq!(project_output_folder_name("  ..  "), "LaserLab Disc");
+        assert_eq!(project_output_folder_name(""), "LaserLab Disc");
+    }
+
+    #[test]
+    fn validate_for_build_rejects_output_pointing_at_shared_root() {
+        let Some(home) = user_home_dir() else {
+            return;
+        };
+        for folder in [None, Some("Desktop"), Some("Downloads"), Some("Documents")] {
+            let mut p = project(vec![0.0]);
+            p.output = match folder {
+                Some(folder) => home.join(folder),
+                None => home.clone(),
+            };
+            let err = format!("{:#}", p.validate_for_build(&[12.0]).unwrap_err());
+            assert!(
+                err.contains("project-named subfolder"),
+                "unexpected error for {folder:?}: {err}"
+            );
+            assert!(
+                p.suggested_output_subfolder().is_some(),
+                "expected suggestion for {folder:?}"
+            );
+        }
+        let mut p = project(vec![0.0]);
+        p.output = home.join("Desktop").join("LaserLab Test Disc");
+        assert!(p.suggested_output_subfolder().is_none());
+        p.validate_for_build(&[12.0]).unwrap();
     }
 }

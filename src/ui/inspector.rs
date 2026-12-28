@@ -371,10 +371,13 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             .get(track.source)
                             .cloned()
                             .unwrap_or_else(|| format!("Source {}", track.source + 1));
-                        let combo_w = (ui.available_width() - 48.0).max(90.0);
-                        egui::ComboBox::from_id_salt(("audio-src", idx, k))
+                        let spacing = ui.spacing().item_spacing.x;
+                        let combo_w = (ui.available_width() - spacing).max(1.0);
+                        let display_label = audio_source_display_label(&current, combo_w);
+                        let combo = egui::ComboBox::from_id_salt(("audio-src", idx, k))
                             .width(combo_w)
-                            .selected_text(current)
+                            .truncate()
+                            .selected_text(display_label)
                             .show_ui(ui, |ui| {
                                 for (si, label) in stream_labels.iter().enumerate() {
                                     if ui.selectable_value(&mut track.source, si, label).changed() {
@@ -382,6 +385,7 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     }
                                 }
                             });
+                        combo.response.on_hover_text(&current);
                     });
                     if audio_streams.is_empty() {
                         widgets::hint(ui, "No source audio streams; Auto encodes silence.");
@@ -1285,9 +1289,23 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     }
 }
 
+const SOURCE_COMBO_CHROME_WIDTH: f32 = 36.0;
+const SOURCE_LABEL_APPROX_CHAR_WIDTH: f32 = 7.2;
+
+fn audio_source_max_chars(combo_width: f32) -> usize {
+    let text_width = (combo_width - SOURCE_COMBO_CHROME_WIDTH).max(24.0);
+    ((text_width / SOURCE_LABEL_APPROX_CHAR_WIDTH).floor() as usize).max(4)
+}
+
+fn audio_source_display_label(full: &str, combo_width: f32) -> String {
+    widgets::truncate_chars(full, audio_source_max_chars(combo_width))
+}
+
 fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let mut changed = false;
     let mut disc_or_smart_changed = false;
+    let output_warning = state.project.output_guardrail_error();
+    let suggested_output = state.project.suggested_output_subfolder();
 
     widgets::section(ui, "Output", |ui| {
         widgets::field_label(ui, "Output folder");
@@ -1319,6 +1337,23 @@ fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             ui,
             "BDMV and optional ISO are written here (atomically, with cached title encodes beside it).",
         );
+        if let Some(warning) = &output_warning {
+            ui.label(RichText::new(warning).size(10.5).color(theme::WARNING));
+            if let Some(suggested) = &suggested_output {
+                if widgets::compact_button(
+                    ui,
+                    "Use project subfolder",
+                    widgets::ButtonKind::Secondary,
+                    true,
+                )
+                .on_hover_text(format!("Set output folder to {}", suggested.display()))
+                .clicked()
+                {
+                    state.project.output = suggested.clone();
+                    changed = true;
+                }
+            }
+        }
     });
 
     ui.add_space(6.0);
@@ -1479,4 +1514,28 @@ fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             smart_active,
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_audio_source_label_is_truncated_for_combo_while_full_label_stays_on_hover() {
+        let full =
+            "S1: dts-hd ma 8ch 48000 Hz 24-bit 1536 kbps eng \"Dolby Atmos TrueHD surround mix\"";
+        let combo_width = 240.0;
+        let display = audio_source_display_label(full, combo_width);
+        let max_chars = audio_source_max_chars(combo_width);
+        assert!(max_chars < full.chars().count());
+        assert_eq!(display.chars().count(), max_chars);
+        assert!(display.ends_with('…'), "display label: {display}");
+        assert!(full.chars().count() > display.chars().count());
+        assert!(full.ends_with("surround mix\""));
+
+        let short = "S1: ac3 2ch 48000 Hz eng";
+        assert_eq!(audio_source_display_label(short, combo_width), short);
+        assert_eq!(audio_source_display_label("", combo_width), "");
+        assert!(audio_source_max_chars(20.0) >= 4);
+    }
 }

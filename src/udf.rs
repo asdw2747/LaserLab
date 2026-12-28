@@ -561,7 +561,15 @@ fn metadata_file_entry(
     tagged(buf, TAG_EXTENDED_FILE_ENTRY, block)
 }
 
-fn scan_tree(root: &mut Vec<Node>, idx: usize, path: &Path, skip: Option<&Path>) -> Result<()> {
+const BLURAY_ISO_TOP_LEVEL_DIRS: &[&str] = &["BDMV", "CERTIFICATE"];
+
+fn scan_tree(
+    root: &mut Vec<Node>,
+    idx: usize,
+    path: &Path,
+    skip: Option<&Path>,
+    allowed_top_level_dirs: Option<&[&str]>,
+) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(path)
         .with_context(|| format!("could not read {}", path.display()))?
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -571,13 +579,20 @@ fn scan_tree(root: &mut Vec<Node>, idx: usize, path: &Path, skip: Option<&Path>)
         if name.starts_with('.') {
             continue;
         }
+        let ft = entry.file_type()?;
+        if idx == 0 {
+            if let Some(allowed) = allowed_top_level_dirs {
+                if !ft.is_dir() || !allowed.contains(&name.as_str()) {
+                    continue;
+                }
+            }
+        }
         let child_path = entry.path();
         if let (Some(skip), Ok(real)) = (skip, fs::canonicalize(&child_path)) {
             if real == skip {
                 continue;
             }
         }
-        let ft = entry.file_type()?;
         if ft.is_dir() {
             let child = root.len();
             root.push(Node {
@@ -593,7 +608,7 @@ fn scan_tree(root: &mut Vec<Node>, idx: usize, path: &Path, skip: Option<&Path>)
                 block: 0,
             });
             root[idx].children.push(child);
-            scan_tree(root, child, &child_path, skip)?;
+            scan_tree(root, child, &child_path, skip, None)?;
         } else if ft.is_file() {
             let child = root.len();
             root.push(Node {
@@ -799,7 +814,13 @@ pub fn write_bluray_iso(
         block: 0,
     });
     let skip = fs::canonicalize(out_path).ok();
-    scan_tree(&mut root, 0, src_dir, skip.as_deref())?;
+    scan_tree(
+        &mut root,
+        0,
+        src_dir,
+        skip.as_deref(),
+        Some(BLURAY_ISO_TOP_LEVEL_DIRS),
+    )?;
     if !root
         .iter()
         .any(|n| n.is_dir && n.name == "BDMV" && n.parent == Some(0))

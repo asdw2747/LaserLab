@@ -245,6 +245,13 @@ struct ProbeToken {
     video: PathBuf,
 }
 
+#[derive(Default)]
+struct ValidationReport {
+    global_errors: Vec<String>,
+    title_errors: Vec<Option<String>>,
+    blockers: Vec<String>,
+}
+
 pub(crate) struct GuiState {
     pub(crate) project: Project,
     pub(crate) project_path: Option<PathBuf>,
@@ -267,6 +274,7 @@ pub(crate) struct GuiState {
     probe_pending: Vec<Option<ProbeToken>>,
     probe_seq: u64,
     pub(crate) global_error: Option<String>,
+    validation_blockers: Vec<String>,
     pub(crate) preview_tab: PreviewTab,
     pub(crate) preview_main: Option<egui::TextureHandle>,
     pub(crate) preview_scenes: Option<egui::TextureHandle>,
@@ -355,6 +363,7 @@ impl GuiState {
             probe_pending: Vec::new(),
             probe_seq: 0,
             global_error: None,
+            validation_blockers: Vec::new(),
             preview_tab: PreviewTab::Main,
             preview_main: None,
             preview_scenes: None,
@@ -930,39 +939,47 @@ impl GuiState {
         }
     }
 
+    fn accept_probe_result(&mut self, result: TitleProbeResult) -> bool {
+        let idx = result.title_index;
+        if idx >= self.project.titles.len() || idx >= self.probe_pending.len() {
+            return false;
+        }
+        if self.project.titles[idx].video != result.video {
+            return false;
+        }
+        let Some(token) = self.probe_pending[idx].as_ref() else {
+            return false;
+        };
+        if token.request_id != result.request_id || token.video != result.video {
+            return false;
+        }
+        self.probe_pending[idx] = None;
+        match result.result {
+            Ok(info) => match info.check_supported_range() {
+                Ok(()) => {
+                    self.media_infos[idx] = Some(info);
+                    self.media_errors[idx] = None;
+                }
+                Err(err) => {
+                    self.media_infos[idx] = None;
+                    self.media_errors[idx] = Some(format!("{err:#}"));
+                }
+            },
+            Err(err) => {
+                self.media_infos[idx] = None;
+                self.media_errors[idx] = Some(err);
+            }
+        }
+        true
+    }
+
     pub(crate) fn poll_probes(&mut self, ctx: &egui::Context) {
         let results = self.probe_worker.poll();
         let mut changed = false;
         for result in results {
-            let idx = result.title_index;
-            if idx >= self.project.titles.len() || idx >= self.probe_pending.len() {
-                continue;
+            if self.accept_probe_result(result) {
+                changed = true;
             }
-            if self.project.titles[idx].video != result.video {
-                continue;
-            }
-            let Some(token) = self.probe_pending[idx].as_ref() else {
-                continue;
-            };
-            if token.request_id != result.request_id || token.video != result.video {
-                continue;
-            }
-            self.probe_pending[idx] = None;
-            match result.result {
-                Ok(info) => match info.check_supported_range() {
-                    Ok(()) => {
-                        self.media_infos[idx] = Some(info);
-                        self.media_errors[idx] = None;
-                    }
-                    Err(err) => {
-                        self.media_errors[idx] = Some(format!("{err:#}"));
-                    }
-                },
-                Err(err) => {
-                    self.media_errors[idx] = Some(err);
-                }
-            }
-            changed = true;
         }
         if changed {
             self.revalidate_all();
@@ -1005,74 +1022,127 @@ impl GuiState {
         }
     }
 
-    pub(crate) fn revalidate_all(&mut self) {
-        self.ensure_source_vecs();
-        self.global_error = None;
-        if self.project.titles.is_empty() {
-            self.global_error = Some("The project has no titles.".to_string());
-            self.bitrate_estimate = None;
-            self.bitrate_error = Some("the project has no titles".to_string());
-            return;
+    fn title_blocker_label(&self, i: usize) -> String {
+        let title = &self.project.titles[i];
+        if !title.name.trim().is_empty() {
+            return title.name.clone();
         }
-        if let Err(err) = self.project.fps() {
-            self.global_error = Some(format!("Invalid FPS: {err:#}"));
+        match title.kind {
+            ClipKind::SpecialFeature => format!("Special Feature {}", i + 1),
+            ClipKind::Feature => format!("Title {}", i + 1),
         }
-        if let Some(bg) = &self.project.menu.background {
-            if !bg.as_os_str().is_empty() && !bg.is_file() {
-                self.global_error = Some(format!(
-                    "Background picture does not exist: {}",
-                    bg.display()
-                ));
+    }
+
+    /// Single validation pass used by the UI readiness pill, dock, per-row
+    /// errors, and build start. All concrete blockers are returned so callers
+    /// never have to reconstruct or duplicate validation rules.
+    fn evaluate_validation(&self) -> ValidationReport {
+        let title_count = self.project.titles.len();
+        let mut global_errors = Vec::new();
+        if title_count == 0 {
+            global_errors.push("The project has no titles.".to_string());
+        } else {
+            if let Err(err) = self.project.fps() {
+                global_errors.push(format!("Invalid FPS: {err:#}"));
+            }
+            if let Some(bg) = &self.project.menu.background {
+                if !bg.as_os_str().is_empty() && !bg.is_file() {
+                    global_errors.push(format!(
+                        "Background picture does not exist: {}",
+                        bg.display()
+                    ));
+                }
+            }
+            if let Some(music) = &self.project.menu.music {
+                if !music.as_os_str().is_empty() && !music.is_file() {
+                    global_errors.push(format!(
+                        "Background music does not exist: {}",
+                        music.display()
+                    ));
+                }
+            }
+            if let Some(bitrate) = self.project.encoding.video_bitrate {
+                if !(1..=40_000_000).contains(&bitrate) {
+                    global_errors
+                        .push("Video bitrate must be between 1 and 40,000,000 bit/s".to_string());
+                }
+            }
+            if let Some(bitrate) = self.project.encoding.audio_bitrate {
+                if !(32_000..=640_000).contains(&bitrate) {
+                    global_errors
+                        .push("Audio bitrate must be between 32,000 and 640,000 bit/s".to_string());
+                }
+            }
+            if self.project.encoding.smart_bitrate
+                && self.project.encoding.disc_size == DiscSize::Custom
+            {
+                global_errors.push(
+                    "smart_bitrate cannot be enabled when disc_size is \"custom\"".to_string(),
+                );
+            }
+            if let Err(err) = self.project.menu.validate_branding() {
+                global_errors.push(format!("{err:#}"));
+            }
+            if let Err(err) = self.project.validate_disc_mode() {
+                global_errors.push(format!("{err:#}"));
+            }
+            if let Some(err) = self.project.output_guardrail_error() {
+                global_errors.push(err);
             }
         }
-        if let Some(music) = &self.project.menu.music {
-            if !music.as_os_str().is_empty() && !music.is_file() {
-                self.global_error = Some(format!(
-                    "Background music does not exist: {}",
-                    music.display()
-                ));
-            }
+
+        let mut title_errors: Vec<Option<String>> = vec![None; title_count];
+        let mut blockers = Vec::new();
+        if let Some(err) = &self.tool_error {
+            blockers.push(format!(
+                "Missing tools: {}",
+                err.lines().next().unwrap_or(err)
+            ));
         }
-        if let Some(bitrate) = self.project.encoding.video_bitrate {
-            if !(1..=40_000_000).contains(&bitrate) {
-                self.global_error =
-                    Some("Video bitrate must be between 1 and 40,000,000 bit/s".to_string());
-            }
-        }
-        if let Some(bitrate) = self.project.encoding.audio_bitrate {
-            if !(32_000..=640_000).contains(&bitrate) {
-                self.global_error =
-                    Some("Audio bitrate must be between 32,000 and 640,000 bit/s".to_string());
-            }
-        }
+        blockers.extend(global_errors.iter().cloned());
         if self.project.encoding.smart_bitrate
-            && self.project.encoding.disc_size == DiscSize::Custom
+            && self.project.encoding.disc_size != DiscSize::Custom
+            && let Some(estimate) = &self.bitrate_estimate
+            && estimate.status == BitrateStatus::Overflow
         {
-            self.global_error =
-                Some("smart_bitrate cannot be enabled when disc_size is \"custom\"".to_string());
-        }
-        if let Err(err) = self.project.menu.validate_branding() {
-            self.global_error = Some(format!("{err:#}"));
-        }
-        if let Err(err) = self.project.validate_disc_mode() {
-            self.global_error = Some(format!("{err:#}"));
-        }
-        let mut probe_project = self.project.clone();
-        for i in 0..self.project.titles.len() {
-            self.validation_errors[i] = None;
-            let duration = match self.media_infos[i].as_ref() {
-                Some(info) => info.duration,
-                None => continue,
-            };
-            if let Err(err) = probe_project.validate_title_for_build(i, duration) {
-                self.validation_errors[i] = Some(format!("{err:#}"));
-                continue;
+            if estimate.warnings.is_empty() {
+                blockers.push(format!(
+                    "Smart Bitrate cannot fit {}; choose a larger disc.",
+                    self.project.encoding.disc_size.label()
+                ));
+            } else {
+                for warning in &estimate.warnings {
+                    blockers.push(format!("Smart Bitrate: {warning}"));
+                }
             }
-            if self.validation_errors[i].is_none() {
-                if let Some(info) = self.media_infos[i].as_ref() {
-                    for (k, track) in self.project.titles[i].audio.iter().enumerate() {
+        }
+
+        let mut probe_project = self.project.clone();
+        for i in 0..title_count {
+            let title = &self.project.titles[i];
+            let label = self.title_blocker_label(i);
+            let media_error = self.media_errors.get(i).and_then(|e| e.as_deref());
+            let media_info = self.media_infos.get(i).and_then(|info| info.as_ref());
+            let probing = self.is_probing(i);
+            let mut title_error: Option<String> = None;
+            if let Some(err) = media_error {
+                blockers.push(format!("{label}: {err}"));
+            } else if title.video.as_os_str().is_empty() {
+                let err = "Choose a source video to build this title.".to_string();
+                blockers.push(format!("{label}: {err}"));
+                title_error = Some(err);
+            } else if probing {
+                blockers.push(format!("{label}: source video is still probing."));
+            } else if let Some(info) = media_info {
+                let duration = info.duration;
+                let mut err = probe_project
+                    .validate_title_for_build(i, duration)
+                    .err()
+                    .map(|err| format!("{err:#}"));
+                if err.is_none() {
+                    for (k, track) in title.audio.iter().enumerate() {
                         if info.has_audio && track.source >= info.audio_streams.len() {
-                            self.validation_errors[i] = Some(format!(
+                            err = Some(format!(
                                 "Audio track {} selects source stream {}, but the video has {} audio stream(s).",
                                 k + 1,
                                 track.source + 1,
@@ -1090,90 +1160,62 @@ impl GuiState {
                         } else {
                             None
                         };
-                        if let Err(err) = resolve_audio_track(
+                        if let Err(resolve_err) = resolve_audio_track(
                             track,
                             source,
                             source_index,
                             self.project.encoding.audio_bitrate.unwrap_or(192_000),
                         ) {
-                            self.validation_errors[i] =
-                                Some(format!("Audio track {}: {err:#}", k + 1));
+                            err = Some(format!("Audio track {}: {resolve_err:#}", k + 1));
                             break;
                         }
                     }
                 }
-            }
-        }
-        self.refresh_bitrate_state();
-    }
-
-    pub(crate) fn build_blockers(&self) -> Vec<String> {
-        let mut blockers = Vec::new();
-        if let Some(err) = &self.tool_error {
-            blockers.push(format!(
-                "Missing tools: {}",
-                err.lines().next().unwrap_or(err)
-            ));
-        }
-        if self.project.titles.is_empty() {
-            blockers.push("The project has no titles.".to_string());
-        }
-        if let Some(err) = &self.global_error {
-            blockers.push(err.clone());
-        }
-        if self.project.encoding.smart_bitrate
-            && self.project.encoding.disc_size != DiscSize::Custom
-            && let Some(estimate) = &self.bitrate_estimate
-            && estimate.status == BitrateStatus::Overflow
-        {
-            if estimate.warnings.is_empty() {
-                blockers.push(format!(
-                    "Smart Bitrate cannot fit {}; choose a larger disc.",
-                    self.project.encoding.disc_size.label()
-                ));
-            } else {
-                for warning in &estimate.warnings {
-                    blockers.push(format!("Smart Bitrate: {warning}"));
+                if let Some(err) = err {
+                    blockers.push(format!("{label}: {err}"));
+                    title_error = Some(err);
                 }
-            }
-        }
-        for (i, title) in self.project.titles.iter().enumerate() {
-            let label = if title.name.trim().is_empty() {
-                format!("Title {}", i + 1)
             } else {
-                title.name.clone()
-            };
-            let media_error = self.media_errors.get(i).and_then(|e| e.as_ref());
-            let validation_error = self.validation_errors.get(i).and_then(|e| e.as_ref());
-            if let Some(err) = media_error {
-                blockers.push(format!("{label}: {err}"));
-            }
-            if self.media_infos.get(i).and_then(|m| m.as_ref()).is_none()
-                && media_error.is_none()
-                && validation_error.is_none()
-            {
                 blockers.push(format!("{label}: source video is not ready."));
             }
-            if let Some(err) = validation_error {
-                if media_error != Some(err) {
-                    blockers.push(format!("{label}: {err}"));
-                }
-            } else {
-                let duration = self
-                    .media_infos
-                    .get(i)
-                    .and_then(|info| info.as_ref())
-                    .map(|info| info.duration);
+            title_errors[i] = title_error;
+
+            if title_errors[i].is_none() {
+                let duration = media_info.map(|info| info.duration);
                 for issue in scenes::validate_scene_times(&title.chapters, duration) {
                     blockers.push(format!("{label}: {}", issue.message));
                 }
             }
         }
-        blockers
+
+        ValidationReport {
+            global_errors,
+            title_errors,
+            blockers,
+        }
+    }
+
+    pub(crate) fn revalidate_all(&mut self) {
+        self.ensure_source_vecs();
+        self.refresh_bitrate_state();
+        let report = self.evaluate_validation();
+        self.global_error = report.global_errors.first().cloned();
+        self.validation_errors = report.title_errors;
+        self.validation_blockers = report.blockers;
+        if self.status.starts_with("Cannot build — ") {
+            self.status = match self.validation_blockers.first() {
+                Some(first) => format!("Cannot build — {first}"),
+                None => "Ready".to_string(),
+            };
+        }
+    }
+
+    pub(crate) fn build_blockers(&self) -> Vec<String> {
+        self.validation_blockers.clone()
     }
 
     pub(crate) fn can_build(&self) -> bool {
-        self.build_blockers().is_empty()
+        self.validation_blockers.is_empty()
     }
 
     pub(crate) fn refresh_preview(&mut self, ctx: &egui::Context) {
@@ -1659,10 +1701,25 @@ impl GuiState {
         if self.building {
             return;
         }
-        self.refresh_sources_all();
+        self.revalidate_all();
         if !self.can_build() {
-            self.status = "Fix the validation errors before building.".to_string();
-            self.log.push(self.status.clone());
+            let blockers = self.build_blockers();
+            let count = blockers.len();
+            self.log_open = true;
+            self.log.push(format!(
+                "Build blocked by {count} issue{}:",
+                if count == 1 { "" } else { "s" }
+            ));
+            for blocker in &blockers {
+                self.log.push(format!("  • {blocker}"));
+            }
+            self.status = format!(
+                "Cannot build — {}",
+                blockers
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("validation failed")
+            );
             return;
         }
         let path = if let Some(path) = self.project_path.clone() {
@@ -1830,5 +1887,190 @@ fn new_project() -> Project {
         },
         encoding: EncodingConfig::default(),
         titles: vec![title],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn media_info(duration: f64) -> MediaInfo {
+        MediaInfo {
+            duration,
+            width: 1280,
+            height: 720,
+            fps: (24000, 1001),
+            has_audio: false,
+            audio_streams: Vec::new(),
+            pix_fmt: "yuv420p".to_string(),
+            color_transfer: None,
+            bits_per_raw_sample: None,
+        }
+    }
+
+    fn test_state(project: Project) -> GuiState {
+        GuiState {
+            project,
+            project_path: None,
+            dirty: false,
+            building: false,
+            cancel: None,
+            event_rx: None,
+            result_rx: None,
+            status: "Ready".to_string(),
+            log: Vec::new(),
+            log_open: false,
+            progress: 0.0,
+            progress_label: String::new(),
+            tool_error: None,
+            selected_title: 0,
+            media_infos: Vec::new(),
+            media_errors: Vec::new(),
+            validation_errors: Vec::new(),
+            probe_worker: TitleProbeWorker::new(),
+            probe_pending: Vec::new(),
+            probe_seq: 0,
+            global_error: None,
+            validation_blockers: Vec::new(),
+            preview_tab: PreviewTab::Main,
+            preview_main: None,
+            preview_scenes: None,
+            preview_titles: None,
+            preview_series: None,
+            preview_special: None,
+            preview_setup: None,
+            series_preview_tab: SeriesPreviewTab::Main,
+            series_preview_detail: false,
+            series_preview_page: 0,
+            special_preview_page: 0,
+            pan_background: false,
+            codename_modal_open: false,
+            preview_stale: false,
+            preview_auto_pending: false,
+            preview_refresh_at: None,
+            selected_scene: 0,
+            dragging_scene: None,
+            scene_thumbs: None,
+            inspector_tab: InspectorTab::default(),
+            layout_editor: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_history_at: None,
+            last_history_pointer_down: false,
+            suppress_history_this_frame: false,
+            recent_projects: Vec::new(),
+            autosave_due: None,
+            last_autosave: None,
+            bitrate_estimate: None,
+            bitrate_error: None,
+            easter_egg_cursor: 0,
+            easter_egg_quote: None,
+            easter_egg_until: None,
+        }
+    }
+
+    #[test]
+    fn build_blockers_can_build_and_start_build_share_validation_after_probe_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut main = TitleConfig::new("Main Feature", "feature.mp4");
+        main.chapters = vec![0.0, 20.0];
+        let episode = TitleConfig::new("Episode 2", "ep2.mp4");
+        let mut bonus = TitleConfig::new("Bonus Clip", "bonus.mp4");
+        bonus.kind = ClipKind::SpecialFeature;
+        let project = Project {
+            name: "Parity Test".to_string(),
+            output: dir.path().join("out"),
+            menu: MenuConfig::default(),
+            encoding: EncodingConfig::default(),
+            disc_mode: DiscMode::Movie,
+            series: None,
+            special_features: true,
+            setup_menu: crate::project::SetupMenuMode::Auto,
+            titles: vec![main, episode, bonus],
+        };
+        let mut state = test_state(project);
+        state.media_infos = vec![Some(media_info(12.0)), None, None];
+        state.media_errors = vec![None, None, None];
+        state.validation_errors = vec![None, None, None];
+        state.probe_pending = vec![
+            None,
+            Some(ProbeToken {
+                request_id: 7,
+                video: PathBuf::from("ep2.mp4"),
+            }),
+            None,
+        ];
+        state.revalidate_all();
+
+        let blockers = state.build_blockers();
+        assert_eq!(blockers.len(), 3, "unexpected blockers: {blockers:?}");
+        assert!(
+            blockers[0].contains("Main Feature") && blockers[0].contains("chapter 2"),
+            "expected main feature chapter error: {blockers:?}"
+        );
+        assert!(
+            blockers[1].contains("Episode 2") && blockers[1].contains("still probing"),
+            "expected pending episode probe blocker: {blockers:?}"
+        );
+        assert!(
+            blockers[2].contains("Bonus Clip") && blockers[2].contains("not ready"),
+            "expected special feature blocker: {blockers:?}"
+        );
+        assert!(!state.can_build());
+
+        state.start_build(false);
+        assert!(!state.building);
+        assert_eq!(state.build_blockers(), blockers);
+        assert_eq!(
+            state.status,
+            format!("Cannot build — {}", blockers[0]),
+            "dock status must show the first concrete blocker"
+        );
+        assert!(!state.status.contains("Fix the validation errors"));
+        assert!(state.log_open);
+        for blocker in &blockers {
+            assert!(
+                state.log.iter().any(|line| line.contains(blocker)),
+                "blocker {blocker:?} missing from log: {:?}",
+                state.log
+            );
+        }
+        assert_eq!(
+            state.probe_pending[1]
+                .as_ref()
+                .map(|token| token.request_id),
+            Some(7),
+            "a blocked build click must not reset pending background probes"
+        );
+
+        let token = state.probe_pending[1].clone().unwrap();
+        assert!(state.accept_probe_result(TitleProbeResult {
+            title_index: 1,
+            request_id: token.request_id,
+            video: token.video,
+            result: Ok(media_info(12.0)),
+        }));
+        state.revalidate_all();
+        let after_probe = state.build_blockers();
+        assert_eq!(
+            after_probe.len(),
+            2,
+            "probe success should clear the episode blocker: {after_probe:?}"
+        );
+        assert!(
+            after_probe
+                .iter()
+                .all(|blocker| !blocker.contains("Episode 2"))
+        );
+        assert_eq!(state.can_build(), after_probe.is_empty());
+        assert_eq!(
+            state.status,
+            format!("Cannot build — {}", after_probe[0]),
+            "dock status should refresh to the current first blocker after probe results"
+        );
+        state.start_build(false);
+        assert_eq!(state.build_blockers(), after_probe);
+        assert_eq!(state.status, format!("Cannot build — {}", after_probe[0]));
+        assert!(!state.building);
     }
 }

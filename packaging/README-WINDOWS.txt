@@ -1,4 +1,4 @@
-LaserLab 0.4.2 "Rarity" (Windows portable, early preview)
+LaserLab 0.4.3 "Rarity" (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -73,7 +73,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.4.2 "Rarity" pill in the toolbar to cycle Rarity studio quotes in
+   the v0.4.3 "Rarity" pill in the toolbar to cycle Rarity studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -105,7 +105,7 @@ Disc features
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
   margin, and color styling
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.4.2 "Rarity" studio workstation UI with named cobalt accents
+- v0.4.3 "Rarity" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN), track/readiness badges
   (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
   a clickable release-codename version pill with Rarity studio quotes, and the
@@ -132,6 +132,12 @@ Disc features
 - Software-verified but pending hardware validation: non-classic menu
   templates/branding, 720p authored PGS sanity, TrueHD/Atmos + AC-3 core,
   E-AC-3, DTS-HD HR, and multichannel LPCM.
+- ISO output packs only the BDMV and CERTIFICATE folders, ignoring unrelated
+  sibling files in shared output locations.
+- Output-folder guardrail rejects writing directly into Home, Desktop,
+  Downloads, or Documents and offers a project-named subfolder in the GUI;
+  audio Source selectors truncate long labels with full hover details, and
+  Ready/build validation reports all concrete blockers consistently.
 - Still menus are used (no infinite VM loop) for broad Blu-ray player support.
 
 Projects

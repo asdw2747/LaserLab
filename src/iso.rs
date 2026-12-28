@@ -147,4 +147,64 @@ mod tests {
         assert!(!tmp.exists());
         assert!(!backup.exists());
     }
+
+    #[test]
+    fn iso_packs_only_bdmv_and_certificate_and_ignores_unrelated_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("MyDisc");
+        let control = dir.path().join("ControlDisc");
+        for root in [&output, &control] {
+            std::fs::create_dir_all(root.join("BDMV/PLAYLIST")).unwrap();
+            std::fs::create_dir_all(root.join("CERTIFICATE/BACKUP")).unwrap();
+            std::fs::write(root.join("BDMV/index.bdmv"), b"index").unwrap();
+            std::fs::write(root.join("BDMV/PLAYLIST/00001.mpls"), b"playlist").unwrap();
+            std::fs::write(root.join("CERTIFICATE/id.bin"), b"cert").unwrap();
+        }
+        std::fs::write(output.join("notes.txt"), b"SHOULD_NOT_BE_PACKED_FILE").unwrap();
+        std::fs::create_dir_all(output.join("Desktop")).unwrap();
+        std::fs::write(
+            output.join("Desktop/private.txt"),
+            b"SHOULD_NOT_BE_PACKED_DESKTOP",
+        )
+        .unwrap();
+        std::fs::create_dir_all(output.join("stray-dir")).unwrap();
+        std::fs::write(
+            output.join("stray-dir/data.bin"),
+            b"SHOULD_NOT_BE_PACKED_STRAY",
+        )
+        .unwrap();
+        std::fs::create_dir_all(output.join("BDMV.bak")).unwrap();
+        std::fs::write(output.join("BDMV.bak/old.bin"), b"SHOULD_NOT_BE_PACKED_BAK").unwrap();
+
+        let iso = write_iso(&output, "My Disc", &Reporter::quiet()).unwrap();
+        let control_iso = write_iso(&control, "My Disc", &Reporter::quiet()).unwrap();
+        let bytes = std::fs::read(&iso).unwrap();
+        let control_len = std::fs::metadata(&control_iso).unwrap().len();
+        assert_eq!(
+            bytes.len() as u64,
+            control_len,
+            "sibling files/folders must not add sectors to the ISO"
+        );
+        let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        for needle in [
+            b"notes.txt".as_slice(),
+            b"Desktop",
+            b"private.txt",
+            b"stray-dir",
+            b"data.bin",
+            b"BDMV.bak",
+            b"SHOULD_NOT_BE_PACKED_FILE",
+            b"SHOULD_NOT_BE_PACKED_DESKTOP",
+            b"SHOULD_NOT_BE_PACKED_STRAY",
+            b"SHOULD_NOT_BE_PACKED_BAK",
+        ] {
+            assert!(
+                !contains(needle),
+                "unexpected sibling data {:?} leaked into ISO",
+                String::from_utf8_lossy(needle)
+            );
+        }
+        assert!(contains(b"BDMV"));
+        assert!(contains(b"CERTIFICATE"));
+    }
 }

@@ -133,11 +133,15 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
                 .color(theme::TEXT),
             );
         } else if !blockers.is_empty() && state.status.trim() == "Ready" {
-            ui.label(
-                RichText::new("Blocked — fix validation issues to build")
-                    .size(11.5)
-                    .color(theme::WARNING),
-            );
+            if let Some(first) = blockers.first() {
+                let text = format!("Blocked — {first}");
+                ui.label(
+                    RichText::new(widgets::truncate_chars(&text, 72))
+                        .size(11.5)
+                        .color(theme::WARNING),
+                )
+                .on_hover_text(&blocked_hover);
+            }
         } else {
             ui.label(RichText::new(&state.status).size(11.5).color(theme::TEXT));
         }

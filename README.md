@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.4.2 "Rarity" — early preview.** LaserLab is published as an
+**LaserLab v0.4.3 "Rarity" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,10 +15,10 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.4.2 "Rarity" is an early-preview release. Releases follow a
+LaserLab v0.4.3 "Rarity" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
-`laserlab --version` and the GUI toolbar. The 0.4.0–0.4.2 releases are
+`laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
 `"Rarity"`, 0.3.0 was `"Twilight"`, and all past/current/planned codenames stay visible in
 the in-app **Release Codenames** timeline (right-click or double-click the
 version pill, or use the hover tooltip link). See [CHANGELOG.md](CHANGELOG.md)
@@ -60,7 +60,7 @@ picture of implemented, hardware-validated, pending, and planned work.
 | --- | --- | --- | --- |
 | 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
-| 0.4.0–0.4.2 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, and reliability hardening | Current |
+| 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC, HDR, next-generation audio) | Planned |
 
@@ -135,12 +135,17 @@ picture of implemented, hardware-validated, pending, and planned work.
 - still HDMV menus that hold their last picture instead of running an infinite
   HDMV VM loop, which strict hardware players handle better. Background music
   plays for the menu clip's length.
-- BDMV folder output
+- BDMV folder output; ISO packing is limited to the `BDMV` and `CERTIFICATE`
+  folders so shared output locations never sweep unrelated sibling files into
+  the image
+- **Output-folder guardrail**: `Home`, `Desktop`, `Downloads`, and `Documents`
+  cannot be used directly as the build output; validation explains the issue
+  and the inspector offers a one-click project-named subfolder
 - **native UDF 2.50 ISO writer in Rust** (no Python `udfkit` or `genisoimage`
   dependency)
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.4.2
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.4.3
   "Rarity"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.4.2 "Rarity"` release
+  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.4.3 "Rarity"` release
   badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
@@ -273,7 +278,7 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.4.2 "Rarity"`
+- **Studio quotes and Release Codenames**: left-clicking the `v0.4.3 "Rarity"`
   pill cycles a short Rarity status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
@@ -300,14 +305,17 @@ cargo test
 ./scripts/smoke-v04.sh      # v0.4.0 Movie + Series: Special Features pagination/return routing, Setup SetStream menus, background framing, bytecode graph
 ```
 
-`cargo test` (131 tests) covers the release codename quotes and
+`cargo test` (136 tests) covers the release codename quotes and
 `RELEASE_TIMELINE` (`src/version.rs`), background transform clamping/math,
 `SetStream` bytecode, Movie and Series Special Features/Play All exclusion and
-navigation graphs, project schema defaults/validation/round-trips, template
-reflow and extra-button navigation, theme palette constants, track/subtitle
-badge labels, strict PGS authoring/timing/RLE invariants, DTS-passthrough vs
-removed synthetic DTS-encode validation, M2TS/PES bounds/partial-read safety,
-transactional output rollback, nanosecond cache keys, and 16:9 preview fitting.
+navigation graphs, project schema defaults/validation/round-trips (including
+shared output-root guardrails), template reflow and extra-button navigation,
+theme palette constants, track/subtitle badge labels, strict PGS
+authoring/timing/RLE invariants, DTS-passthrough vs removed synthetic DTS-encode
+validation, M2TS/PES bounds/partial-read safety, transactional output rollback,
+nanosecond cache keys, ISO packing filtered to `BDMV`/`CERTIFICATE`, GUI
+build-blocker/probe validation parity, long audio-source label truncation, and
+16:9 preview fitting.
 The GUI is visually checked in Movie and TV Series modes down to `1280×720` (including Special Features, Setup,
 framing sliders/drag, and the Release Codenames modal).
 
@@ -627,7 +635,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.4.2 "Rarity", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.4.3 "Rarity", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
   `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
@@ -637,7 +645,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   bottom build action bar with collapsible log drawer, track/readiness pills,
   clickable release-codename version badge with Rarity studio quotes, and the
   Release Codenames timeline modal
-- Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.2 are
+- Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
   `"Rarity"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is `"Trixie"`, and planned
   2.0.0 is `"Starlight"` (4K UHD Blu-ray); past
   codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables

@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.4.2) and is published on GitHub as an early preview.
+preview stage (0.4.3) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -9,9 +9,61 @@ preview stage (0.4.2) and is published on GitHub as an early preview.
 | --- | --- | --- | --- |
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
-| 0.4.0–0.4.2 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, and v0.4.2 reliability hardening | Current |
+| 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio) | Planned |
+
+## 0.4.3 - 2026-12-28 — LaserLab v0.4.3 "Rarity" (UX & safety fixes)
+
+### Inspector audio-source selector
+
+- Constrained the **Audio & Subtitles** `Source` ComboBox to the remaining
+  inspector width instead of letting long stream descriptions expand the right
+  inspector past its 350px panel.
+- Displayed source labels are truncated with an ellipsis; hovering the selector
+  shows the full `S#: <stream summary>` description, while the dropdown list
+  still shows complete stream labels.
+
+### Consistent validation and build blockers
+
+- Unified `build_blockers()`, `can_build()`, and `start_build()` around one
+  validation pass in `GuiState` covering global project checks plus every
+  title, episode, and Special Feature (including pending background probes,
+  missing media, scene/chapter validation, audio source mapping, and subtitle
+  checks). `revalidate_all()` publishes the per-title errors and blockers used
+  by the inspector, sidebar, toolbar readiness pill, and dock.
+- `start_build()` now revalidates without resetting in-flight
+  `TitleProbeWorker` probes. Blocked builds log every concrete blocker and show
+  the first blocker in dock status (`Cannot build — …`), replacing the generic
+  `"Fix the validation errors before building."` message. Background probe
+  results refresh the same blockers immediately.
+
+### ISO packing scope
+
+- UDF/Blu-ray ISO packing is allowlisted to the top-level `BDMV` and
+  `CERTIFICATE` directories. Sibling files/folders (or stale `.bak` folders)
+  in a shared output location are never swept into the ISO.
+
+### Output-folder guardrail
+
+- Added shared-root detection for `Home`, `Desktop`, `Downloads`, and
+  `Documents` (canonicalizing existing paths/symlinks and resolving the longest
+  existing ancestor), rejecting direct-root output paths in
+  `Project::validate_for_build()` and before `prepare_output()` with a clear
+  project-named subfolder suggestion.
+- **Encode & Output** now shows the guardrail warning and a **Use project
+  subfolder** button that resolves `output` to `<shared-root>/<project-name>`.
+
+### Version and docs
+
+- Bumped package version to `0.4.3` while keeping
+  `RELEASE_CODENAME = "Rarity"` (`RELEASE_TIMELINE` now shows `0.4.0–0.4.3`
+  `"Rarity"`).
+- Added regression tests for ISO sibling exclusion (comparing against a control
+  tree), `build_blockers()`/`can_build()`/`start_build()` parity and refresh
+  after background probe results, long audio-source label formatting/truncation,
+  and shared output-root detection/project-subfolder suggestions.
+  `cargo test` passes (136 tests) and `./scripts/release-check.sh` passes.
 
 ## 0.4.2 - 2026-12-27 — LaserLab v0.4.2 "Rarity" (reliability & hardening)
 

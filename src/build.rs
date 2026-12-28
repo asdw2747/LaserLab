@@ -91,6 +91,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         bail!("{}", tools.issues.join("\n"));
     }
     let output = project.output.clone();
+    project.validate_output_folder()?;
     prepare_output(&output)?;
     let staging = tempfile::Builder::new()
         .prefix(".building-")
@@ -1836,6 +1837,7 @@ pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<Pat
         bail!("{}", tools.issues.join("\n"));
     }
     let output = project.output.clone();
+    project.validate_output_folder()?;
     prepare_output(&output)?;
     let staging = tempfile::Builder::new()
         .prefix(".building-")
