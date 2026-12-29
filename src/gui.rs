@@ -512,6 +512,12 @@ impl GuiState {
         state
     }
 
+    pub(crate) fn redetect_hardware_encoders(&mut self) {
+        self.encoder_probe.shutdown();
+        self.encoder_support = None;
+        self.encoder_probe = EncoderProbeWorker::new();
+    }
+
     pub(crate) fn shutdown(&mut self) {
         if let Some(cancel) = &self.cancel {
             cancel.store(true, Ordering::Relaxed);

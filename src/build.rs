@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use image::RgbaImage;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::audio::{ResolvedAudio, resolve_title_audio};
 use crate::encode::{EncoderBackend, FilterPlan, HardwareSupport, ResolvedEncoder};
@@ -2118,6 +2118,34 @@ fn plan_title_audio(
     Ok((tracks, attrs))
 }
 
+fn cleanup_stale_movie_temps(cache: &Path, max_age: Duration) -> Result<usize> {
+    let entries = std::fs::read_dir(cache)
+        .with_context(|| format!("could not read cache directory {}", cache.display()))?;
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !(name.starts_with(".movie-") && name.ends_with(".tmp")) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if now.duration_since(modified).is_ok_and(|age| age >= max_age)
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 fn find_cached_title<F>(
     cache: &Path,
     keys: &[String],
@@ -2162,6 +2190,9 @@ fn cached_movie(
 ) -> Result<PathBuf> {
     let cache = cache_dir(output);
     ensure_dir(&cache)?;
+    if let Err(err) = cleanup_stale_movie_temps(&cache, Duration::from_secs(3600)) {
+        reporter.warn(format!("Could not clean stale cache temp files: {err:#}"));
+    }
     let filter_plan = crate::encode::plan_filter(info, project.resolution(), fps, false);
     let mut resolved = encoder.clone();
     if resolved.backend.is_hardware()
@@ -2803,5 +2834,31 @@ mod tests {
             "corrupt GPU cache entry should be removed"
         );
         assert_eq!(std::fs::read(&found).unwrap(), b"valid x264 cache");
+    }
+
+    #[test]
+    fn stale_movie_temp_files_are_cleaned_but_fresh_and_real_cache_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let stale = cache.join(".movie-stale.tmp");
+        let fresh = cache.join(".movie-fresh.tmp");
+        let real = cache.join("movie-real.m2ts");
+        std::fs::write(&stale, b"stale").unwrap();
+        std::fs::write(&fresh, b"fresh").unwrap();
+        std::fs::write(&real, b"real").unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+
+        let removed = cleanup_stale_movie_temps(&cache, Duration::from_secs(3600)).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        assert!(real.exists());
     }
 }

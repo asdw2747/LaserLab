@@ -572,7 +572,10 @@ pub fn encoder_args(
     let mut args = Vec::new();
     match backend {
         EncoderBackend::X264 => {
-            let preset = if fast { "ultrafast" } else { "medium" };
+            // `ultrafast` disables CABAC/8x8dct and downgrades the bitstream
+            // to Constrained Baseline even with `-profile:v high`; `veryfast`
+            // stays fast while preserving Blu-ray High profile / Level 4.1.
+            let preset = if fast { "veryfast" } else { "medium" };
             let interlace = if !target.is_720p() && is_interlaced_fps(fps) {
                 ":fake-interlaced=1:pic-struct=1"
             } else {
@@ -1687,5 +1690,30 @@ Encoders:
             preflight_encoder_with_support(VideoEncoderMode::Qsv, &reporter, Some(&support));
         assert_eq!(resolved_qsv.backend, EncoderBackend::X264);
         assert!(resolved_qsv.fallback_reason.is_some());
+    }
+
+    #[test]
+    fn fast_x264_preset_preserves_high_profile_and_level() {
+        let fast = encoder_args(
+            EncoderBackend::X264,
+            OutputResolution::P1080,
+            (24000, 1001),
+            Some(8_000_000),
+            true,
+            &[],
+        );
+        assert_eq!(arg_value(&fast, "-preset"), vec!["veryfast"]);
+        assert_eq!(arg_value(&fast, "-profile:v"), vec!["high"]);
+        assert_eq!(arg_value(&fast, "-level:v"), vec!["4.1"]);
+        assert!(!fast.iter().any(|arg| arg == "ultrafast"));
+        let normal = encoder_args(
+            EncoderBackend::X264,
+            OutputResolution::P1080,
+            (24000, 1001),
+            Some(8_000_000),
+            false,
+            &[],
+        );
+        assert_eq!(arg_value(&normal, "-preset"), vec!["medium"]);
     }
 }

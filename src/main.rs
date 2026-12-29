@@ -17,10 +17,10 @@ use std::process::Command;
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum Commands {
     /// Create a demo project with generated media.
     Init {
@@ -71,13 +71,65 @@ enum Commands {
     },
     /// Open the desktop editor.
     Gui {
-        #[arg(default_value = "samples/demo/project.toml")]
-        project: PathBuf,
+        /// Optional project file to open; omitted opens a blank studio state.
+        project: Option<PathBuf>,
     },
 }
 
+#[derive(Debug)]
+enum Invocation {
+    Gui(Option<PathBuf>),
+    Cli(Commands),
+}
+
+fn is_known_subcommand(value: &str) -> bool {
+    matches!(
+        value,
+        "init" | "build" | "info" | "check" | "diagnostic" | "gui" | "help"
+    )
+}
+
+fn parse_invocation_from<I, T>(args: I) -> std::result::Result<Invocation, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    if args.len() <= 1 {
+        return Ok(Invocation::Gui(None));
+    }
+    if args.len() == 2 {
+        let first = &args[1];
+        let is_subcommand = first.to_str().is_some_and(is_known_subcommand);
+        let is_flag = first.to_string_lossy().starts_with('-');
+        if !is_subcommand && !is_flag {
+            return Ok(Invocation::Gui(Some(PathBuf::from(first))));
+        }
+    }
+    let cli = Cli::try_parse_from(args)?;
+    match cli.command {
+        Some(Commands::Gui { project }) => Ok(Invocation::Gui(project)),
+        Some(command) => Ok(Invocation::Cli(command)),
+        None => Ok(Invocation::Gui(None)),
+    }
+}
+
 fn main() {
-    if let Err(err) = run() {
+    util::install_startup_panic_hook();
+    let invocation = match parse_invocation_from(std::env::args_os()) {
+        Ok(invocation) => invocation,
+        Err(err) => err.exit(),
+    };
+    let is_gui = matches!(&invocation, Invocation::Gui(_));
+    let result = match invocation {
+        Invocation::Gui(project) => gui::run(project.as_deref()),
+        Invocation::Cli(command) => run_command(command),
+    };
+    if let Err(err) = result {
+        if is_gui {
+            util::report_startup_error("LaserLab could not start", &format!("{err:#}"));
+            std::process::exit(1);
+        }
         eprintln!("error: {err:#}");
         std::process::exit(1);
     }
@@ -87,8 +139,8 @@ fn parse_encoder_mode(value: &str) -> Result<VideoEncoderMode, String> {
     value.parse()
 }
 
-fn run() -> Result<()> {
-    match Cli::parse().command {
+fn run_command(command: Commands) -> Result<()> {
+    match command {
         Commands::Init { dir } => init(&dir),
         Commands::Build {
             project,
@@ -126,6 +178,21 @@ fn run() -> Result<()> {
             println!("project: {}", project.name);
             println!("output:  {}", project.output.display());
             println!("encoder: {}", project.encoding.encoder.as_str());
+            let support = laserlab::encode::detect_hardware_support();
+            let resolved = laserlab::encode::resolve_encoder(project.encoding.encoder, &support);
+            println!("hardware encoders: {}", support.summary());
+            if resolved.backend.is_hardware() {
+                println!(
+                    "resolved encoder: {} ({})",
+                    resolved.backend.id(),
+                    resolved.backend.display_name()
+                );
+            } else {
+                println!("resolved encoder: x264 (software)");
+            }
+            if let Some(reason) = &resolved.fallback_reason {
+                println!("  fallback: {reason}");
+            }
             println!(
                 "media:   {}, {}, template {}",
                 project.resolution().as_str(),
@@ -167,7 +234,7 @@ fn run() -> Result<()> {
                         format!("episode {}", ordinal + 1)
                     };
                     println!(
-                        "{}: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
+                        "{}: {}  ({}x{} at {}, {:.3}s, {} audio, {} subtitles)",
                         prefix,
                         if title.kind == laserlab::project::ClipKind::SpecialFeature {
                             title.name.clone()
@@ -189,7 +256,7 @@ fn run() -> Result<()> {
                     );
                 } else if title.kind == laserlab::project::ClipKind::SpecialFeature {
                     println!(
-                        "special feature: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
+                        "special feature: {}  ({}x{} at {}, {:.3}s, {} audio, {} subtitles)",
                         title.name,
                         info.width,
                         info.height,
@@ -203,7 +270,7 @@ fn run() -> Result<()> {
                 } else {
                     let ordinal = laserlab::features::feature_ordinal(&project, i);
                     println!(
-                        "title {}: {}  ({}x{} at {:.3} fps, {:.3}s, {} audio, {} subtitles)",
+                        "title {}: {}  ({}x{} at {}, {:.3}s, {} audio, {} subtitles)",
                         ordinal + 1,
                         title.name,
                         info.width,
@@ -261,7 +328,7 @@ fn run() -> Result<()> {
             )?;
             Ok(())
         }
-        Commands::Gui { project } => gui::run(Some(&project)),
+        Commands::Gui { project } => gui::run(project.as_deref()),
     }
 }
 
@@ -382,4 +449,67 @@ fn init(dir: &Path) -> Result<()> {
     println!("Build with:");
     println!("  cargo run -- build {}", project_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> std::result::Result<Invocation, clap::Error> {
+        parse_invocation_from(args.iter().copied())
+    }
+
+    #[test]
+    fn zero_args_defaults_to_gui_without_demo_project() {
+        match parse(&["laserlab"]).unwrap() {
+            Invocation::Gui(project) => assert!(project.is_none()),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn direct_toml_path_opens_gui() {
+        match parse(&["laserlab", "foo.toml"]).unwrap() {
+            Invocation::Gui(project) => assert_eq!(project.as_deref(), Some(Path::new("foo.toml"))),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gui_subcommand_accepts_optional_project() {
+        match parse(&["laserlab", "gui"]).unwrap() {
+            Invocation::Gui(project) => assert!(project.is_none()),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        match parse(&["laserlab", "gui", "project.toml"]).unwrap() {
+            Invocation::Gui(project) => {
+                assert_eq!(project.as_deref(), Some(Path::new("project.toml")))
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn existing_build_subcommand_still_parses_flags() {
+        match parse(&["laserlab", "build", "project.toml", "--iso"]).unwrap() {
+            Invocation::Cli(Commands::Build {
+                project,
+                iso,
+                fast,
+                no_menu,
+                keep_work,
+                output,
+                encoder,
+            }) => {
+                assert_eq!(project, PathBuf::from("project.toml"));
+                assert!(iso);
+                assert!(!fast);
+                assert!(!no_menu);
+                assert!(!keep_work);
+                assert!(output.is_none());
+                assert!(encoder.is_none());
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+    }
 }

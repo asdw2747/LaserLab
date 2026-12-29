@@ -1306,9 +1306,18 @@ fn encoder_status_ui(
     ui: &mut egui::Ui,
     mode: VideoEncoderMode,
     support: Option<&crate::encode::HardwareSupport>,
+    redetect_requested: &mut bool,
 ) {
     let Some(support) = support else {
-        widgets::hint(ui, "Detecting GPU H.264 encoders…");
+        ui.horizontal_wrapped(|ui| {
+            widgets::hint(ui, "Detecting GPU H.264 encoders…");
+            if widgets::compact_button(ui, "Re-detect GPU", widgets::ButtonKind::Secondary, true)
+                .on_hover_text("Probe hardware H.264 encoders again")
+                .clicked()
+            {
+                *redetect_requested = true;
+            }
+        });
         return;
     };
     ui.horizontal_wrapped(|ui| {
@@ -1322,6 +1331,12 @@ fn encoder_status_ui(
                 &format!("GPU ready: {}", detected.join(" · ")),
                 widgets::Tone::Success,
             );
+        }
+        if widgets::compact_button(ui, "Re-detect GPU", widgets::ButtonKind::Secondary, true)
+            .on_hover_text("Probe hardware H.264 encoders again (useful after driver changes)")
+            .clicked()
+        {
+            *redetect_requested = true;
         }
     });
     let requested = match mode {
@@ -1373,6 +1388,7 @@ fn encoder_status_ui(
 fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let mut changed = false;
     let mut disc_or_smart_changed = false;
+    let mut redetect_requested = false;
     let output_warning = state.project.output_guardrail_error();
     let suggested_output = state.project.suggested_output_subfolder();
     let encoder_support = state.encoder_support.clone();
@@ -1495,7 +1511,12 @@ fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         }
                     });
             });
-            encoder_status_ui(ui, project.encoding.encoder, encoder_support.as_ref());
+            encoder_status_ui(
+                ui,
+                project.encoding.encoder,
+                encoder_support.as_ref(),
+                &mut redetect_requested,
+            );
         });
 
         ui.add_space(6.0);
@@ -1587,6 +1608,10 @@ fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         });
     }
 
+    if redetect_requested {
+        state.redetect_hardware_encoders();
+        ui.ctx().request_repaint();
+    }
     if changed || disc_or_smart_changed {
         state.notify_encoding_changed(ui.ctx());
     }

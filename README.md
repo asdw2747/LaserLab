@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.5.1 "Rainbow" — early preview.** LaserLab is published as an
+**LaserLab v0.5.2 "Rainbow" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,11 +15,11 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.5.1 "Rainbow" is an early-preview release. Releases follow a
+LaserLab v0.5.2 "Rainbow" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
 `laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
-`"Rarity"`, 0.5.0–0.5.1 are `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
+`"Rarity"`, 0.5.0–0.5.2 are `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
 is `"Trixie"` followed by the planned 2.x villain codename arc led by
 `"Starlight"` for 4K UHD Blu-ray. All past/current/planned codenames stay
 visible in the in-app **Release Codenames** timeline (right-click or
@@ -64,7 +64,7 @@ hardware-validated, pending, and planned work.
 | 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.1 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, and deterministic cancellation/clean shutdown | Current |
+| 0.5.0–0.5.2 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, and v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC, HDR, next-generation audio) | Planned |
 
@@ -160,7 +160,10 @@ hardware-validated, pending, and planned work.
   cached x264 fallback encodes are reused on subsequent builds. GPU encoding
   is limited to Blu-ray-valid cadences (1080p23.976/24 and 720p50/59.94);
   other rates use x264. `--encoder` overrides the setting from `build` and
-  `diagnostic` CLI commands.
+  `diagnostic` CLI commands. **Re-detect GPU** in Encode & Output re-probes
+  hardware after driver changes. Fast x264 encodes use the `veryfast` preset,
+  preserving High profile / Level 4.1 instead of downgrading to Constrained
+  Baseline.
 - **Smart 1080p filter bypass**: when a title is already exact 1920×1080
   square-pixel progressive limited-range `yuv420p` with matching
   `r_frame_rate`/`avg_frame_rate` (and no active source transform), encoders
@@ -173,10 +176,21 @@ hardware-validated, pending, and planned work.
   encodes, cache installs, and BDMV staging check cancellation before
   committing/renaming; GUI exit sets cancel, kills tracked ffmpeg/tsMuxeR
   children, stops probe/thumbnail workers, and performs bounded joins so
-  Windows cache temp files are never left locked.
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.1
+  Windows cache temp files are never left locked. Stale `.movie-*.tmp` files
+  older than an hour are cleaned automatically during cache setup.
+- **Windows-friendly startup & bundled tools**: running `laserlab` /
+  `LaserLab.exe` with no arguments opens a blank studio state instead of
+  failing clap parsing; passing a `.toml` path directly opens that project in
+  the GUI, and `laserlab gui` accepts an optional project path. Bundled tools
+  (`ffmpeg`, `ffprobe`, `tsmuxer`) resolve relative to the running executable
+  before `PATH`, so Explorer/PrismaDock launches from any working directory
+  find `tools\tsmuxer.exe`. Windows GUI-subsystem startup errors and panics
+  are written to `%LOCALAPPDATA%\LaserLab\startup.log` and shown in a native
+  `MessageBoxW` dialog instead of exiting silently. `laserlab info` reports
+  detected hardware encoders and the resolved encoder choice.
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.2
   "Rainbow"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.1 "Rainbow"` release
+  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.2 "Rainbow"` release
   badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
@@ -240,6 +254,10 @@ Open the editor:
 
 ```bash
 cargo run -- gui samples/demo/project.toml
+# With no arguments, laserlab / LaserLab.exe opens a blank studio state;
+# a single .toml path opens that project directly in the GUI:
+cargo run --
+cargo run -- samples/demo/project.toml
 ```
 
 or, for the Windows package, run `LaserLab.exe` (optionally with a
@@ -315,7 +333,7 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.5.1 "Rainbow"`
+- **Studio quotes and Release Codenames**: left-clicking the `v0.5.2 "Rainbow"`
   pill cycles a short Rainbow status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
@@ -342,7 +360,7 @@ cargo test
 ./scripts/smoke-v04.sh      # v0.4.0 Movie + Series: Special Features pagination/return routing, Setup SetStream menus, background framing, bytecode graph
 ```
 
-`cargo test` (152 tests) covers the release codename quotes and
+`cargo test` (159 tests: 155 library + 4 CLI) covers the release codename quotes and
 `RELEASE_TIMELINE` (`src/version.rs`), background transform clamping/math,
 `SetStream` bytecode, Movie and Series Special Features/Play All exclusion and
 navigation graphs, project schema defaults/validation/round-trips (including
@@ -354,7 +372,9 @@ nanosecond cache keys, ISO packing filtered to `BDMV`/`CERTIFICATE`, GUI
 build-blocker/probe validation parity, long audio-source label truncation,
 1080p filter-bypass decisions, NVENC/VA-API/QSV Blu-ray command flags,
 DPB/refs validation, TV-range/BT.709 normalization, fallback/cache reuse,
-cancellable process/mux install behavior, and 16:9 preview fitting.
+cancellable process/mux install behavior, fast x264 High-profile presets,
+bundled-tool lookup, zero-argument/direct-path CLI invocation, stale cache-temp
+cleanup, and 16:9 preview fitting.
 The GUI is visually checked in Movie and TV Series modes down to `1280×720` (including Special Features, Setup,
 framing sliders/drag, and the Release Codenames modal).
 
@@ -683,7 +703,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.5.1 "Rainbow", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.5.2 "Rainbow", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
   `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
@@ -695,7 +715,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   Release Codenames timeline modal, plus hardware-encoder selection and
   background detected-GPU badges
 - Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
-  `"Rarity"`, 0.5.0–0.5.1 are `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
+  `"Rarity"`, 0.5.0–0.5.2 are `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
   `"Trixie"`, and planned 2.0.0 is `"Starlight"` (4K UHD Blu-ray), which starts
   the 2.x villain codename arc; past
   codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables

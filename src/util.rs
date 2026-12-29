@@ -241,8 +241,41 @@ fn existing_tool(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Locate a bundled tool next to the app (`tools/<name>` or the app folder),
-/// then fall back to `PATH`.
+fn bundled_tool_candidates(exe: &Path, name: &str) -> Vec<PathBuf> {
+    let file = tool_file_name(name);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe.parent() {
+        roots.push(dir.to_path_buf());
+    }
+    if let Ok(canonical) = std::fs::canonicalize(exe) {
+        if let Some(dir) = canonical.parent() {
+            let dir = dir.to_path_buf();
+            if !roots.contains(&dir) {
+                roots.push(dir);
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for root in roots {
+        candidates.push(root.join("tools").join(&file));
+        candidates.push(root.join(&file));
+        if let Some(parent) = root.parent() {
+            candidates.push(parent.join("tools").join(&file));
+            candidates.push(parent.join(&file));
+        }
+    }
+    candidates
+}
+
+fn resolve_bundled_tool(exe: &Path, name: &str) -> Option<PathBuf> {
+    bundled_tool_candidates(exe, name)
+        .into_iter()
+        .find_map(|candidate| existing_tool(&candidate))
+}
+
+/// Locate a bundled tool next to the running executable (`tools/<name>`,
+/// sibling `<name>`, or the parent folder variants), then fall back to the
+/// current directory and `PATH`.
 pub fn resolve_tool(name: &str) -> Option<PathBuf> {
     let env_name = name.to_ascii_uppercase();
     if let Some(value) = std::env::var_os(&env_name) {
@@ -256,15 +289,8 @@ pub fn resolve_tool(name: &str) -> Option<PathBuf> {
     }
     let file = tool_file_name(name);
     if let Ok(exe) = std::env::current_exe() {
-        let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-        for candidate in [
-            dir.join("tools").join(&file),
-            dir.join(&file),
-            dir.join("..").join("tools").join(&file),
-        ] {
-            if let Some(found) = existing_tool(&candidate) {
-                return Some(found);
-            }
+        if let Some(found) = resolve_bundled_tool(&exe, name) {
+            return Some(found);
         }
     }
     if let Ok(dir) = std::env::current_dir() {
@@ -549,6 +575,102 @@ pub fn parse_fps(s: &str) -> Result<(u32, u32)> {
     Ok((num, den))
 }
 
+#[cfg(windows)]
+fn startup_log_file() -> Option<PathBuf> {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(local).join("LaserLab").join("startup.log"));
+    }
+    Some(std::env::temp_dir().join("LaserLab").join("startup.log"))
+}
+
+#[cfg(windows)]
+fn write_startup_log(message: &str) {
+    let Some(path) = startup_log_file() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "[v{}] {message}", env!("CARGO_PKG_VERSION"));
+    }
+}
+
+#[cfg(windows)]
+fn wide_string(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn show_message_box(message: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut core::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            utype: u32,
+        ) -> i32;
+    }
+    let text = wide_string(message);
+    let caption = wide_string("LaserLab");
+    // MB_OK | MB_ICONERROR | MB_SETFOREGROUND
+    const FLAGS: u32 = 0x0000_0010 | 0x0001_0000;
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), FLAGS);
+    }
+}
+
+/// Report a startup error, writing `%LOCALAPPDATA%\LaserLab\startup.log` and
+/// showing a native message box on Windows GUI-subsystem launches.
+pub fn report_startup_error(context: &str, message: &str) {
+    #[cfg(windows)]
+    {
+        write_startup_log(&format!("{context}: {message}"));
+        show_message_box(&format!("{context}\n\n{message}"));
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("{context}: {message}");
+    }
+}
+
+/// Install a panic hook that logs crashes and shows a Windows message box so
+/// GUI-subsystem startup failures are never silent.
+pub fn install_startup_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = if let Some(text) = info.payload().downcast_ref::<&str>() {
+            (*text).to_string()
+        } else if let Some(text) = info.payload().downcast_ref::<String>() {
+            text.clone()
+        } else {
+            "unknown panic payload".to_string()
+        };
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        let message = format!(
+            "LaserLab v{} encountered an unexpected error at {location}:\n{payload}",
+            env!("CARGO_PKG_VERSION")
+        );
+        #[cfg(windows)]
+        {
+            write_startup_log(&message);
+            show_message_box(&message);
+        }
+        #[cfg(not(windows))]
+        let _ = &message;
+        previous(info);
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,5 +705,25 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "cancellable child should stop promptly"
         );
+    }
+
+    #[test]
+    fn bundled_tools_resolve_from_executable_directory_before_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("LaserLab");
+        std::fs::create_dir_all(app.join("tools")).unwrap();
+        let exe = app.join("LaserLab.exe");
+        std::fs::write(&exe, b"fake exe").unwrap();
+        let bundled = app.join("tools").join(tool_file_name("tsmuxer"));
+        std::fs::write(&bundled, b"bundled tsmuxer").unwrap();
+
+        let candidates = bundled_tool_candidates(&exe, "tsmuxer");
+        assert_eq!(candidates.first(), Some(&bundled));
+        assert_eq!(resolve_bundled_tool(&exe, "tsmuxer"), Some(bundled.clone()));
+
+        let sibling = app.join(tool_file_name("tsmuxer"));
+        std::fs::remove_file(&bundled).unwrap();
+        std::fs::write(&sibling, b"sibling tsmuxer").unwrap();
+        assert_eq!(resolve_bundled_tool(&exe, "tsmuxer"), Some(sibling));
     }
 }

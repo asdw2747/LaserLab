@@ -1,4 +1,4 @@
-LaserLab 0.5.1 "Rainbow" (Windows portable, early preview)
+LaserLab 0.5.2 "Rainbow" (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -73,7 +73,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.5.1 "Rainbow" pill in the toolbar to cycle Rainbow studio quotes in
+   the v0.5.2 "Rainbow" pill in the toolbar to cycle Rainbow studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -105,7 +105,7 @@ Disc features
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
   margin, and color styling
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.5.1 "Rainbow" studio workstation UI with named cobalt accents
+- v0.5.2 "Rainbow" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN), track/readiness badges
   (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
   a clickable release-codename version pill with Rarity studio quotes, and the
@@ -150,6 +150,15 @@ Disc features
 - Deterministic cancellation/clean shutdown: tsMuxeR muxing, ffmpeg children,
   cache renames, and BDMV staging check cancellation; closing the GUI kills
   active children and joins build/probe/thumbnail workers within bounds.
+- Zero-argument LaserLab.exe launch opens the GUI directly (blank studio state),
+  and LaserLab.exe path\to\project.toml opens that project. Bundled tools in
+  the tools folder resolve relative to LaserLab.exe before PATH, and startup
+  errors/panics write %LOCALAPPDATA%\LaserLab\startup.log and show a native
+  Windows message box.
+- Fast x264 encodes preserve High profile/Level 4.1, Encode & Output has a
+  Re-detect GPU button, stale .movie-*.tmp cache files older than an hour are
+  cleaned, and laserlab.exe info reports detected hardware encoders plus the
+  resolved encoder choice.
 - Output-folder guardrail rejects writing directly into Home, Desktop,
   Downloads, or Documents and offers a project-named subfolder in the GUI;
   audio Source selectors truncate long labels with full hover details, and

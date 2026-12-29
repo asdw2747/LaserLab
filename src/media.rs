@@ -907,7 +907,7 @@ pub fn encode_menu(job: &MenuEncode<'_>) -> Result<()> {
         }
         cmd.args(["-filter_complex", &filter]);
         cmd.args(&maps);
-        let preset = if job.fast { "ultrafast" } else { "medium" };
+        let preset = if job.fast { "veryfast" } else { "medium" };
         cmd.args([
             "-c:v",
             "libx264",

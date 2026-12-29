@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.5.1) and is published on GitHub as an early preview.
+preview stage (0.5.2) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -10,9 +10,56 @@ preview stage (0.5.1) and is published on GitHub as an early preview.
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.1 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, and deterministic cancellation/clean shutdown | Current |
+| 0.5.0–0.5.2 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, and v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.5.2 - 2026-12-29 — LaserLab v0.5.2 "Rainbow" (Windows startup fix & polish)
+
+### Windows zero-argument startup and direct project launch
+
+- `laserlab` / `LaserLab.exe` with no arguments now launches the GUI with a
+  blank studio state instead of failing clap parsing with exit code 2 or
+  trying to open a non-existent `samples/demo/project.toml`.
+- A direct path argument (`LaserLab.exe path/to/project.toml`, "Open with", or
+  drag-and-drop) opens that project in the GUI. `laserlab gui` accepts an
+  optional project path; all existing subcommands (`build`, `init`, `info`,
+  `check`, `diagnostic`, `gui`) and flags keep working.
+- Added CLI parsing regression tests for zero args, direct `.toml` paths,
+  `gui`, and `build ... --iso`.
+
+### Bundled tools and Windows startup diagnostics
+
+- Bundled tool discovery checks executable-relative paths first (`tools/` and
+  sibling locations next to `current_exe()`, including canonicalized exe
+  parent and parent folder variants) before cwd/`PATH`, so PrismaDock/Explorer
+  launches find `tools\tsmuxer.exe` and companion binaries regardless of
+  working directory.
+- Added a Windows startup error/panic handler: failures from
+  `eframe::run_native`/`gui::run` and panics are appended to
+  `%LOCALAPPDATA%\LaserLab\startup.log` and shown in a native `MessageBoxW`
+  dialog via `user32.dll` instead of silently exiting.
+
+### Polish
+
+- **Fast x264 compliance:** fast title/menu encodes now use the `veryfast`
+  preset instead of `ultrafast`, preserving High profile / Level 4.1 (which
+  `ultrafast` silently downgraded to Constrained Baseline).
+- **GPU re-detection:** Encode & Output gained a **Re-detect GPU** button that
+  restarts the background encoder probe, refreshes detected-GPU badges, and
+  updates the cached support passed into builds.
+- **Stale cache cleanup:** `.movie-*.tmp` leftovers older than one hour are
+  removed during cache setup without touching fresh or real cache entries.
+- **Hardware diagnostics in CLI:** `laserlab info` now prints detected hardware
+  encoders and the resolved `auto`/configured backend choice (with fallback
+  reason when applicable).
+
+### Version and tests
+
+- Bumped version to `0.5.2` while keeping `RELEASE_CODENAME = "Rainbow"`
+  (`RELEASE_TIMELINE` shows `0.5.0–0.5.2` `"Rainbow"`).
+- `cargo test` passes (159 tests: 155 library + 4 CLI), Windows cross-check
+  passes, and `./scripts/release-check.sh` passes.
 
 ## 0.5.1 - 2026-12-28 — LaserLab v0.5.1 "Rainbow" (hardware compliance & stability)
 

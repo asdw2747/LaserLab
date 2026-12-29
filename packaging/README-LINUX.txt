@@ -1,4 +1,4 @@
-LaserLab 0.5.1 "Rainbow" (Linux x86_64 AppImage, early preview)
+LaserLab 0.5.2 "Rainbow" (Linux x86_64 AppImage, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.5.1-x86_64.AppImage
-  ./LaserLab-0.5.1-x86_64.AppImage
+  chmod +x LaserLab-0.5.2-x86_64.AppImage
+  ./LaserLab-0.5.2-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.5.1-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.5.2-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.5.1-x86_64.AppImage --version
-  ./LaserLab-0.5.1-x86_64.AppImage init mydisc
-  ./LaserLab-0.5.1-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.5.1-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.5.1-x86_64.AppImage --help
+  ./LaserLab-0.5.2-x86_64.AppImage --version
+  ./LaserLab-0.5.2-x86_64.AppImage init mydisc
+  ./LaserLab-0.5.2-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.5.2-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.5.2-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,12 +29,12 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.5.1-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.5.2-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
-- v0.5.1 "Rainbow" studio workstation GUI: cobalt-and-slate theme, top toolbar
+- v0.5.2 "Rainbow" studio workstation GUI: cobalt-and-slate theme, top toolbar
   with clickable codename pill (Rarity studio quotes; right-click/double-click
   or tooltip link opens the Release Codenames modal), ~250px Disc Summary +
   Titles/Episodes + Special Features sidebar, live 16:9 monitor preview with
@@ -88,6 +88,14 @@ Disc features
 - Deterministic cancellation/clean shutdown: tsMuxeR muxing, ffmpeg children,
   cache renames, and BDMV staging check cancellation; closing the GUI kills
   active children and joins build/probe/thumbnail workers within bounds
+- Windows-friendly startup: no-argument launch opens a blank studio state, a
+  direct .toml path opens that project, bundled tools resolve relative to the
+  executable before PATH, and Windows GUI startup errors/panics log to
+  %LOCALAPPDATA%\LaserLab\startup.log plus a native message box
+- Fast x264 encodes preserve High profile/Level 4.1 (veryfast preset),
+  Encode & Output has a Re-detect GPU button, stale .movie-*.tmp cache files
+  older than an hour are cleaned, and "laserlab info" reports detected hardware
+  encoders plus the resolved encoder choice
 - Output-folder guardrail rejects writing directly into Home, Desktop,
   Downloads, or Documents and offers a project-named subfolder in the GUI;
   audio Source selectors truncate long stream labels with full hover details,
