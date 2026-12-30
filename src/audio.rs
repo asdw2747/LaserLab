@@ -15,7 +15,6 @@ pub const LOSSLESS_AUDIO_FALLBACK_BPS: u64 = 3_500_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodeCodec {
     Ac3,
-    Eac3,
     Lpcm,
 }
 
@@ -23,7 +22,6 @@ impl EncodeCodec {
     pub fn ffmpeg_name(self) -> &'static str {
         match self {
             Self::Ac3 => "ac3",
-            Self::Eac3 => "eac3",
             Self::Lpcm => "pcm_bluray",
         }
     }
@@ -31,7 +29,6 @@ impl EncodeCodec {
     pub fn label(self) -> &'static str {
         match self {
             Self::Ac3 => "AC-3",
-            Self::Eac3 => "E-AC-3",
             Self::Lpcm => "LPCM",
         }
     }
@@ -39,7 +36,6 @@ impl EncodeCodec {
     pub fn coding(self) -> u8 {
         match self {
             Self::Ac3 => CODING_AC3,
-            Self::Eac3 => CODING_EAC3,
             Self::Lpcm => CODING_LPCM,
         }
     }
@@ -82,7 +78,15 @@ fn copy_spec(source: &AudioStreamInfo) -> Option<(u8, u32, u32, Option<u32>)> {
     }
     match codec.as_str() {
         "ac3" => (rate == 48_000 && channels <= 6).then_some((CODING_AC3, rate, channels, None)),
-        "eac3" => (rate == 48_000).then_some((CODING_EAC3, rate, channels, None)),
+        // Blu-ray Dolby Digital Plus is an AC-3 core plus E-AC-3 extension.
+        // Pure/coreless E-AC-3 (FFmpeg encodes and MKV/streaming DD+ Atmos)
+        // is not valid Blu-ray primary audio and some players play it silently.
+        "eac3" => (rate == 48_000 && source.eac3_has_ac3_core).then_some((
+            CODING_EAC3,
+            rate,
+            channels,
+            None,
+        )),
         "dts" => {
             if profile.contains("express") {
                 return None;
@@ -205,7 +209,7 @@ fn encode_lossy(
 ) -> ResolvedAudio {
     let src_channels = source.map(|s| s.channels).filter(|c| *c > 0).unwrap_or(2);
     let max_channels = match target {
-        EncodeCodec::Ac3 | EncodeCodec::Eac3 => 6,
+        EncodeCodec::Ac3 => 6,
         EncodeCodec::Lpcm => 8,
     };
     let channels = src_channels.min(max_channels).max(1);
@@ -313,9 +317,11 @@ fn resolve_encode(
             }
         }
         AudioCodec::Ac3 => EncodeCodec::Ac3,
-        AudioCodec::Eac3 => EncodeCodec::Eac3,
+        AudioCodec::Eac3 => bail!(
+            "E-AC-3 encoding is not supported for Blu-ray: Dolby Digital Plus requires an embedded AC-3 core, and FFmpeg only produces pure E-AC-3 that can play silently on some players. Use AC-3 or LPCM; pure E-AC-3 sources convert to AC-3 in Auto"
+        ),
         AudioCodec::Dts => bail!(
-            "DTS encoding is not supported; DTS, DTS-HD, and DTS-HD MA sources are preserved with passthrough (Auto or Copy), or choose AC-3/E-AC-3/LPCM"
+            "DTS encoding is not supported; DTS, DTS-HD, and DTS-HD MA sources are preserved with passthrough (Auto or Copy), or choose AC-3/LPCM"
         ),
         AudioCodec::Lpcm => EncodeCodec::Lpcm,
     };
@@ -352,6 +358,12 @@ pub fn resolve_audio_track(
             let index = source_index.ok_or_else(|| {
                 anyhow::anyhow!("audio track {} has no source stream index", cfg.source + 1)
             })?;
+            if info.codec.eq_ignore_ascii_case("eac3") && !info.eac3_has_ac3_core {
+                bail!(
+                    "audio source {} is pure E-AC-3 without an embedded AC-3 core; pure E-AC-3 is not Blu-ray-compliant and can play silently on some players (e.g. Samsung). Use Auto or Convert to AC-3 instead",
+                    cfg.source + 1
+                );
+            }
             let (coding, rate, channels, _) = copy_spec(info).ok_or_else(|| {
                 anyhow::anyhow!(
                     "audio source {} ({}, {}ch, {} Hz) cannot be copied to Blu-ray as-is; use Auto or Convert",
@@ -389,6 +401,21 @@ pub fn resolve_audio_track(
                 return Ok(copy_result(info, index, language, coding, rate, channels));
             }
             let codec_lower = info.codec.to_ascii_lowercase();
+            if codec_lower == "eac3" {
+                let warning = Some(format!(
+                    "{} has no embedded AC-3 core; pure E-AC-3 is not Blu-ray-compliant and can play silently on some players (e.g. Samsung). Converting to AC-3 for compatibility",
+                    source_label(Some(info))
+                ));
+                return Ok(encode_lossy(
+                    EncodeCodec::Ac3,
+                    cfg,
+                    Some(info),
+                    Some(index),
+                    language,
+                    default_bitrate,
+                    warning,
+                ));
+            }
             if is_lossless(&codec_lower) {
                 Ok(encode_lpcm(Some(info), Some(index), language, None))
             } else {
@@ -452,7 +479,6 @@ impl ResolvedAudio {
             } => bitrate,
             AudioAction::Encode { codec, .. } => match codec {
                 EncodeCodec::Ac3 => 640_000,
-                EncodeCodec::Eac3 => 1_500_000,
                 EncodeCodec::Lpcm => 0,
             },
             AudioAction::Copy => source
@@ -529,6 +555,7 @@ mod tests {
             bit_rate: None,
             language: Some("eng".to_string()),
             title: None,
+            eac3_has_ac3_core: false,
         }
     }
 
@@ -596,6 +623,87 @@ mod tests {
         assert_eq!(r.coding, CODING_LPCM);
         assert_eq!(r.channels, 6);
         assert_eq!(r.bit_depth, Some(24));
+    }
+
+    #[test]
+    fn auto_converts_coreless_eac3_to_ac3_with_warning() {
+        let s = stream("eac3", Some("Dolby Digital Plus + Dolby Atmos"), 6, 48_000);
+        let r = resolve_audio_track(
+            &cfg(AudioMode::Auto, AudioCodec::Auto),
+            Some(&s),
+            Some(0),
+            192_000,
+        )
+        .unwrap();
+        assert_eq!(
+            r.action,
+            AudioAction::Encode {
+                codec: EncodeCodec::Ac3,
+                bitrate: Some(640_000)
+            }
+        );
+        assert_eq!(r.coding, CODING_AC3);
+        let warning = r.warning.expect("coreless E-AC-3 conversion warning");
+        assert!(warning.contains("AC-3 core"), "{warning}");
+        assert!(warning.contains("Converting to AC-3"), "{warning}");
+    }
+
+    #[test]
+    fn auto_copies_bluray_eac3_with_ac3_core() {
+        let mut s = stream("eac3", Some("Blu-ray Disc"), 8, 48_000);
+        s.eac3_has_ac3_core = true;
+        let r = resolve_audio_track(
+            &cfg(AudioMode::Auto, AudioCodec::Auto),
+            Some(&s),
+            Some(0),
+            192_000,
+        )
+        .unwrap();
+        assert_eq!(r.action, AudioAction::Copy);
+        assert_eq!(r.coding, CODING_EAC3);
+        assert_eq!(r.channels, 8);
+    }
+
+    #[test]
+    fn copy_rejects_coreless_eac3_but_allows_bluray_eac3_with_core() {
+        let pure = stream("eac3", Some("Dolby Digital Plus + Dolby Atmos"), 6, 48_000);
+        let err = resolve_audio_track(
+            &cfg(AudioMode::Copy, AudioCodec::Auto),
+            Some(&pure),
+            Some(0),
+            192_000,
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("pure E-AC-3"), "{text}");
+        assert!(text.contains("AC-3 core"), "{text}");
+
+        let mut bluray = stream("eac3", Some("Blu-ray Disc"), 8, 48_000);
+        bluray.eac3_has_ac3_core = true;
+        let kept = resolve_audio_track(
+            &cfg(AudioMode::Copy, AudioCodec::Eac3),
+            Some(&bluray),
+            Some(0),
+            192_000,
+        )
+        .unwrap();
+        assert_eq!(kept.action, AudioAction::Copy);
+        assert_eq!(kept.coding, CODING_EAC3);
+    }
+
+    #[test]
+    fn encode_to_eac3_is_rejected() {
+        let ac3 = stream("ac3", None, 6, 48_000);
+        let err = resolve_audio_track(
+            &cfg(AudioMode::Encode, AudioCodec::Eac3),
+            Some(&ac3),
+            Some(0),
+            192_000,
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("E-AC-3 encoding is not supported"), "{text}");
+        assert!(text.contains("AC-3 core"), "{text}");
     }
 
     #[test]

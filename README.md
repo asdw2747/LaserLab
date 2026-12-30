@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.5.2 "Rainbow" — early preview.** LaserLab is published as an
+**LaserLab v0.5.3 "Rainbow" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,11 +15,11 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.5.2 "Rainbow" is an early-preview release. Releases follow a
+LaserLab v0.5.3 "Rainbow" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
 `laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
-`"Rarity"`, 0.5.0–0.5.2 are `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
+`"Rarity"`, 0.5.0–0.5.3 are `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
 is `"Trixie"` followed by the planned 2.x villain codename arc led by
 `"Starlight"` for 4K UHD Blu-ray. All past/current/planned codenames stay
 visible in the in-app **Release Codenames** timeline (right-click or
@@ -38,8 +38,9 @@ hardware-validated, pending, and planned work.
 - Real commercial DTS 5.1 core and DTS-HD MA 5.1 passthrough on Samsung
   (both players), Panasonic DP-UB420 → Onkyo TX-RN555 (both), and Sony
   BDP-BX37 (DTS core; its AVR supports DTS but not DTS-HD/MA).
-- Commercial PGS `.sup` and 1080p authored SRT→PGS subtitles (timing, colors,
-  positioning, switching) on Samsung, Sony, and Panasonic.
+- Commercial PGS `.sup` and authored SRT→PGS subtitles (timing, colors,
+  positioning, switching): 1080p on Samsung, Sony, and Panasonic; 720p
+  authored PGS (10 yellow cues) on Samsung UBD-KM85C (v0.5.2 Disc 3).
 - Special Features menu (paginated 2×2 bonus-clip pages, return-to-page
   routing), custom background framing/pan/zoom, and classic-template styling
   overrides.
@@ -47,15 +48,44 @@ hardware-validated, pending, and planned work.
   detail pages and scene grids) and the `GPR0` **Play All** chain: all episodes
   played back-to-back without dropping to menus.
 - Full-length movie playback with DTS-HD MA passthrough (earlier disc).
+- **v0.5.2 three-disc validation kit (Discs 1–2, 1080p):** NVENC hardware
+  encoding and the matching x264 control both passed on Samsung UBD-KM85C,
+  Sony BDP-BX37, and Panasonic DP-UB420. Covered TV-range `yuv420p` filter
+  bypass, full-range 10-bit → TV BT.709 normalization, `noir` template/branding,
+  and two-title Title List/Scenes navigation. Samsung BD-J6300 is still
+  pending for these discs.
+- **v0.5.2 Disc 3 (720p audio matrix / `cinema` / PGS):** TrueHD/Atmos and
+  TrueHD with generated AC-3 core, DTS-HD HR with DTS core, multichannel
+  24-bit LPCM, and AC-3 passed on Panasonic DP-UB420 → Onkyo TX-RN555 and
+  Samsung UBD-KM85C; Sony BDP-BX37 → AVR (which lacks DD+ and DTS-HD) showed
+  the AC-3/DTS core fallbacks. `cinema` template/Setup and 720p authored PGS
+  passed on Samsung UBD-KM85C. Pure/coreless E-AC-3 tracks were silent on
+  Samsung UBD-KM85C (both ONN and Onkyo paths); see the E-AC-3 note below.
 
 **Implemented and software-verified, pending hardware validation**
 
-- Non-classic menu templates (`minimal`, `cinema`, `noir`, `ocean`, `forest`)
-  and their title-list/series layouts (classic template is hardware-validated).
-- TrueHD/Atmos with generated AC-3 core, E-AC-3, DTS-HD HR, and multichannel
-  LPCM playback on target players/receivers.
-- 720p authored SRT→PGS sanity after the v0.4.1 strict-PGS fix (1080p is
-  hardware-validated; 720p check planned on BD-RW).
+- Remaining non-classic menu templates (`minimal`, `ocean`, `forest`) and
+  their title-list/series layouts (`noir` and `cinema` are validated on
+  UBD-KM85C; classic is validated more broadly).
+- QSV and VA-API hardware-encoded Blu-ray playback on target players (NVENC
+  Disc 1 and x264 Disc 2 passed on UBD-KM85C, Sony, and Panasonic; local
+  VA-API smokes passed; QSV was unavailable on the build machine).
+- Samsung BD-J6300 validation of the v0.5.2 Discs 1–3 (Discs 1–2 passed on the
+  other three players; Disc 3 audio/subtitles were tested on the other paths).
+- v0.5.3 pure E-AC-3 → AC-3 compatibility retest on Samsung UBD-KM85C (the
+  conversion is software/smoke-verified; AC-3 playback itself is already
+  hardware-validated).
+
+**E-AC-3 / Dolby Digital Plus compatibility**
+
+Blu-ray Dolby Digital Plus is an AC-3 core plus E-AC-3 extension. Pure
+E-AC-3 streams (FFmpeg E-AC-3 encodes and streaming/MKV DD+ Atmos without an
+AC-3 core) are not Blu-ray-compliant and can play silently on some players:
+on v0.5.2 Disc 3, the two pure E-AC-3 tracks were silent on Samsung UBD-KM85C
+while Panasonic tolerated them. Since v0.5.3, LaserLab probes E-AC-3 sources
+for an embedded AC-3 core: Auto copies Blu-ray-compliant DD+ with a core and
+converts pure/coreless E-AC-3 to AC-3 5.1 640 kbps with a warning, Copy
+rejects pure E-AC-3, and E-AC-3 is no longer an encode target.
 
 ## Release codenames
 
@@ -64,7 +94,7 @@ hardware-validated, pending, and planned work.
 | 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.2 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, and v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish | Current |
+| 0.5.0–0.5.3 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, plus v0.5.3 E-AC-3 compatibility guard (pure/coreless DD+ converted to AC-3; E-AC-3 encode rejected) | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC, HDR, next-generation audio) | Planned |
 
@@ -111,15 +141,22 @@ hardware-validated, pending, and planned work.
   Play All chains every episode through an HDMV `GPR0` state machine; a single
   episode returns to its own page, and Top Menu/First Play reset to Series Main
 - **Multiple audio tracks** per title, selectable with the player's Audio button:
-  - **Auto passthrough** copies compatible streams bit-for-bit: AC-3, E-AC-3,
-    DTS / DTS-HD MA/HR, and TrueHD/Atmos
+  - **Auto passthrough** copies compatible streams bit-for-bit: AC-3,
+    DTS / DTS-HD MA/HR, TrueHD/Atmos (with generated AC-3 core), and
+    Blu-ray-compliant E-AC-3/DD+ that contains an embedded AC-3 core
+  - **Auto compatibility fallback** converts pure/coreless E-AC-3 (FFmpeg
+    E-AC-3 encodes and streaming/MKV DD+ Atmos) to multichannel AC-3 with a
+    warning, because coreless DD+ is not Blu-ray-compliant and can play
+    silently on some players (e.g. Samsung)
   - **Copy** forces passthrough and fails cleanly if the source cannot be
-    carried on Blu-ray
-  - **Convert** encodes to AC-3, E-AC-3, or lossless LPCM (DTS/DTS-HD are
-    passthrough-only; synthetic DTS encoding was removed in v0.4.1)
+    carried on Blu-ray (including pure/coreless E-AC-3)
+  - **Convert** encodes to AC-3 or lossless LPCM (DTS/DTS-HD and E-AC-3 are
+    passthrough-only; synthetic DTS encoding was removed in v0.4.1 and E-AC-3
+    encoding was removed in v0.5.3 because FFmpeg cannot produce BD DD+ with
+    an AC-3 core)
   - Auto fallback keeps channels: FLAC/PCM/TrueHD → lossless Blu-ray LPCM
-    (up to 7.1), lossy AAC/Opus/Vorbis/etc. → multichannel AC-3 (up to 5.1,
-    640 kbps) rather than forced stereo
+    (up to 7.1), pure E-AC-3 and lossy AAC/Opus/Vorbis/etc. → multichannel
+    AC-3 (up to 5.1, 640 kbps) rather than forced stereo
 - **Subtitles**: import PGS `.sup` streams unchanged, or author PGS streams
   directly from UTF-8 SubRip `.srt` files with the bundled font, wrapping,
   multi-line cues, and optional size/position/outline/margin/color styling
@@ -188,9 +225,9 @@ hardware-validated, pending, and planned work.
   are written to `%LOCALAPPDATA%\LaserLab\startup.log` and shown in a native
   `MessageBoxW` dialog instead of exiting silently. `laserlab info` reports
   detected hardware encoders and the resolved encoder choice.
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.2
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.3
   "Rainbow"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.2 "Rainbow"` release
+  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.3 "Rainbow"` release
   badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
@@ -333,7 +370,7 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.5.2 "Rainbow"`
+- **Studio quotes and Release Codenames**: left-clicking the `v0.5.3 "Rainbow"`
   pill cycles a short Rainbow status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
@@ -353,21 +390,22 @@ Or run individual checks:
 cargo test
 ./scripts/smoke.sh          # single-title demo build + native UDF ISO
 ./scripts/smoke-features.sh # 720p, movie, multi-audio, PGS, two titles
-./scripts/smoke-audio.sh    # tsMuxeR title mux: AC-3/E-AC-3/DTS/TrueHD copy, FLAC->LPCM, AAC->AC-3
+./scripts/smoke-audio.sh    # tsMuxeR title mux: AC-3/DTS/TrueHD copy, pure E-AC-3->AC-3, FLAC->LPCM, AAC->AC-3
 ./scripts/smoke-menus.sh    # all six menu templates with branding overrides
 ./scripts/smoke-subtitles.sh # SRT -> PGS authoring, tsMuxeR mux, FFmpeg decode check
 ./scripts/smoke-series.sh   # TV Series: pagination, detail submenus, scene grids, GPR0 graph, Smart Bitrate
 ./scripts/smoke-v04.sh      # v0.4.0 Movie + Series: Special Features pagination/return routing, Setup SetStream menus, background framing, bytecode graph
 ```
 
-`cargo test` (159 tests: 155 library + 4 CLI) covers the release codename quotes and
+`cargo test` (165 tests: 161 library + 4 CLI) covers the release codename quotes and
 `RELEASE_TIMELINE` (`src/version.rs`), background transform clamping/math,
 `SetStream` bytecode, Movie and Series Special Features/Play All exclusion and
 navigation graphs, project schema defaults/validation/round-trips (including
 shared output-root guardrails), template reflow and extra-button navigation,
 theme palette constants, track/subtitle badge labels, strict PGS
 authoring/timing/RLE invariants, DTS-passthrough vs removed synthetic DTS-encode
-validation, M2TS/PES bounds/partial-read safety, transactional output rollback,
+validation, E-AC-3 core detection and pure/coreless E-AC-3 fallback/passthrough
+rules, M2TS/PES bounds/partial-read safety, transactional output rollback,
 nanosecond cache keys, ISO packing filtered to `BDMV`/`CERTIFICATE`, GUI
 build-blocker/probe validation parity, long audio-source label truncation,
 1080p filter-bypass decisions, NVENC/VA-API/QSV Blu-ray command flags,
@@ -505,7 +543,7 @@ menu_subtitle = "A personal Blu-ray"
 source = 0                 # 0-based source audio stream index
 language = "eng"
 mode = "auto"              # auto | copy | encode
-codec = "auto"             # auto | ac3 | eac3 | lpcm (used when encoding; DTS is passthrough-only)
+codec = "auto"             # auto | ac3 | lpcm (used when encoding; DTS and coreless E-AC-3 are not encode targets)
 # bitrate = 640000         # optional for encoded lossy targets (default 192k stereo / 640k 5.1)
 
 [[titles.audio]]
@@ -566,21 +604,27 @@ kind = "special_feature"   # "feature" (default) | "special_feature"
 - If a title has no `audio` entries, its first source audio track is used in
   Auto mode (or a silent AC-3 track if the video has no audio).
 - Audio modes: `auto` copies compatible streams unchanged and otherwise uses
-  LPCM for lossless sources (FLAC/PCM/TrueHD) or multichannel AC-3 for lossy
-  sources; `copy` demands bitstream passthrough; `encode` converts to the
-  selected `codec` (`ac3`, `eac3`, or `lpcm`). DTS/DTS-HD/DTS-HD MA are
-  passthrough-only: synthetic DTS encoding was removed in v0.4.1, and
-  `mode = "encode"` with `codec = "dts"` is rejected with a clear validation
-  error. Legacy `codec = "dts"` entries in `auto`/`copy` project files still
-  load. Channel counts are preserved up to each codec's limit; 7.1 downmixes
-  to 5.1 for AC-3 with a warning.
-- DTS-HD MA/HR, DTS, E-AC-3 and TrueHD/Atmos are copied bit-for-bit and
-  muxed by tsMuxeR with Blu-ray primary-audio PES framing (`0xFD` extended
-  stream IDs; TrueHD/Atmos is paired with a generated AC-3 compatibility core
-  in the same elementary stream so it is carried as `0x76`/`0x72` PES).
-  Real DTS 5.1 core and DTS-HD MA 5.1 passthrough have been validated on
-  Samsung, Panasonic/Onkyo, and Sony (DTS core); the same pipeline handles
-  TrueHD/Atmos, which remains to be confirmed on specific players/receivers.
+  LPCM for lossless sources (FLAC/PCM/TrueHD), AC-3 for pure/coreless E-AC-3
+  with a compatibility warning, or multichannel AC-3 for other lossy sources;
+  `copy` demands bitstream passthrough and rejects pure/coreless E-AC-3;
+  `encode` converts to the selected `codec` (`ac3` or `lpcm`). DTS/DTS-HD/
+  DTS-HD MA and E-AC-3 are passthrough-only: synthetic DTS encoding was
+  removed in v0.4.1 and E-AC-3 encoding was removed in v0.5.3 (FFmpeg cannot
+  produce Blu-ray DD+ with an embedded AC-3 core). `mode = "encode"` with
+  `codec = "dts"` or `codec = "eac3"` is rejected with a clear validation
+  error. Legacy `codec = "dts"` / `codec = "eac3"` entries in `auto`/`copy`
+  project files still load. Channel counts are preserved up to each codec's
+  limit; 7.1 downmixes to 5.1 for AC-3 with a warning.
+- DTS-HD MA/HR, DTS, TrueHD/Atmos, and Blu-ray-compliant E-AC-3/DD+ (with an
+  interleaved AC-3 core) are copied bit-for-bit and muxed by tsMuxeR with
+  Blu-ray primary-audio PES framing (`0xFD` extended stream IDs; TrueHD/Atmos
+  is paired with a generated AC-3 compatibility core in the same elementary
+  stream so it is carried as `0x76`/`0x72` PES). Blu-ray E-AC-3 sources are
+  probed for an embedded AC-3 core; pure/coreless E-AC-3 (FFmpeg encodes and
+  streaming/MKV DD+ Atmos) is converted to AC-3 in Auto, rejected by Copy, and
+  no longer offered as an encode target. Real DTS 5.1 core, DTS-HD MA/HR,
+  TrueHD/Atmos with generated AC-3 core, and multichannel LPCM have been
+  validated on target players/receivers; see the hardware notes above.
 - `subtitles` accepts either an imported HDMV PGS `.sup` stream (used
   unchanged) or a UTF-8 `.srt` file. SRT cues are converted to PGS bitmaps at
   build time with the bundled DejaVu Sans font, automatic safe-area wrapping,
@@ -692,6 +736,10 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   HDMV PMT descriptors, and `0xFD` primary-audio PES framing for AC-3,
   E-AC-3, DTS/DTS-HD, TrueHD/Atmos, and LPCM); the Rust pipeline writes the
   HDMV navigation and menu BDMV on top
+- E-AC-3 compatibility guard: probes an E-AC-3 source for interleaved AC-3
+  core frames, passes through true Blu-ray DD+ (core + E-AC-3 extension),
+  converts pure/coreless E-AC-3 to AC-3 5.1 640 kbps in Auto with a warning,
+  rejects Copy of pure E-AC-3, and removes E-AC-3 as an encode target
 - `index.bdmv`, `MovieObject.bdmv`, playlists (`MPLS`), clip info (`CLPI`)
 - HDMV Interactive Graphics (ICS/PDS/ODS, RLE, palette, button commands)
 - chapter EP-map/key-frame selection
@@ -703,7 +751,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.5.2 "Rainbow", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.5.3 "Rainbow", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
   `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
@@ -715,7 +763,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   Release Codenames timeline modal, plus hardware-encoder selection and
   background detected-GPU badges
 - Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
-  `"Rarity"`, 0.5.0–0.5.2 are `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
+  `"Rarity"`, 0.5.0–0.5.3 are `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
   `"Trixie"`, and planned 2.0.0 is `"Starlight"` (4K UHD Blu-ray), which starts
   the 2.x villain codename arc; past
   codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables
@@ -749,10 +797,12 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 
 See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 
-- **Next validation work**: non-classic menu templates/branding, 720p
-  authored PGS sanity, and remaining audio formats (TrueHD/Atmos + AC-3 core,
-  E-AC-3, DTS-HD HR, multichannel LPCM) on physical players/receivers using
-  BD-RW discs.
+- **Next validation work**: Samsung BD-J6300 coverage for the v0.5.2 Discs
+  1–3, v0.5.3 E-AC-3→AC-3 retest on Samsung UBD-KM85C, QSV/VA-API hardware
+  playback, and the remaining non-classic templates (`minimal`, `ocean`,
+  `forest`) on physical players using BD-RW discs. NVENC/x264 1080p,
+  `noir`/`cinema`, TrueHD/Atmos + AC-3 core, DTS-HD HR, multichannel LPCM,
+  and 720p authored PGS have passed on available hardware (see above).
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
 - **Menus and navigation**: per-title backgrounds, deeper custom layouts,

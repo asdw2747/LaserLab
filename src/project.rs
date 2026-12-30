@@ -559,6 +559,8 @@ pub enum AudioCodec {
     #[default]
     Auto,
     Ac3,
+    /// Accepted for legacy copy/auto project files; E-AC-3 encoding is not
+    /// supported because Blu-ray DD+ requires an embedded AC-3 core.
     Eac3,
     /// Accepted for legacy copy/auto project files; DTS encoding is not supported.
     Dts,
@@ -1290,7 +1292,13 @@ impl Project {
                 .with_context(|| format!("title {label:?} audio track {} language", i + 1))?;
             if track.mode == AudioMode::Encode && track.codec == AudioCodec::Dts {
                 bail!(
-                    "title {label:?} audio track {}: DTS encoding is not supported; use Auto/Copy for DTS/DTS-HD passthrough or encode to AC-3/E-AC-3/LPCM",
+                    "title {label:?} audio track {}: DTS encoding is not supported; use Auto/Copy for DTS/DTS-HD passthrough or encode to AC-3/LPCM",
+                    i + 1
+                );
+            }
+            if track.mode == AudioMode::Encode && track.codec == AudioCodec::Eac3 {
+                bail!(
+                    "title {label:?} audio track {}: E-AC-3 encoding is not supported for Blu-ray; Dolby Digital Plus needs an embedded AC-3 core and FFmpeg only produces pure E-AC-3. Use AC-3 or LPCM (pure E-AC-3 sources convert to AC-3 in Auto)",
                     i + 1
                 );
             }
@@ -1505,6 +1513,26 @@ mod tests {
         let mut track = AudioTrackConfig::new(0, "eng", None);
         track.mode = AudioMode::Copy;
         track.codec = AudioCodec::Dts;
+        copy.titles[0].audio.push(track);
+        copy.validate_for_build(&[12.0]).unwrap();
+    }
+
+    #[test]
+    fn eac3_encode_is_rejected_but_copy_config_still_loads() {
+        let mut p = project(vec![0.0]);
+        let mut track = AudioTrackConfig::new(0, "eng", None);
+        track.mode = AudioMode::Encode;
+        track.codec = AudioCodec::Eac3;
+        p.titles[0].audio.push(track);
+        let err = p.validate_for_build(&[12.0]).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("E-AC-3 encoding is not supported"), "{text}");
+        assert!(text.contains("AC-3 core"), "{text}");
+
+        let mut copy = project(vec![0.0]);
+        let mut track = AudioTrackConfig::new(0, "eng", None);
+        track.mode = AudioMode::Copy;
+        track.codec = AudioCodec::Eac3;
         copy.titles[0].audio.push(track);
         copy.validate_for_build(&[12.0]).unwrap();
     }

@@ -337,7 +337,7 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             if title.audio.is_empty() {
                 widgets::hint(
                     ui,
-                    "No explicit audio tracks. Auto uses the first source track: copies compatible AC-3, E-AC-3, DTS/DTS-HD or TrueHD, converts FLAC/PCM to LPCM, or lossy sources to multichannel AC-3.",
+                    "No explicit audio tracks. Auto uses the first source track: copies compatible AC-3, DTS/DTS-HD, TrueHD or Blu-ray DD+ with an AC-3 core; converts FLAC/PCM to LPCM, pure E-AC-3 to AC-3, or lossy sources to multichannel AC-3.",
                 );
             }
             let mut remove_audio: Option<usize> = None;
@@ -429,12 +429,9 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 .width(78.0)
                                 .selected_text(track.codec.as_str())
                                 .show_ui(ui, |ui| {
-                                    for codec in [
-                                        AudioCodec::Auto,
-                                        AudioCodec::Ac3,
-                                        AudioCodec::Eac3,
-                                        AudioCodec::Lpcm,
-                                    ] {
+                                    for codec in
+                                        [AudioCodec::Auto, AudioCodec::Ac3, AudioCodec::Lpcm]
+                                    {
                                         if ui
                                             .selectable_value(
                                                 &mut track.codec,

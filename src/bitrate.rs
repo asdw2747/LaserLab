@@ -467,6 +467,7 @@ mod tests {
             bit_rate,
             language: Some("eng".to_string()),
             title: None,
+            eac3_has_ac3_core: false,
         }
     }
 

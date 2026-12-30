@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Audio passthrough / fallback smoke test: copied AC-3/E-AC-3/DTS/TrueHD,
-# FLAC -> LPCM, AAC 5.1 -> AC-3 5.1, and Blu-ray primary-audio PES framing.
+# Audio passthrough / fallback smoke test: copied AC-3/DTS/TrueHD, pure
+# E-AC-3 -> AC-3 compatibility conversion, FLAC -> LPCM, AAC 5.1 -> AC-3 5.1,
+# and Blu-ray primary-audio PES framing.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -76,15 +77,18 @@ MOVIE="$WORK/out/BDMV/STREAM/00001.m2ts"
 test -f "$WORK/out.iso"
 CODECS="$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$MOVIE")"
 echo "$CODECS" | grep -q '^ac3$'
-echo "$CODECS" | grep -q '^eac3$'
+if echo "$CODECS" | grep -q '^eac3$'; then
+  echo "pure E-AC-3 should have been converted to AC-3" >&2
+  exit 1
+fi
 echo "$CODECS" | grep -q '^dts$'
 echo "$CODECS" | grep -q '^pcm_bluray$'
 echo "$CODECS" | grep -q '^truehd$'
-test "$(echo "$CODECS" | grep -c '^ac3$')" -ge 2
+test "$(echo "$CODECS" | grep -c '^ac3$')" -ge 3
 CHANNELS="$(ffprobe -v error -select_streams a -show_entries stream=channels -of csv=p=0 "$MOVIE" | awk '$1 > 0')"
 test "$(echo "$CHANNELS" | sort -u)" = "6"
 
-for spec in "0 ac3" "1 eac3" "2 dts" "5 truehd"; do
+for spec in "0 ac3" "2 dts" "5 truehd"; do
   set -- $spec
   idx=$1
   fmt=$2
@@ -141,10 +145,10 @@ for off in range(0, len(data), 192):
 assert pmt_seen
 
 expected_subtypes = {
-    0x1100: [0x71],        # AC-3
-    0x1101: [0x72],        # E-AC-3
+    0x1100: [0x71],        # AC-3 copy
+    0x1101: [0x71],        # pure E-AC-3 auto-converted to AC-3
     0x1102: [0x71],        # DTS core
-    0x1104: [0x71],        # encoded AC-3
+    0x1104: [0x71],        # AAC -> encoded AC-3
     0x1105: [0x72, 0x76],  # TrueHD data + embedded AC-3 core
 }
 pts_by_pid = {pid: [] for pid in expected_subtypes}
@@ -193,12 +197,12 @@ for pid, leads in leads_by_pid.items():
     assert leads, hex(pid)
     assert all(-15_000 <= lead <= 60_100 for lead in leads), (hex(pid), min(leads), max(leads))
 
-eac3_pts = pts_by_key[(0x1101, 0x72)]
+converted_ac3_pts = pts_by_key[(0x1101, 0x71)]
 dts_pts = pts_by_key[(0x1102, 0x71)]
 truehd_pts = pts_by_key[(0x1105, 0x72)]
 truehd_core_pts = pts_by_key[(0x1105, 0x76)]
-assert len(eac3_pts) > 10
-assert all(b - a == 2880 for a, b in zip(eac3_pts, eac3_pts[1:])), eac3_pts[:10]
+assert len(converted_ac3_pts) > 10
+assert all(b - a == 2880 for a, b in zip(converted_ac3_pts, converted_ac3_pts[1:])), converted_ac3_pts[:10]
 assert len(dts_pts) > 10
 assert all(b - a == 960 for a, b in zip(dts_pts, dts_pts[1:])), dts_pts[:10]
 assert len(truehd_pts) > 10
@@ -207,6 +211,33 @@ assert len(truehd_core_pts) > 10
 assert all(b - a == 2880 for a, b in zip(truehd_core_pts, truehd_core_pts[1:])), truehd_core_pts[:10]
 PY
 fi
+
+cat > "$WORK/copy-eac3.toml" <<EOF
+name = "Reject Pure E-AC-3 Copy"
+output = "$WORK/copy-out"
+[encoding]
+fps = "24000/1001"
+resolution = "720p"
+video_bitrate = 4000000
+fast = true
+[[titles]]
+name = "Audio Test"
+video = "$WORK/source.mkv"
+chapters = [0.0]
+[[titles.audio]]
+source = 1
+language = "spa"
+mode = "copy"
+EOF
+if cargo run --quiet -- build "$WORK/copy-eac3.toml" >"$WORK/copy-eac3.log" 2>&1; then
+  echo "pure E-AC-3 copy should have been rejected" >&2
+  exit 1
+fi
+grep -q "pure E-AC-3 without an embedded AC-3 core" "$WORK/copy-eac3.log" || {
+  cat "$WORK/copy-eac3.log" >&2
+  echo "missing pure E-AC-3 copy rejection guidance" >&2
+  exit 1
+}
 
 if command -v bd_info >/dev/null 2>&1; then
   bd_info "$WORK/out.iso" >/dev/null

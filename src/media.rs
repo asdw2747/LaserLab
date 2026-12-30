@@ -35,6 +35,10 @@ pub struct AudioStreamInfo {
     pub bit_rate: Option<u64>,
     pub language: Option<String>,
     pub title: Option<String>,
+    /// True only when an E-AC-3 stream contains interleaved AC-3 core frames,
+    /// i.e. Blu-ray-compliant Dolby Digital Plus. Pure/coreless E-AC-3 is
+    /// rejected for passthrough and converted to AC-3 in Auto mode.
+    pub eac3_has_ac3_core: bool,
 }
 
 impl AudioStreamInfo {
@@ -139,6 +143,120 @@ impl MediaInfo {
 
 pub fn is_interlaced_fps(fps: (u32, u32)) -> bool {
     matches!(fps, (25, 1) | (30000, 1001))
+}
+
+/// AC-3 frame sizes in 16-bit words, indexed by `frmsizecod` and `fscod`
+/// (0 = 48 kHz, 1 = 44.1 kHz, 2 = 32 kHz). Matches tsMuxeR/FFmpeg's table.
+const AC3_FRAME_SIZES: [[usize; 3]; 38] = [
+    [64, 69, 96],
+    [64, 70, 96],
+    [80, 87, 120],
+    [80, 88, 120],
+    [96, 104, 144],
+    [96, 105, 144],
+    [112, 121, 168],
+    [112, 122, 168],
+    [128, 139, 192],
+    [128, 140, 192],
+    [160, 174, 240],
+    [160, 175, 240],
+    [192, 208, 288],
+    [192, 209, 288],
+    [224, 243, 336],
+    [224, 244, 336],
+    [256, 278, 384],
+    [256, 279, 384],
+    [320, 348, 480],
+    [320, 349, 480],
+    [384, 417, 576],
+    [384, 418, 576],
+    [448, 487, 672],
+    [448, 488, 672],
+    [512, 557, 768],
+    [512, 558, 768],
+    [640, 696, 960],
+    [640, 697, 960],
+    [768, 835, 1152],
+    [768, 836, 1152],
+    [896, 975, 1344],
+    [896, 976, 1344],
+    [1024, 1114, 1536],
+    [1024, 1115, 1536],
+    [1152, 1253, 1728],
+    [1152, 1254, 1728],
+    [1280, 1393, 1920],
+    [1280, 1394, 1920],
+];
+
+/// Scan a raw E-AC-3 stream for interleaved AC-3 core frames (`bsid <= 10`).
+/// Blu-ray Dolby Digital Plus is carried as AC-3 core + E-AC-3 extension;
+/// FFmpeg E-AC-3 encodes and streaming/MKV DD+ are pure E-AC-3 (`bsid == 16`)
+/// without a core, which is not compliant and plays silently on some players.
+pub(crate) fn eac3_stream_has_ac3_core(data: &[u8]) -> bool {
+    let mut pos = 0usize;
+    let mut saw_ac3 = false;
+    let mut saw_eac3 = false;
+    while pos + 6 <= data.len() {
+        if data[pos] != 0x0B || data[pos + 1] != 0x77 {
+            pos += 1;
+            continue;
+        }
+        let bsid = data[pos + 5] >> 3;
+        if (11..=16).contains(&bsid) {
+            let words = ((((data[pos + 2] & 0x07) as usize) << 8) | data[pos + 3] as usize) + 1;
+            let frame_size = words * 2;
+            if frame_size < 8 || pos + frame_size > data.len() {
+                pos += 2;
+                continue;
+            }
+            saw_eac3 = true;
+            pos += frame_size;
+        } else if bsid <= 10 {
+            let fscod = (data[pos + 4] >> 6) as usize;
+            let frmsizecod = (data[pos + 4] & 0x3F) as usize;
+            if fscod >= 3 || frmsizecod > 37 {
+                pos += 2;
+                continue;
+            }
+            let frame_size = AC3_FRAME_SIZES[frmsizecod][fscod] * 2;
+            if pos + frame_size > data.len() {
+                pos += 2;
+                continue;
+            }
+            saw_ac3 = true;
+            pos += frame_size;
+        } else {
+            pos += 2;
+        }
+    }
+    saw_ac3 && saw_eac3
+}
+
+/// Inspect the first half-second of one E-AC-3 stream for an interleaved
+/// AC-3 core. Failures conservatively report `false` so the stream is treated
+/// as pure E-AC-3 and converted to AC-3 rather than authored non-compliantly.
+fn probe_eac3_ac3_core(path: &Path, audio_index: usize) -> bool {
+    let mut cmd = Command::new(ffmpeg());
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            &format!("0:a:{audio_index}"),
+            "-t",
+            "0.5",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-c:a",
+            "copy",
+            "-f",
+            "eac3",
+            "pipe:1",
+        ]);
+    let Ok(bytes) = run_capture(&mut cmd, "ffmpeg E-AC-3 core probe") else {
+        return false;
+    };
+    eac3_stream_has_ac3_core(&bytes)
 }
 
 pub fn probe(path: &Path) -> Result<MediaInfo> {
@@ -270,7 +388,13 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     .and_then(|t| t.get("title"))
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
+                eac3_has_ac3_core: false,
             });
+        }
+    }
+    for (index, stream) in audio_streams.iter_mut().enumerate() {
+        if stream.codec.eq_ignore_ascii_case("eac3") {
+            stream.eac3_has_ac3_core = probe_eac3_ac3_core(path, index);
         }
     }
     let has_audio = !audio_streams.is_empty();
@@ -413,7 +537,6 @@ fn audio_raw_plan(track: &ResolvedAudio) -> Result<(&'static str, &'static str, 
         },
         AudioAction::Encode { codec, .. } => match codec {
             EncodeCodec::Ac3 => ("ac3", "ac3"),
-            EncodeCodec::Eac3 => ("eac3", "eac3"),
             EncodeCodec::Lpcm => ("wav", "wav"),
         },
     };
@@ -608,7 +731,7 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<crate::encode::EncoderOutco
                     let channels = track.channels.to_string();
                     let rate = track.sample_rate.to_string();
                     match codec {
-                        EncodeCodec::Ac3 | EncodeCodec::Eac3 => {
+                        EncodeCodec::Ac3 => {
                             let enc = codec.ffmpeg_name();
                             let kbps = bitrate.unwrap_or(if track.channels > 2 {
                                 640_000
@@ -1066,6 +1189,7 @@ mod tests {
                 bit_rate: Some(128_000),
                 language: Some("eng".to_string()),
                 title: None,
+                eac3_has_ac3_core: false,
             }],
             pix_fmt: pix_fmt.to_string(),
             color_range: Some("tv".to_string()),
@@ -1074,6 +1198,30 @@ mod tests {
             color_space: Some("bt709".to_string()),
             bits_per_raw_sample: bits,
         }
+    }
+
+    fn synthetic_eac3_frame() -> Vec<u8> {
+        let mut frame = vec![0u8; 2560];
+        frame[..6].copy_from_slice(&[0x0B, 0x77, 0x04, 0xFF, 0x3F, 0x87]);
+        frame
+    }
+
+    fn synthetic_ac3_frame() -> Vec<u8> {
+        let mut frame = vec![0u8; 128];
+        frame[..6].copy_from_slice(&[0x0B, 0x77, 0x00, 0x00, 0x00, 0x40]);
+        frame
+    }
+
+    #[test]
+    fn eac3_core_detection_distinguishes_pure_from_interleaved_ac3() {
+        let eac3 = synthetic_eac3_frame();
+        assert!(!eac3_stream_has_ac3_core(&eac3));
+        let mut mixed = eac3.clone();
+        mixed.extend_from_slice(&synthetic_ac3_frame());
+        mixed.extend_from_slice(&eac3);
+        assert!(eac3_stream_has_ac3_core(&mixed));
+        let ac3_only = synthetic_ac3_frame();
+        assert!(!eac3_stream_has_ac3_core(&ac3_only));
     }
 
     #[test]

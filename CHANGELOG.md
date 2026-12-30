@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.5.2) and is published on GitHub as an early preview.
+preview stage (0.5.3) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -10,9 +10,78 @@ preview stage (0.5.2) and is published on GitHub as an early preview.
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.2 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, and v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish | Current |
+| 0.5.0–0.5.3 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, and v0.5.3 E-AC-3 compatibility guard | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.5.3 - 2026-12-29 — LaserLab v0.5.3 "Rainbow" (E-AC-3 compatibility guard)
+
+### Hardware finding that prompted the fix
+
+- The v0.5.2 three-disc hardware kit was tested on physical players. Disc 1
+  (NVENC 1080p) and Disc 2 (matching x264 control) passed on Samsung
+  UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420; Samsung BD-J6300 remains
+  pending. These discs covered NVENC/x264 playback, TV-range `yuv420p` filter
+  bypass, full-range 10-bit → TV BT.709 normalization, `noir`
+  template/branding, and two-title Title List/Scenes navigation.
+- On Disc 3, **Tracks 2 and 3 (both pure/coreless E-AC-3) played silently on
+  Samsung UBD-KM85C** — through the ONN soundbar, through the Onkyo TX-RN555,
+  and (for Track 2) direct to TV in both Bitstream and PCM modes. Panasonic
+  DP-UB420 → Onkyo tolerated and played them; Sony BDP-BX37 was not a DD+
+  path because its AVR lacks DD+ support. Every other Disc 3 audio track
+  (AC-3, TrueHD/Atmos + generated AC-3 core, TrueHD, 5.1 24-bit LPCM,
+  DTS-HD HR + DTS core) and the 720p authored subtitles/menus worked on the
+  Samsung.
+- Audit of Disc 3 and fresh tsMuxeR 2.6.16 vs bundled 2.7.0 muxes found the
+  E-AC-3 payload, PES framing, PMT descriptors, and CLPI metadata intact and
+  identical in both versions, but both E-AC-3 tracks had **no AC-3 core**
+  (`core 0Kbps`). Standard Blu-ray Dolby Digital Plus is an AC-3 core plus
+  E-AC-3 extension; pure/coreless E-AC-3 (FFmpeg E-AC-3 encodes and
+  streaming/MKV DD+ Atmos) is not Blu-ray-compliant and some players,
+  including the Samsung UBD-KM85C, output silence for it. Panasonic's
+  tolerance of coreless DD+ masked the issue during the kit build.
+- The rest of Disc 3 validated TrueHD/Atmos + generated AC-3 core, TrueHD,
+  DTS-HD HR 96 kHz (with DTS core fallback on Sony), multichannel 24-bit
+  LPCM, 720p authored SRT→PGS, and the `cinema` template/Setup on available
+  players.
+
+### E-AC-3 compatibility guard
+
+- `probe()` now inspects E-AC-3 streams for interleaved AC-3 core frames and
+  records `eac3_has_ac3_core`. Raw streams are scanned frame-by-frame
+  (E-AC-3 `bsid` 11–16 vs AC-3 `bsid` ≤ 10) from a short copy-mode sample.
+- **Auto:** pure/coreless E-AC-3 is converted to AC-3 5.1 640 kbps (stereo
+  sources use the normal stereo AC-3 default) with a clear Build Log warning.
+  Blu-ray-compliant E-AC-3/DD+ that contains an interleaved AC-3 core is
+  still copied bit-for-bit.
+- **Copy:** pure/coreless E-AC-3 is rejected with an actionable error
+  explaining that Copy requires Blu-ray DD+ with an embedded AC-3 core and
+  pointing to Auto/Convert to AC-3. Core+extension DD+ copy remains allowed.
+- **Convert:** E-AC-3 is no longer an encode target in the GUI or validation
+  (`mode = "encode"` + `codec = "eac3"` is rejected), because FFmpeg's E-AC-3
+  encoder cannot produce Blu-ray DD+ with an AC-3 core. Legacy
+  `codec = "eac3"` entries still load for `auto`/`copy` projects, matching the
+  existing DTS legacy handling. Convert now offers Auto/AC-3/LPCM.
+- Updated the Audio & Subtitles inspector hint, README, FEATURE_MAP, and
+  packaging READMEs. Added unit tests for core detection, Auto fallback,
+  core-carrying E-AC-3 passthrough, Copy rejection, and encode rejection;
+  updated `smoke-audio.sh` to assert pure E-AC-3 becomes AC-3 (PES `0x71`)
+  and that Copy rejects it.
+
+### Validation and version
+
+- `cargo test` passes (165 tests: 161 library + 4 CLI), `cargo fmt --check`,
+  `./scripts/release-check.sh`, and the Windows cross-check pass. The packaged
+  Windows CLI was smoke-tested under Wine (`--version` and a pure E-AC-3
+  project build that auto-converted to AC-3 5.1 640 kbps using bundled tools).
+- Built a follow-up 48 MB diagnostic ISO,
+  `LaserLab-v0.5.3-DIAG-EAC3Fix-AC3-720p.iso`, whose three audio tracks are
+  AC-3 5.1 (Track 1 copy 448 kbps; Tracks 2–3 are 640 kbps compatibility
+  conversions of the previously silent sources) for retesting on Samsung
+  UBD-KM85C. The ISO lives under `dist/` (gitignored) and is not part of the
+  repository.
+- Bumped version to `0.5.3` while keeping `RELEASE_CODENAME = "Rainbow"`
+  (`RELEASE_TIMELINE` shows `0.5.0–0.5.3` `"Rainbow"`).
 
 ## 0.5.2 - 2026-12-29 — LaserLab v0.5.2 "Rainbow" (Windows startup fix & polish)
 

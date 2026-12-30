@@ -1,4 +1,4 @@
-LaserLab 0.5.2 "Rainbow" (Linux x86_64 AppImage, early preview)
+LaserLab 0.5.3 "Rainbow" (Linux x86_64 AppImage, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.5.2-x86_64.AppImage
-  ./LaserLab-0.5.2-x86_64.AppImage
+  chmod +x LaserLab-0.5.3-x86_64.AppImage
+  ./LaserLab-0.5.3-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.5.2-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.5.3-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.5.2-x86_64.AppImage --version
-  ./LaserLab-0.5.2-x86_64.AppImage init mydisc
-  ./LaserLab-0.5.2-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.5.2-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.5.2-x86_64.AppImage --help
+  ./LaserLab-0.5.3-x86_64.AppImage --version
+  ./LaserLab-0.5.3-x86_64.AppImage init mydisc
+  ./LaserLab-0.5.3-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.5.3-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.5.3-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,12 +29,12 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.5.2-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.5.3-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
-- v0.5.2 "Rainbow" studio workstation GUI: cobalt-and-slate theme, top toolbar
+- v0.5.3 "Rainbow" studio workstation GUI: cobalt-and-slate theme, top toolbar
   with clickable codename pill (Rarity studio quotes; right-click/double-click
   or tooltip link opens the Release Codenames modal), ~250px Disc Summary +
   Titles/Episodes + Special Features sidebar, live 16:9 monitor preview with
@@ -62,9 +62,13 @@ Disc features
 - GUI Batch Add Episodes (natural sort, filename parsing, sidecar .srt/.sup
   matching) and Apply Track & Chapter Rules to All Episodes
 - Multiple titles, scenes, audio tracks, and subtitles
-- AC-3, E-AC-3, DTS/DTS-HD, TrueHD/Atmos passthrough and LPCM/AC-3/E-AC-3
-  encoding (DTS/DTS-HD are passthrough-only; synthetic DTS encoding was
-  removed in v0.4.2; hardware validation pending for several formats)
+- AC-3, DTS/DTS-HD, TrueHD/Atmos + generated AC-3 core, and Blu-ray-compliant
+  DD+ (E-AC-3 with an embedded AC-3 core) passthrough, plus AC-3/LPCM
+  encoding. Pure/coreless E-AC-3 (FFmpeg encodes and streaming/MKV DD+ Atmos)
+  is converted to AC-3 in Auto with a warning and rejected by Copy; DTS/DTS-HD
+  and E-AC-3 are not encode targets (synthetic DTS encoding removed in v0.4.1;
+  E-AC-3 encoding removed in v0.5.3 because FFmpeg cannot produce BD DD+ with
+  an AC-3 core)
 - PGS .sup import and SRT-to-PGS subtitle authoring with styling
 - Six menu templates and menu styling overrides
 - Disc size targeting (BD-25/BD-50/BD-100/Custom) with Smart Bitrate calculator and live ISO size/warnings
@@ -106,16 +110,21 @@ Hardware validation
 Validated on hardware: original HDMV menu/Play/Scenes pipeline on Samsung
 BD-J6300, Samsung UBD-KM85C, Sony BDP-BX37, and Panasonic DP-UB420; Setup menu
 audio/subtitle selection with placeholder streams; commercial PGS and authored
-SRT-to-PGS subtitles; real DTS 5.1 core and DTS-HD MA passthrough (Sony core
-only, its AVR lacks DTS-HD/MA); Special Features menu pages and return routing;
-background framing; TV Series navigation and GPR0 Play All back-to-back
-playback; classic template with styling overrides.
+SRT-to-PGS subtitles (1080p on Samsung/Sony/Panasonic; 720p on UBD-KM85C);
+real DTS 5.1 core, DTS-HD MA 5.1, and DTS-HD HR 96 kHz passthrough (Sony core
+only, its AVR lacks DTS-HD/MA); TrueHD/Atmos and TrueHD 7.1 with generated
+AC-3 core (Sony played AC-3 core fallback); 5.1 24-bit LPCM; Special Features
+menu pages and return routing; background framing; TV Series navigation and
+GPR0 Play All back-to-back playback; classic styling overrides; Noir 1080p,
+two-title Title List/Scenes, NVENC and x264 control, TV-range filter bypass,
+and full-range 10-bit → TV BT.709 normalization on UBD-KM85C/Sony/Panasonic;
+Cinema template/Setup on UBD-KM85C.
 
-Pending hardware validation (BD-RW planned): non-classic menu
-templates/branding, 720p authored PGS sanity, TrueHD/Atmos + AC-3 core,
-E-AC-3, DTS-HD HR, multichannel LPCM, and GPU-encoded (NVENC/QSV/VA-API)
-Blu-ray playback on Samsung/Sony/Panasonic players. Local NVENC encode smoke
-passed.
+Pending hardware validation: Samsung BD-J6300 for the v0.5.2 three-disc kit;
+QSV/VA-API playback; Minimal/Ocean/Forest templates; v0.5.3 pure E-AC-3 → AC-3
+compatibility retest on Samsung UBD-KM85C; and core+extension Blu-ray DD+
+passthrough. Local NVENC/VA-API smokes passed (QSV was unavailable on the build
+machine).
 
 License
 -------
