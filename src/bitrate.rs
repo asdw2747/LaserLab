@@ -467,7 +467,8 @@ mod tests {
             bit_rate,
             language: Some("eng".to_string()),
             title: None,
-            eac3_has_ac3_core: false,
+            eac3_core_kbps: None,
+            has_ac3_core: false,
         }
     }
 
@@ -483,6 +484,7 @@ mod tests {
             bitrate: None,
             mode: AudioMode::Encode,
             codec: AudioCodec::Lpcm,
+            coreless_eac3_policy: Default::default(),
         });
         let project = Project {
             name: "Budget".to_string(),
@@ -655,6 +657,7 @@ mod tests {
                 bitrate: Some(bitrate),
                 mode: AudioMode::Encode,
                 codec: AudioCodec::Ac3,
+                coreless_eac3_policy: Default::default(),
             }
         }
 
@@ -730,6 +733,7 @@ mod tests {
             bitrate: Some(640_000),
             mode: AudioMode::Encode,
             codec: AudioCodec::Ac3,
+            coreless_eac3_policy: Default::default(),
         });
         let mut bonus = TitleConfig::new("Behind the Scenes", "bonus.mp4");
         bonus.kind = ClipKind::SpecialFeature;
@@ -739,6 +743,7 @@ mod tests {
             bitrate: Some(192_000),
             mode: AudioMode::Encode,
             codec: AudioCodec::Ac3,
+            coreless_eac3_policy: Default::default(),
         });
         let project = Project {
             name: "Feature + bonus".to_string(),
@@ -765,5 +770,71 @@ mod tests {
             calculate_smart_bitrate_from_budgets(DiscSize::Bd25, &[budget(7200.0, 640_000)])
                 .unwrap();
         assert!(estimate.video_bitrate < feature_only.video_bitrate);
+    }
+
+    #[test]
+    fn coreless_eac3_dual_fallback_adds_companion_ac3_to_budget() {
+        use crate::project::{
+            AudioCodec, AudioMode, AudioTrackConfig, DiscMode, Eac3CompatMode, Project,
+            SetupMenuMode, TitleConfig,
+        };
+        fn eac3_stream(channels: u32, bit_rate: Option<u64>) -> crate::media::AudioStreamInfo {
+            let mut stream = test_stream("eac3", channels, bit_rate);
+            stream.eac3_core_kbps = Some(0);
+            stream.has_ac3_core = false;
+            stream
+        }
+        fn project_with_policy(policy: Eac3CompatMode) -> Project {
+            let mut title = TitleConfig::new("Coreless", "coreless.mkv");
+            let mut cfg = AudioTrackConfig::new(0, "eng", None);
+            cfg.mode = AudioMode::Auto;
+            cfg.codec = AudioCodec::Auto;
+            cfg.coreless_eac3_policy = policy;
+            title.audio.push(cfg);
+            Project {
+                name: "Coreless EAC3".to_string(),
+                output: "/tmp/out".into(),
+                menu: Default::default(),
+                encoding: Default::default(),
+                disc_mode: DiscMode::Movie,
+                series: None,
+                special_features: false,
+                setup_menu: SetupMenuMode::Auto,
+                titles: vec![title],
+            }
+        }
+
+        // 5.1 coreless EAC-3 640k + generated AC-3 640k = 1.28 Mbps.
+        let dual = project_with_policy(Eac3CompatMode::DualAc3Fallback);
+        let infos = vec![Some(test_info(7200.0, vec![eac3_stream(6, Some(640_000))]))];
+        let budgets = project_budgets(&dual, &infos).unwrap();
+        assert_eq!(budgets[0].audio_bps, 1_280_000);
+        assert_eq!(budgets[0].audio_tracks, 2);
+        let estimate = calculate_smart_bitrate(&dual, &infos).unwrap();
+        assert_eq!(estimate.peak_audio_bps, 1_280_000);
+        assert_eq!(estimate.audio_track_count, 2);
+
+        // Stereo coreless EAC-3 192k + generated stereo AC-3 384k = 576k.
+        let infos_stereo = vec![Some(test_info(7200.0, vec![eac3_stream(2, Some(192_000))]))];
+        let stereo = project_budgets(&dual, &infos_stereo).unwrap();
+        assert_eq!(stereo[0].audio_bps, 576_000);
+        assert_eq!(stereo[0].audio_tracks, 2);
+
+        // Keep-only counts only the untouched EAC-3 bitrate.
+        let keep = project_with_policy(Eac3CompatMode::KeepEac3Only);
+        let keep_budget = project_budgets(&keep, &infos).unwrap();
+        assert_eq!(keep_budget[0].audio_bps, 640_000);
+        assert_eq!(keep_budget[0].audio_tracks, 1);
+
+        // Transcode-only counts only the generated AC-3 compatibility track.
+        let transcode = project_with_policy(Eac3CompatMode::TranscodeAc3);
+        let transcode_budget = project_budgets(&transcode, &infos).unwrap();
+        assert_eq!(transcode_budget[0].audio_bps, 640_000);
+        assert_eq!(transcode_budget[0].audio_tracks, 1);
+
+        // Mono mapping: 192 kbps companion AC-3.
+        let infos_mono = vec![Some(test_info(7200.0, vec![eac3_stream(1, Some(96_000))]))];
+        let mono = project_budgets(&dual, &infos_mono).unwrap();
+        assert_eq!(mono[0].audio_bps, 96_000 + 192_000);
     }
 }

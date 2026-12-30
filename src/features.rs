@@ -5,7 +5,9 @@
 
 use anyhow::{Result, bail};
 
+use crate::audio::{ResolvedAudio, resolve_title_audio};
 use crate::hdmv::{self, jump_title, play_pl, play_pl_mark};
+use crate::media::MediaInfo;
 use crate::project::{
     AudioCodec, ClipKind, MAX_SPECIAL_FEATURES, Project, SetupMenuMode, TitleConfig, normalize_lang,
 };
@@ -162,31 +164,65 @@ fn audio_rule_description(title: &TitleConfig, index: usize) -> String {
     }
 }
 
-/// Audio choices shown on the Setup screen, indexed by HDMV stream number.
-pub fn setup_audio_options(project: &Project) -> Vec<SetupOption> {
+fn plan_for_title<'a>(
+    plans: &'a [Option<&'a [ResolvedAudio]>],
+    title_index: usize,
+) -> Option<&'a [ResolvedAudio]> {
+    plans.get(title_index).and_then(|plan| *plan)
+}
+
+fn effective_audio_tracks_with_plan(title: &TitleConfig, plan: Option<&[ResolvedAudio]>) -> usize {
+    match plan {
+        Some(streams) if !streams.is_empty() => streams.len(),
+        _ => effective_audio_tracks(title),
+    }
+}
+
+fn language_from_bytes(lang: [u8; 3]) -> String {
+    let code = std::str::from_utf8(&lang).unwrap_or("und");
+    language_display(code)
+}
+
+/// Audio choices shown on the Setup screen, indexed by HDMV stream number,
+/// using the expanded resolved stream plans where available.
+pub fn setup_audio_options_with_plans(
+    project: &Project,
+    plans: &[Option<&[ResolvedAudio]>],
+) -> Vec<SetupOption> {
     let features = feature_indices(project);
     let max_audio = features
         .iter()
-        .map(|&i| effective_audio_tracks(&project.titles[i]))
+        .map(|&i| effective_audio_tracks_with_plan(&project.titles[i], plan_for_title(plans, i)))
         .max()
         .unwrap_or(1)
         .clamp(1, 8);
     (0..max_audio)
         .map(|k| {
-            let reference = features
+            let resolved = features
                 .iter()
-                .map(|&i| &project.titles[i])
-                .find(|title| !title.audio.is_empty() && k < title.audio.len());
-            let label = if let Some(title) = reference {
-                let track = &title.audio[k];
+                .find_map(|&i| plan_for_title(plans, i).and_then(|streams| streams.get(k)));
+            let label = if let Some(stream) = resolved {
                 format!(
-                    "Audio {} · {} · {}",
-                    k + 1,
-                    language_display(&track.language),
-                    audio_rule_description(title, k)
+                    "{} — {}",
+                    language_from_bytes(stream.language),
+                    stream.stream_label()
                 )
             } else {
-                format!("Audio {} · Source default", k + 1)
+                let reference = features
+                    .iter()
+                    .map(|&i| &project.titles[i])
+                    .find(|title| !title.audio.is_empty() && k < title.audio.len());
+                if let Some(title) = reference {
+                    let track = &title.audio[k];
+                    format!(
+                        "Audio {} · {} · {}",
+                        k + 1,
+                        language_display(&track.language),
+                        audio_rule_description(title, k)
+                    )
+                } else {
+                    format!("Audio {} · Source default", k + 1)
+                }
             };
             SetupOption {
                 stream: (k + 1) as u8,
@@ -194,6 +230,44 @@ pub fn setup_audio_options(project: &Project) -> Vec<SetupOption> {
             }
         })
         .collect()
+}
+
+/// Audio choices shown on the Setup screen using config-only fallback data.
+/// `setup_audio_options_with_plans` (build) and
+/// `setup_audio_options_with_media` (GUI) include expanded stream labels.
+pub fn setup_audio_options(project: &Project) -> Vec<SetupOption> {
+    let plans: Vec<Option<&[ResolvedAudio]>> = vec![None; project.titles.len()];
+    setup_audio_options_with_plans(project, &plans)
+}
+
+/// Resolve every title's expanded Blu-ray audio stream list when its source
+/// has been probed. Pending/invalid titles produce `None` so callers can fall
+/// back to config-only counts until probing/validation completes.
+pub fn resolve_audio_plans_for_media(
+    project: &Project,
+    media_infos: &[Option<MediaInfo>],
+) -> Vec<Option<Vec<ResolvedAudio>>> {
+    let default_bitrate = project.encoding.audio_bitrate.unwrap_or(192_000);
+    project
+        .titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let info = media_infos.get(i).and_then(|info| info.as_ref())?;
+            resolve_title_audio(title, info, default_bitrate).ok()
+        })
+        .collect()
+}
+
+/// Convenience wrapper for GUI previews: resolve fresh plans from the current
+/// `GuiState::media_infos` and return Setup audio options for expanded streams.
+pub fn setup_audio_options_with_media(
+    project: &Project,
+    media_infos: &[Option<MediaInfo>],
+) -> Vec<SetupOption> {
+    let plans = resolve_audio_plans_for_media(project, media_infos);
+    let refs: Vec<Option<&[ResolvedAudio]>> = plans.iter().map(|plan| plan.as_deref()).collect();
+    setup_audio_options_with_plans(project, &refs)
 }
 
 /// Subtitle choices shown on the Setup screen: first `Subtitles Off` (stream
@@ -239,8 +313,9 @@ pub fn setup_subtitle_options(project: &Project) -> Vec<SetupOption> {
     options
 }
 
-/// Resolve the disc-level setup-menu policy.
-pub fn setup_menu_active(project: &Project) -> bool {
+/// Resolve the disc-level setup-menu policy using expanded resolved audio
+/// stream plans where available.
+pub fn setup_menu_active_with_plans(project: &Project, plans: &[Option<&[ResolvedAudio]>]) -> bool {
     match project.setup_menu {
         SetupMenuMode::Off => false,
         SetupMenuMode::On => true,
@@ -248,10 +323,24 @@ pub fn setup_menu_active(project: &Project) -> bool {
             let features = feature_indices(project);
             features.iter().any(|&i| {
                 let title = &project.titles[i];
-                effective_audio_tracks(title) > 1 || !title.subtitles.is_empty()
+                effective_audio_tracks_with_plan(title, plan_for_title(plans, i)) > 1
+                    || !title.subtitles.is_empty()
             })
         }
     }
+}
+
+/// Config-only fallback for `setup_menu_active_with_plans`.
+pub fn setup_menu_active(project: &Project) -> bool {
+    let plans: Vec<Option<&[ResolvedAudio]>> = vec![None; project.titles.len()];
+    setup_menu_active_with_plans(project, &plans)
+}
+
+/// GUI/preview wrapper that resolves expanded stream plans from probed media.
+pub fn setup_menu_active_with_media(project: &Project, media_infos: &[Option<MediaInfo>]) -> bool {
+    let plans = resolve_audio_plans_for_media(project, media_infos);
+    let refs: Vec<Option<&[ResolvedAudio]>> = plans.iter().map(|plan| plan.as_deref()).collect();
+    setup_menu_active_with_plans(project, &refs)
 }
 
 pub fn setup_audio_button_commands(stream: u8, setup_title: u16) -> Vec<[u8; 12]> {
@@ -587,5 +676,83 @@ mod tests {
             [0x51, 0xC0, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0]
         );
         assert_eq!(setup_back_commands(7), vec![jump_title(7)]);
+    }
+
+    fn coreless_eac3_info() -> MediaInfo {
+        MediaInfo {
+            duration: 60.0,
+            width: 1920,
+            height: 1080,
+            fps: Some((24000, 1001)),
+            avg_frame_rate: Some((24000, 1001)),
+            sample_aspect_ratio: Some("1:1".to_string()),
+            field_order: Some("progressive".to_string()),
+            has_audio: true,
+            audio_streams: vec![crate::media::AudioStreamInfo {
+                codec: "eac3".to_string(),
+                profile: Some("Dolby Digital Plus + Dolby Atmos".to_string()),
+                channels: 6,
+                channel_layout: Some("5.1".to_string()),
+                sample_rate: Some(48_000),
+                bit_depth: None,
+                bit_rate: Some(640_000),
+                language: Some("eng".to_string()),
+                title: None,
+                eac3_core_kbps: Some(0),
+                has_ac3_core: false,
+            }],
+            pix_fmt: "yuv420p".to_string(),
+            color_range: Some("tv".to_string()),
+            color_primaries: Some("bt709".to_string()),
+            color_transfer: Some("bt709".to_string()),
+            color_space: Some("bt709".to_string()),
+            bits_per_raw_sample: None,
+        }
+    }
+
+    #[test]
+    fn setup_options_reflect_expanded_coreless_eac3_streams_and_labels() {
+        use crate::project::Eac3CompatMode;
+
+        let mut project = base_project();
+        let info = coreless_eac3_info();
+        let infos = vec![Some(info.clone())];
+        let plans = resolve_audio_plans_for_media(&project, &infos);
+        let refs: Vec<Option<&[ResolvedAudio]>> =
+            plans.iter().map(|plan| plan.as_deref()).collect();
+
+        // One configured coreless E-AC-3 rule expands to AC-3 compat + E-AC-3,
+        // so Auto setup becomes active and exposes both streams/labels.
+        assert!(setup_menu_active_with_plans(&project, &refs));
+        assert!(setup_menu_active_with_media(&project, &infos));
+        let options = setup_audio_options_with_plans(&project, &refs);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].stream, 1);
+        assert_eq!(options[0].label, "English — AC-3 5.1 (Compat)");
+        assert_eq!(options[1].stream, 2);
+        assert_eq!(options[1].label, "English — E-AC-3 5.1");
+        let media_options = setup_audio_options_with_media(&project, &infos);
+        assert_eq!(media_options, options);
+
+        // Keep-only: one E-AC-3 stream, no Auto Setup unless something else
+        // triggers it; label stays E-AC-3.
+        project.titles[0].audio[0].coreless_eac3_policy = Eac3CompatMode::KeepEac3Only;
+        let plans = resolve_audio_plans_for_media(&project, &infos);
+        let refs: Vec<Option<&[ResolvedAudio]>> =
+            plans.iter().map(|plan| plan.as_deref()).collect();
+        assert!(!setup_menu_active_with_plans(&project, &refs));
+        let options = setup_audio_options_with_plans(&project, &refs);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "English — E-AC-3 5.1");
+
+        // Transcode-only: one AC-3 compatibility stream.
+        project.titles[0].audio[0].coreless_eac3_policy = Eac3CompatMode::TranscodeAc3;
+        let plans = resolve_audio_plans_for_media(&project, &infos);
+        let refs: Vec<Option<&[ResolvedAudio]>> =
+            plans.iter().map(|plan| plan.as_deref()).collect();
+        assert!(!setup_menu_active_with_plans(&project, &refs));
+        let options = setup_audio_options_with_plans(&project, &refs);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "English — AC-3 5.1 (Compat)");
     }
 }

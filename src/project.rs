@@ -579,6 +579,53 @@ impl AudioCodec {
     }
 }
 
+/// Policy for coreless E-AC-3 sources (E-AC-3 without an embedded AC-3 core,
+/// i.e. `core 0Kbps`). Only applied when the source is E-AC-3 and coreless;
+/// compliant Blu-ray DD+ with a core always passes through untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub enum Eac3CompatMode {
+    /// Generate an AC-3 compatibility track first (Track 1, `0x81`) and keep
+    /// the untouched E-AC-3 stream second (Track 2, `0x84`).
+    #[default]
+    #[serde(rename = "dual_ac3_fallback")]
+    DualAc3Fallback,
+    /// Pass through only the untouched coreless E-AC-3 stream. Strict players
+    /// may output silence; the UI/build warns about this.
+    #[serde(rename = "keep_eac3_only")]
+    KeepEac3Only,
+    /// Transcode the coreless E-AC-3 into a single AC-3 compatibility track.
+    #[serde(rename = "transcode_ac3")]
+    TranscodeAc3,
+}
+
+impl Eac3CompatMode {
+    pub const ALL: [Self; 3] = [
+        Self::DualAc3Fallback,
+        Self::KeepEac3Only,
+        Self::TranscodeAc3,
+    ];
+
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::DualAc3Fallback)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DualAc3Fallback => "dual_ac3_fallback",
+            Self::KeepEac3Only => "keep_eac3_only",
+            Self::TranscodeAc3 => "transcode_ac3",
+        }
+    }
+
+    pub fn ui_label(self) -> &'static str {
+        match self {
+            Self::DualAc3Fallback => "Auto Fallback (AC-3 + E-AC-3)",
+            Self::KeepEac3Only => "Keep E-AC-3 Only",
+            Self::TranscodeAc3 => "AC-3 Only",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AudioTrackConfig {
     #[serde(default)]
@@ -591,6 +638,10 @@ pub struct AudioTrackConfig {
     pub mode: AudioMode,
     #[serde(default)]
     pub codec: AudioCodec,
+    /// Policy for coreless E-AC-3 sources. Defaults to `dual_ac3_fallback`
+    /// and is omitted when saving so legacy project files keep their shape.
+    #[serde(default, skip_serializing_if = "Eac3CompatMode::is_default")]
+    pub coreless_eac3_policy: Eac3CompatMode,
 }
 
 impl AudioTrackConfig {
@@ -601,6 +652,7 @@ impl AudioTrackConfig {
             bitrate,
             mode: AudioMode::Auto,
             codec: AudioCodec::Auto,
+            coreless_eac3_policy: Eac3CompatMode::default(),
         }
     }
 }
@@ -1298,7 +1350,15 @@ impl Project {
             }
             if track.mode == AudioMode::Encode && track.codec == AudioCodec::Eac3 {
                 bail!(
-                    "title {label:?} audio track {}: E-AC-3 encoding is not supported for Blu-ray; Dolby Digital Plus needs an embedded AC-3 core and FFmpeg only produces pure E-AC-3. Use AC-3 or LPCM (pure E-AC-3 sources convert to AC-3 in Auto)",
+                    "title {label:?} audio track {}: E-AC-3 encoding is not supported for Blu-ray; Dolby Digital Plus needs an embedded AC-3 core and FFmpeg only produces pure E-AC-3. Use AC-3 or LPCM (coreless E-AC-3 sources use coreless_eac3_policy in Auto/Copy)",
+                    i + 1
+                );
+            }
+            if track.mode == AudioMode::Copy
+                && track.coreless_eac3_policy == Eac3CompatMode::TranscodeAc3
+            {
+                bail!(
+                    "title {label:?} audio track {}: mode = \"copy\" cannot be combined with coreless_eac3_policy = \"transcode_ac3\"; use dual_ac3_fallback or keep_eac3_only with Copy, or use Auto/Convert for AC-3-only output",
                     i + 1
                 );
             }
@@ -1535,6 +1595,85 @@ mod tests {
         track.codec = AudioCodec::Eac3;
         copy.titles[0].audio.push(track);
         copy.validate_for_build(&[12.0]).unwrap();
+    }
+
+    #[test]
+    fn coreless_eac3_policy_defaults_and_serializes_with_approved_names() {
+        let default = Eac3CompatMode::default();
+        assert_eq!(default, Eac3CompatMode::DualAc3Fallback);
+        assert_eq!(
+            serde_json::to_string(&default).unwrap(),
+            "\"dual_ac3_fallback\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Eac3CompatMode::KeepEac3Only).unwrap(),
+            "\"keep_eac3_only\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Eac3CompatMode::TranscodeAc3).unwrap(),
+            "\"transcode_ac3\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Eac3CompatMode>("\"dual_ac3_fallback\"").unwrap(),
+            Eac3CompatMode::DualAc3Fallback
+        );
+        assert_eq!(
+            serde_json::from_str::<Eac3CompatMode>("\"keep_eac3_only\"").unwrap(),
+            Eac3CompatMode::KeepEac3Only
+        );
+        assert_eq!(
+            serde_json::from_str::<Eac3CompatMode>("\"transcode_ac3\"").unwrap(),
+            Eac3CompatMode::TranscodeAc3
+        );
+
+        // Legacy projects without the key load with the default policy, and
+        // the default is omitted when serializing.
+        let mut track = AudioTrackConfig::new(0, "eng", None);
+        let value = serde_json::to_value(&track).unwrap();
+        assert!(value.get("coreless_eac3_policy").is_none());
+        track.coreless_eac3_policy = Eac3CompatMode::KeepEac3Only;
+        let value = serde_json::to_value(&track).unwrap();
+        assert_eq!(value["coreless_eac3_policy"], "keep_eac3_only");
+
+        let legacy: AudioTrackConfig =
+            toml::from_str("source = 0\nlanguage = \"eng\"\nmode = \"auto\"\n").unwrap();
+        assert_eq!(legacy.coreless_eac3_policy, Eac3CompatMode::DualAc3Fallback);
+        let configured: AudioTrackConfig = toml::from_str(
+            "source = 0\nlanguage = \"eng\"\ncoreless_eac3_policy = \"transcode_ac3\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            configured.coreless_eac3_policy,
+            Eac3CompatMode::TranscodeAc3
+        );
+    }
+
+    #[test]
+    fn copy_mode_rejects_transcode_ac3_policy_but_allows_other_policies() {
+        for policy in [
+            Eac3CompatMode::DualAc3Fallback,
+            Eac3CompatMode::KeepEac3Only,
+        ] {
+            let mut p = project(vec![0.0]);
+            let mut track = AudioTrackConfig::new(0, "eng", None);
+            track.mode = AudioMode::Copy;
+            track.coreless_eac3_policy = policy;
+            p.titles[0].audio.push(track);
+            p.validate_for_build(&[12.0]).unwrap();
+        }
+
+        let mut p = project(vec![0.0]);
+        let mut track = AudioTrackConfig::new(0, "eng", None);
+        track.mode = AudioMode::Copy;
+        track.coreless_eac3_policy = Eac3CompatMode::TranscodeAc3;
+        p.titles[0].audio.push(track);
+        let err = p.validate_for_build(&[12.0]).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("coreless_eac3_policy = \"transcode_ac3\""),
+            "{text}"
+        );
+        assert!(text.contains("mode = \"copy\""), "{text}");
     }
 
     #[test]

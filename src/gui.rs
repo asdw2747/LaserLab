@@ -14,8 +14,8 @@ use crate::features;
 use crate::media::{self, MediaInfo};
 use crate::progress::{BuildEvent, Reporter};
 use crate::project::{
-    ClipKind, DiscMode, DiscSize, EncodingConfig, MAX_SERIES_EPISODES, MAX_SPECIAL_FEATURES,
-    MAX_TITLES, MenuConfig, MenuTemplate, Project, SeriesConfig, TitleConfig,
+    ClipKind, DiscMode, DiscSize, EncodingConfig, MAX_AUDIO_TRACKS, MAX_SERIES_EPISODES,
+    MAX_SPECIAL_FEATURES, MAX_TITLES, MenuConfig, MenuTemplate, Project, SeriesConfig, TitleConfig,
 };
 use crate::scenes;
 use crate::series;
@@ -983,7 +983,7 @@ impl GuiState {
                 }
             }
             SeriesPreviewTab::Setup => {
-                if features::setup_menu_active(&self.project) {
+                if features::setup_menu_active_with_media(&self.project, &self.media_infos) {
                     SeriesPreviewTarget::Setup
                 } else {
                     SeriesPreviewTarget::Main
@@ -1275,6 +1275,7 @@ impl GuiState {
                     .err()
                     .map(|err| format!("{err:#}"));
                 if err.is_none() {
+                    let mut expanded_streams = 0usize;
                     for (k, track) in title.audio.iter().enumerate() {
                         if info.has_audio && track.source >= info.audio_streams.len() {
                             err = Some(format!(
@@ -1295,15 +1296,50 @@ impl GuiState {
                         } else {
                             None
                         };
-                        if let Err(resolve_err) = resolve_audio_track(
+                        match resolve_audio_track(
                             track,
                             source,
                             source_index,
                             self.project.encoding.audio_bitrate.unwrap_or(192_000),
                         ) {
-                            err = Some(format!("Audio track {}: {resolve_err:#}", k + 1));
-                            break;
+                            Ok(plan) => expanded_streams += plan.streams.len(),
+                            Err(resolve_err) => {
+                                err = Some(format!("Audio track {}: {resolve_err:#}", k + 1));
+                                break;
+                            }
                         }
+                    }
+                    // The implicit default audio rule can also expand; check
+                    // its resolved count too.
+                    if err.is_none() && title.audio.is_empty() {
+                        let source = if info.has_audio {
+                            info.audio_streams.first()
+                        } else {
+                            None
+                        };
+                        let language = source
+                            .and_then(|s| s.language.as_deref())
+                            .and_then(|l| crate::project::normalize_lang(l).ok())
+                            .unwrap_or_else(|| "eng".to_string());
+                        let cfg = crate::project::AudioTrackConfig::new(0, language, None);
+                        let source_index = if info.has_audio { Some(0) } else { None };
+                        match resolve_audio_track(
+                            &cfg,
+                            source,
+                            source_index,
+                            self.project.encoding.audio_bitrate.unwrap_or(192_000),
+                        ) {
+                            Ok(plan) => expanded_streams += plan.streams.len(),
+                            Err(resolve_err) => {
+                                err = Some(format!("Default audio track: {resolve_err:#}"));
+                            }
+                        }
+                    }
+                    if err.is_none() && expanded_streams > MAX_AUDIO_TRACKS {
+                        err = Some(format!(
+                            "expands to {} Blu-ray audio streams; at most {MAX_AUDIO_TRACKS} are supported. Use coreless_eac3_policy = \"transcode_ac3\" or \"keep_eac3_only\" / fewer audio tracks.",
+                            expanded_streams
+                        ));
                     }
                 }
                 if let Some(err) = err {
@@ -1384,7 +1420,12 @@ impl GuiState {
             return;
         }
         self.preview_series = None;
-        let result = render_previews(&self.project, self.selected(), self.scene_thumbs.as_ref());
+        let result = render_previews(
+            &self.project,
+            self.selected(),
+            self.scene_thumbs.as_ref(),
+            &self.media_infos,
+        );
         match result {
             Ok((main_image, scenes_image, titles_image)) => {
                 self.preview_main = Some(ctx.load_texture(
@@ -1429,21 +1470,22 @@ impl GuiState {
         } else {
             None
         };
-        self.preview_setup = if features::setup_menu_active(&self.project) {
-            match render_setup_preview(&self.project) {
-                Ok(image) => Some(ctx.load_texture(
-                    "preview-setup",
-                    color_image(image),
-                    egui::TextureOptions::LINEAR,
-                )),
-                Err(err) => {
-                    self.status = format!("Preview failed: {err:#}");
-                    None
+        self.preview_setup =
+            if features::setup_menu_active_with_media(&self.project, &self.media_infos) {
+                match render_setup_preview(&self.project, &self.media_infos) {
+                    Ok(image) => Some(ctx.load_texture(
+                        "preview-setup",
+                        color_image(image),
+                        egui::TextureOptions::LINEAR,
+                    )),
+                    Err(err) => {
+                        self.status = format!("Preview failed: {err:#}");
+                        None
+                    }
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
     }
 
     pub(crate) fn schedule_preview_refresh(&mut self, ctx: &egui::Context) {

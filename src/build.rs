@@ -43,6 +43,7 @@ pub struct BuildOptions {
 }
 
 struct TitleRun {
+    audio_resolved: Vec<ResolvedAudio>,
     audio_attrs: Vec<AudioAttr>,
     pg_langs: Vec<[u8; 3]>,
     movie_clip: PathBuf,
@@ -326,6 +327,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             movie_marks.len()
         ));
         title_runs.push(TitleRun {
+            audio_resolved,
             audio_attrs,
             pg_langs,
             movie_clip,
@@ -385,7 +387,11 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     } else {
         0
     };
-    let setup_active = features::setup_menu_active(project);
+    let resolved_audio_plans: Vec<Option<&[ResolvedAudio]>> = title_runs
+        .iter()
+        .map(|run| Some(run.audio_resolved.as_slice()))
+        .collect();
+    let setup_active = features::setup_menu_active_with_plans(project, &resolved_audio_plans);
     let ids = features::allocate_movie_menu_ids(feature_count, special_count, setup_active)?;
     let has_titles = feature_count > 1;
     let special_pages = features::special_feature_pages(project);
@@ -737,7 +743,8 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     // Audio & Subtitles setup menu (SetStream buttons).
     if let Some(setup_id) = ids.setup_menu {
         reporter.check_cancel()?;
-        let audio_options = features::setup_audio_options(project);
+        let audio_options =
+            features::setup_audio_options_with_plans(project, &resolved_audio_plans);
         let subtitle_options = features::setup_subtitle_options(project);
         let geometry = menu::setup_menu_geometry(audio_options.len(), subtitle_options.len());
         let mut buttons = Vec::with_capacity(geometry.buttons.len());
@@ -964,7 +971,11 @@ fn build_series(
     } else {
         0
     };
-    let setup_active = features::setup_menu_active(project);
+    let resolved_audio_plans: Vec<Option<&[ResolvedAudio]>> = title_runs
+        .iter()
+        .map(|run| Some(run.audio_resolved.as_slice()))
+        .collect();
+    let setup_active = features::setup_menu_active_with_plans(project, &resolved_audio_plans);
     let per_page = series.episodes_per_page;
     let page_count = menu::page_count(n, per_page);
     let submenus = series.episode_submenus;
@@ -1366,7 +1377,8 @@ fn build_series(
     // Audio & Subtitles setup menu (SetStream buttons).
     if let Some(setup_id) = ids.setup_menu {
         reporter.check_cancel()?;
-        let audio_options = features::setup_audio_options(project);
+        let audio_options =
+            features::setup_audio_options_with_plans(project, &resolved_audio_plans);
         let subtitle_options = features::setup_subtitle_options(project);
         let geometry = menu::setup_menu_geometry(audio_options.len(), subtitle_options.len());
         let mut buttons = Vec::with_capacity(geometry.buttons.len());
@@ -2444,8 +2456,8 @@ fn movie_cache_key(
         .with_context(|| format!("could not stat {}", title.video.display()))?;
     let modified = modified_nanos(&metadata);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // Bump when encoder or mux parameters change.
-    const CACHE_VERSION: u32 = 17;
+    // Bump when encoder, mux, or audio meta parameters change.
+    const CACHE_VERSION: u32 = 18;
     CACHE_VERSION.hash(&mut hasher);
     encoder.id().hash(&mut hasher);
     (filter_plan as u8).hash(&mut hasher);
@@ -2471,6 +2483,10 @@ fn movie_cache_key(
         track.channels.hash(&mut hasher);
         track.sample_rate.hash(&mut hasher);
         track.bit_depth.hash(&mut hasher);
+        track
+            .coreless_eac3_policy
+            .map(|policy| policy.as_str())
+            .hash(&mut hasher);
         match track.action {
             crate::audio::AudioAction::Copy => 0u8.hash(&mut hasher),
             crate::audio::AudioAction::Encode { codec, bitrate } => {
@@ -2718,6 +2734,78 @@ mod tests {
         )
         .unwrap();
         assert_ne!(key2, bypass_key);
+    }
+
+    #[test]
+    fn movie_cache_key_includes_coreless_eac3_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("video.mkv");
+        touch(&video, "video");
+        let title = crate::project::TitleConfig::new("Test", &video);
+        let project = Project {
+            name: "Cache Policy Test".to_string(),
+            output: dir.path().join("out"),
+            menu: crate::project::MenuConfig::default(),
+            encoding: crate::project::EncodingConfig::default(),
+            disc_mode: DiscMode::Movie,
+            series: None,
+            special_features: false,
+            setup_menu: crate::project::SetupMenuMode::Auto,
+            titles: vec![title.clone()],
+        };
+        let info = MediaInfo {
+            duration: 2.0,
+            width: 1280,
+            height: 720,
+            fps: Some((24000, 1001)),
+            avg_frame_rate: Some((24000, 1001)),
+            sample_aspect_ratio: Some("1:1".to_string()),
+            field_order: Some("progressive".to_string()),
+            has_audio: true,
+            audio_streams: Vec::new(),
+            pix_fmt: "yuv420p".to_string(),
+            color_range: Some("tv".to_string()),
+            color_primaries: Some("bt709".to_string()),
+            color_transfer: Some("bt709".to_string()),
+            color_space: Some("bt709".to_string()),
+            bits_per_raw_sample: None,
+        };
+        let stream = |policy| crate::audio::ResolvedAudio {
+            source: Some(0),
+            source_codec: Some("eac3".to_string()),
+            language: *b"eng",
+            action: crate::audio::AudioAction::Copy,
+            coding: crate::hdmv::CODING_EAC3,
+            channels: 6,
+            sample_rate: 48_000,
+            bit_depth: None,
+            coreless_eac3_policy: policy,
+            warning: None,
+            description: String::new(),
+        };
+        let key_for = |tracks: &[crate::audio::ResolvedAudio]| {
+            movie_cache_key(
+                &project,
+                &title,
+                &info,
+                (24000, 1001),
+                tracks,
+                &[],
+                EncoderBackend::X264,
+                FilterPlan::Full,
+            )
+            .unwrap()
+        };
+        let dual = key_for(&[stream(Some(
+            crate::project::Eac3CompatMode::DualAc3Fallback,
+        ))]);
+        let keep = key_for(&[stream(Some(crate::project::Eac3CompatMode::KeepEac3Only))]);
+        let transcode = key_for(&[stream(Some(crate::project::Eac3CompatMode::TranscodeAc3))]);
+        let none = key_for(&[stream(None)]);
+        assert_ne!(dual, keep);
+        assert_ne!(dual, transcode);
+        assert_ne!(dual, none);
+        assert_ne!(keep, transcode);
     }
 
     fn setup_commit_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {

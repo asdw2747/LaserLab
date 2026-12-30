@@ -8,9 +8,9 @@ use crate::features;
 use crate::gui::GuiState;
 use crate::pgs::{self, SubtitlePosition};
 use crate::project::{
-    AudioCodec, AudioMode, AudioTrackConfig, ClipKind, DiscMode, DiscSize, MAX_AUDIO_TRACKS,
-    MAX_SUBTITLE_TRACKS, MenuTemplate, OutputResolution, SetupMenuMode, SubtitleTrackConfig,
-    VideoEncoderMode,
+    AudioCodec, AudioMode, AudioTrackConfig, ClipKind, DiscMode, DiscSize, Eac3CompatMode,
+    MAX_AUDIO_TRACKS, MAX_SUBTITLE_TRACKS, MenuTemplate, OutputResolution, SetupMenuMode,
+    SubtitleTrackConfig, VideoEncoderMode,
 };
 use crate::template;
 use crate::ui::preview::SeriesPreviewTab;
@@ -337,7 +337,7 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             if title.audio.is_empty() {
                 widgets::hint(
                     ui,
-                    "No explicit audio tracks. Auto uses the first source track: copies compatible AC-3, DTS/DTS-HD, TrueHD or Blu-ray DD+ with an AC-3 core; converts FLAC/PCM to LPCM, pure E-AC-3 to AC-3, or lossy sources to multichannel AC-3.",
+                    "No explicit audio tracks. Auto uses the first source track: copies AC-3, DTS/DTS-HD, TrueHD or Blu-ray DD+ with an AC-3 core; coreless E-AC-3 follows the Coreless E-AC-3 policy (default: AC-3 compat + untouched E-AC-3); FLAC/PCM becomes LPCM and other lossy sources become multichannel AC-3.",
                 );
             }
             let mut remove_audio: Option<usize> = None;
@@ -481,11 +481,75 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             );
                         });
                     }
+                    if let Some(info) = source {
+                        if info.codec.eq_ignore_ascii_case("eac3") {
+                            if !info.has_ac3_core {
+                                let core = info.eac3_core_kbps.unwrap_or(0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Coreless E-AC-3 detected (core {core}Kbps) — strict players such as Samsung UBD-KM85C may output silence."
+                                    ))
+                                    .size(10.5)
+                                    .color(theme::WARNING),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Coreless E-AC-3")
+                                            .size(11.0)
+                                            .color(theme::MUTED),
+                                    );
+                                    egui::ComboBox::from_id_salt(("coreless-eac3-policy", idx, k))
+                                        .width(210.0)
+                                        .selected_text(track.coreless_eac3_policy.ui_label())
+                                        .show_ui(ui, |ui| {
+                                            for policy in Eac3CompatMode::ALL {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut track.coreless_eac3_policy,
+                                                        policy,
+                                                        policy.ui_label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+                                if track.mode == AudioMode::Encode {
+                                    widgets::hint(
+                                        ui,
+                                        "Convert mode uses the selected codec; the coreless E-AC-3 policy applies to Auto/Copy passthrough.",
+                                    );
+                                }
+                            } else if let Some(core) = info.eac3_core_kbps {
+                                widgets::hint(
+                                    ui,
+                                    &format!(
+                                        "Blu-ray DD+ with an embedded AC-3 core (core {core}Kbps) — passes through untouched."
+                                    ),
+                                );
+                            } else {
+                                widgets::hint(
+                                    ui,
+                                    "Blu-ray DD+ with an embedded AC-3 core — passes through untouched.",
+                                );
+                            }
+                        }
+                    }
                     match resolved {
                         Ok(resolved) => {
                             widgets::hint(ui, &resolved.description);
                             if let Some(warning) = resolved.warning {
                                 ui.label(RichText::new(warning).size(10.5).color(theme::WARNING));
+                            }
+                            if resolved.streams.len() > 1 {
+                                for (si, stream) in resolved.streams.iter().enumerate() {
+                                    widgets::hint(
+                                        ui,
+                                        &format!("Track {}: {}", si + 1, stream.description),
+                                    );
+                                }
                             }
                         }
                         Err(err) => {
@@ -763,6 +827,12 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let building = state.building;
     let mut changed = false;
     let mut background_changed = false;
+    let setup_audio_plans =
+        features::resolve_audio_plans_for_media(&state.project, &state.media_infos);
+    let setup_plan_refs: Vec<Option<&[crate::audio::ResolvedAudio]>> = setup_audio_plans
+        .iter()
+        .map(|plan| plan.as_deref())
+        .collect();
 
     {
         let project = &mut state.project;
@@ -989,8 +1059,9 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         }
                     });
             });
-            let setup_active = features::setup_menu_active(project);
-            let audio_options = features::setup_audio_options(project).len();
+            let setup_active = features::setup_menu_active_with_plans(project, &setup_plan_refs);
+            let audio_options =
+                features::setup_audio_options_with_plans(project, &setup_plan_refs).len();
             let subtitle_tracks = features::setup_subtitle_options(project)
                 .len()
                 .saturating_sub(1);

@@ -638,6 +638,7 @@ mod tests {
             bitrate: Some(448_000),
             mode: AudioMode::Encode,
             codec: AudioCodec::Ac3,
+            coreless_eac3_policy: Default::default(),
         });
         let mut sub1 = SubtitleTrackConfig::new("ep1.srt", "eng");
         sub1.font_size = Some(60);
@@ -892,6 +893,7 @@ mod tests {
             bitrate: Some(448_000),
             mode: AudioMode::Encode,
             codec: AudioCodec::Ac3,
+            coreless_eac3_policy: Default::default(),
         });
         ep1.chapters = vec![0.0, 60.0];
         let mut ep2 = TitleConfig::new("Second", "two.mkv");

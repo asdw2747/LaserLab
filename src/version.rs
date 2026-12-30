@@ -4,7 +4,7 @@
 //! roadmap of 0.x hero codenames that leads up to `"Trixie"` for the planned
 //! 1.0.0 release, followed by the planned 2.x villain codename arc starting
 //! with `"Starlight"`. The 0.4.0–0.4.3 releases are `"Rarity"` and the
-//! 0.5.0–0.5.3 releases are `"Rainbow"`.
+//! 0.5.0–0.5.4 releases are `"Rainbow"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
@@ -13,10 +13,10 @@ pub const RELEASE_CODENAME: &str = "Rainbow";
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.5.3`).
+/// Cargo package version without a leading `v` (e.g. `0.5.4`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.5.3 "Rainbow"`.
+/// Display form used by the CLI, GUI toolbar and docs: `v0.5.4 "Rainbow"`.
 pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Rainbow\"");
 
 /// Full product version line used by `laserlab --version`.
@@ -66,10 +66,10 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
-        version: "0.5.0–0.5.3",
+        version: "0.5.0–0.5.4",
         codename: "Rainbow",
         title: "Hardware Encoding, Smart Filter Bypass & Compliance Hardening",
-        summary: "NVENC, QSV, and VA-API hardware H.264 Blu-ray encoding with strict closed-GOP/VBV/Level 4.1 DPB flags, automatic x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.1 compliance fixes, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, plus v0.5.3 E-AC-3 compatibility guard (pure/coreless DD+ converted to AC-3, encoding rejected).",
+        summary: "NVENC, QSV, and VA-API hardware H.264 Blu-ray encoding with strict closed-GOP/VBV/Level 4.1 DPB flags, automatic x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.1 compliance fixes, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, v0.5.3 E-AC-3 compatibility guard, and v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep E-AC-3 only, or AC-3 transcode) with tsMuxeR core probing and expanded Setup/bitrate/cache support.",
         planned: false,
     },
     ReleaseMilestone {
@@ -119,7 +119,7 @@ mod tests {
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert!(CLI_VERSION.starts_with("v0.5.3"));
+        assert!(CLI_VERSION.starts_with("v0.5.4"));
     }
 
     #[test]
@@ -163,12 +163,13 @@ mod tests {
         }));
         assert!(rows.iter().any(|row| {
             row.version.contains("0.5.0")
-                && row.version.contains("0.5.3")
+                && row.version.contains("0.5.4")
                 && row.codename == "Rainbow"
                 && !row.planned
                 && row.summary.contains("NVENC")
                 && row.summary.contains("v0.5.2")
                 && row.summary.contains("v0.5.3")
+                && row.summary.contains("v0.5.4")
         }));
         assert!(
             rows.iter()

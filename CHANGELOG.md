@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.5.3) and is published on GitHub as an early preview.
+preview stage (0.5.4) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -10,9 +10,84 @@ preview stage (0.5.3) and is published on GitHub as an early preview.
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.3 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, and v0.5.3 E-AC-3 compatibility guard | Current |
+| 0.5.0–0.5.4 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, and v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.5.4 - 2026-12-30 — LaserLab v0.5.4 "Rainbow" (coreless E-AC-3 policy)
+
+### Coreless E-AC-3 compatibility policy
+
+- Replaced the v0.5.3 coreless-E-AC-3 conversion-only behavior with a
+  per-track `coreless_eac3_policy` for E-AC-3 sources whose probe reports
+  `core 0Kbps` (no embedded AC-3 core). Existing `.toml` files load unchanged
+  and default to the omitted `dual_ac3_fallback` policy:
+  - **`dual_ac3_fallback` (default, omitted when saving):** generate an AC-3
+    compatibility track as **Track 1 (`0x81`)** and keep the untouched
+    original E-AC-3 stream as **Track 2 (`0x84`)**. Strict players such as
+    Samsung UBD-KM85C get working audio by default, while tolerant players
+    such as Panasonic DP-UB420 can still select the original E-AC-3.
+  - **`keep_eac3_only`:** pass through only the untouched coreless E-AC-3;
+    build log, UI badge, and inspector warn that strict players may output
+    silence.
+  - **`transcode_ac3`:** transcode the coreless E-AC-3 into a single AC-3
+    compatibility stream (original E-AC-3 is not authored).
+- Compliant Blu-ray DD+ (`core > 0Kbps`) always passes through untouched as a
+  single stream regardless of policy.
+- `mode = "copy"` + `transcode_ac3` is rejected as contradictory; Copy with
+  `dual_ac3_fallback` or `keep_eac3_only` is allowed. E-AC-3 encoding remains
+  rejected because FFmpeg cannot produce BD-compliant DD+ with a core.
+
+### Probing, build pipeline, and metadata
+
+- Audio probing now invokes the bundled `tsMuxeR` stream listing (no output
+  path) and parses `Stream type: E-AC3 (DD+)` / `Stream info: ... (core N
+  Kbps)` blocks. `AudioStreamInfo` stores `eac3_core_kbps: Option<u32>` and
+  `has_ac3_core: bool`; `core 0Kbps` or a missing core token is treated as
+  coreless. The existing raw-frame scan remains a fallback when tsMuxeR
+  probing fails or E-AC-3 track counts do not line up.
+- Resolved audio rules now expand to one or more Blu-ray streams. Generated
+  AC-3 compatibility tracks use 5.1/640 kbps for >2 channel sources,
+  2.0/384 kbps for stereo, and 1.0/192 kbps for mono (`-c:a ac3 -ar 48000 -ac
+  6/2/1 -b:a ...` via FFmpeg); the original E-AC-3 is copied untouched.
+- Audio `.meta` lines now include `lang=<code>`; the resolved stream order
+  places generated AC-3 first (`0x81`) and untouched E-AC-3 second (`0x84`)
+  with matching language tags. CLPI/MPLS attributes follow the expanded
+  stream list.
+- Titles expanding beyond the 8-audio-stream Blu-ray limit are rejected with
+  actionable guidance.
+
+### Setup menu, bitrate, cache, and GUI
+
+- Setup menu (`Audio & Subtitles`) uses expanded stream counts and resolved
+  labels such as `English — AC-3 5.1 (Compat)` and `English — E-AC-3 5.1`.
+  `SetStream` indices 1..N and the Setup menu clip's silent AC-3 placeholder
+  streams match the expanded stream list; auto Setup activates when a single
+  coreless rule expands to two streams. Movie and Series previews use
+  probe-aware options.
+- Smart Bitrate/ISO estimation adds the generated AC-3 companion bitrate on
+  top of the E-AC-3 bitrate in dual-fallback mode (e.g. 5.1 640k E-AC-3 +
+  640k AC-3 = 1.28 Mbps; stereo 384k companion; mono 192k), while
+  keep-only/transcode-only count one stream. Cache keys include the per-stream
+  coreless policy and `CACHE_VERSION` is bumped to 18.
+- The Audio & Subtitles inspector shows a `Coreless E-AC-3 detected (core
+  0Kbps)` status and strict-player warning for coreless E-AC-3 sources, plus
+  a `Coreless E-AC-3` dropdown with `Auto Fallback (AC-3 + E-AC-3)`,
+  `Keep E-AC-3 Only`, and `AC-3 Only` labels. Compliant DD+ shows a pass-through
+  status and hides the selector. Badges show expanded/dual labels and
+  warning-tone `Keep E-AC-3 Only`.
+
+### Tests, docs, and version
+
+- Updated `smoke-audio.sh` to verify dual-fallback ordering (`0x81` AC-3 then
+  `0x84` E-AC-3), `lang=` language descriptors, 5.1/640k mapping, untouched
+  E-AC-3 bit-exact copy, keep-only/transcode-only builds, and Copy +
+  `transcode_ac3` rejection.
+- `cargo test` passes (180 tests: 176 library + 4 CLI), plus formatting,
+  release-check, Windows cross-check, and packaged Windows Wine smoke.
+- Updated README, FEATURE_MAP, and packaging READMEs for the new policy and
+  `coreless_eac3_policy` TOML key; stayed on `RELEASE_CODENAME = "Rainbow"`
+  (`0.5.0–0.5.4`). Bumped version to `0.5.4`.
 
 ## 0.5.3 - 2026-12-29 — LaserLab v0.5.3 "Rainbow" (E-AC-3 compatibility guard)
 

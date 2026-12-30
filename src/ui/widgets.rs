@@ -3,12 +3,14 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Response, RichText, Stroke, Vec2, vec2};
 
-use crate::audio::{AudioAction, ResolvedAudio};
+use crate::audio::{AudioAction, ResolvedAudioPlan};
 use crate::bitrate::{BitrateStatus, SmartBitrateEstimate};
 use crate::hdmv::{
     CODING_AC3, CODING_DTS, CODING_DTSHD, CODING_DTSHD_MA, CODING_EAC3, CODING_LPCM, CODING_TRUEHD,
 };
-use crate::project::{AudioCodec, AudioMode, AudioTrackConfig, SubtitleTrackConfig};
+use crate::project::{
+    AudioCodec, AudioMode, AudioTrackConfig, Eac3CompatMode, SubtitleTrackConfig,
+};
 use crate::ui::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -921,44 +923,69 @@ pub fn channel_layout(channels: u32) -> &'static str {
     }
 }
 
-/// Canonical audio badge such as `COPY · DTS-HD MA`, `COPY · AC-3 5.1`, or
-/// `ENCODE · AC-3`, derived from the resolved audio plan when available.
-pub fn audio_badge(track: &AudioTrackConfig, resolved: Option<&ResolvedAudio>) -> (String, Tone) {
-    if let Some(resolved) = resolved {
-        let action = match resolved.action {
-            AudioAction::Copy => "COPY",
-            AudioAction::Encode { .. } => "ENCODE",
-        };
-        let format = coding_label(resolved.coding);
-        let layout = channel_layout(resolved.channels);
-        let with_layout = matches!(resolved.coding, CODING_AC3 | CODING_EAC3)
-            && resolved.channels > 2
-            && !layout.is_empty();
-        let label = if with_layout {
-            format!("{action} · {format} {layout}")
-        } else {
-            format!("{action} · {format}")
-        };
-        let tone = match resolved.action {
-            AudioAction::Copy => Tone::Cyan,
-            AudioAction::Encode { .. } => Tone::Accent,
-        };
-        (label, tone)
-    } else {
-        let action = match track.mode {
-            AudioMode::Auto => "AUTO",
-            AudioMode::Copy => "COPY",
-            AudioMode::Encode => "ENCODE",
-        };
-        let codec = match track.codec {
-            AudioCodec::Auto => "AUTO",
-            AudioCodec::Ac3 => "AC-3",
-            AudioCodec::Eac3 => "E-AC-3",
-            AudioCodec::Dts => "DTS",
-            AudioCodec::Lpcm => "LPCM",
-        };
-        (format!("{action} · {codec}"), Tone::Warning)
+/// Canonical audio badge such as `COPY · DTS-HD MA`, `COPY · AC-3 5.1`,
+/// `ENCODE · AC-3`, or the expanded dual-fallback label, derived from the
+/// resolved audio plan when available.
+pub fn audio_badge(
+    track: &AudioTrackConfig,
+    resolved: Option<&ResolvedAudioPlan>,
+) -> (String, Tone) {
+    if let Some(plan) = resolved {
+        if plan.streams.len() > 1 {
+            let action = match track.mode {
+                AudioMode::Auto => "AUTO",
+                AudioMode::Copy => "COPY",
+                AudioMode::Encode => "ENCODE",
+            };
+            let labels: Vec<String> = plan
+                .streams
+                .iter()
+                .map(|stream| stream.stream_label())
+                .collect();
+            return (format!("{action} · {}", labels.join(" + ")), Tone::Cyan);
+        }
+        if let Some(stream) = plan.streams.first() {
+            let action = match stream.action {
+                AudioAction::Copy => "COPY",
+                AudioAction::Encode { .. } => "ENCODE",
+            };
+            let format = coding_label(stream.coding);
+            let layout = channel_layout(stream.channels);
+            let with_layout = matches!(stream.coding, CODING_AC3 | CODING_EAC3)
+                && stream.channels > 2
+                && !layout.is_empty();
+            let mut label = if with_layout {
+                format!("{action} · {format} {layout}")
+            } else {
+                format!("{action} · {format}")
+            };
+            if stream.is_compat_ac3() {
+                label.push_str(" (Compat)");
+            }
+            let tone = if stream.coreless_eac3_policy == Some(Eac3CompatMode::KeepEac3Only) {
+                Tone::Warning
+            } else {
+                match stream.action {
+                    AudioAction::Copy => Tone::Cyan,
+                    AudioAction::Encode { .. } => Tone::Accent,
+                }
+            };
+            return (label, tone);
+        }
     }
+    let action = match track.mode {
+        AudioMode::Auto => "AUTO",
+        AudioMode::Copy => "COPY",
+        AudioMode::Encode => "ENCODE",
+    };
+    let codec = match track.codec {
+        AudioCodec::Auto => "AUTO",
+        AudioCodec::Ac3 => "AC-3",
+        AudioCodec::Eac3 => "E-AC-3",
+        AudioCodec::Dts => "DTS",
+        AudioCodec::Lpcm => "LPCM",
+    };
+    (format!("{action} · {codec}"), Tone::Warning)
 }
 
 /// Canonical subtitle badge: `SRT → PGS` for authored SRT, `PGS · .sup` for
@@ -994,9 +1021,14 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::EncodeCodec;
+    use crate::audio::{EncodeCodec, ResolvedAudio};
 
-    fn resolved(copy: bool, coding: u8, channels: u32) -> ResolvedAudio {
+    fn resolved_stream(
+        copy: bool,
+        coding: u8,
+        channels: u32,
+        policy: Option<Eac3CompatMode>,
+    ) -> ResolvedAudio {
         ResolvedAudio {
             source: Some(0),
             source_codec: Some("dts".to_string()),
@@ -1013,8 +1045,18 @@ mod tests {
             channels,
             sample_rate: 48_000,
             bit_depth: None,
+            coreless_eac3_policy: policy,
             warning: None,
             description: String::new(),
+        }
+    }
+
+    fn resolved(copy: bool, coding: u8, channels: u32) -> ResolvedAudioPlan {
+        let stream = resolved_stream(copy, coding, channels, None);
+        ResolvedAudioPlan {
+            description: stream.description.clone(),
+            warning: stream.warning.clone(),
+            streams: vec![stream],
         }
     }
 
@@ -1032,6 +1074,56 @@ mod tests {
         assert_eq!(
             audio_badge(&track, Some(&resolved(false, CODING_AC3, 2))),
             ("ENCODE · AC-3".to_string(), Tone::Accent)
+        );
+    }
+
+    #[test]
+    fn audio_badges_show_coreless_eac3_policies() {
+        let track = AudioTrackConfig::new(0, "eng", None);
+        let dual = ResolvedAudioPlan {
+            description: String::new(),
+            warning: None,
+            streams: vec![
+                resolved_stream(false, CODING_AC3, 6, Some(Eac3CompatMode::DualAc3Fallback)),
+                resolved_stream(true, CODING_EAC3, 6, Some(Eac3CompatMode::DualAc3Fallback)),
+            ],
+        };
+        assert_eq!(
+            audio_badge(&track, Some(&dual)),
+            (
+                "AUTO · AC-3 5.1 (Compat) + E-AC-3 5.1".to_string(),
+                Tone::Cyan
+            )
+        );
+
+        let keep = ResolvedAudioPlan {
+            description: String::new(),
+            warning: Some("strict players may output silence".to_string()),
+            streams: vec![resolved_stream(
+                true,
+                CODING_EAC3,
+                6,
+                Some(Eac3CompatMode::KeepEac3Only),
+            )],
+        };
+        assert_eq!(
+            audio_badge(&track, Some(&keep)),
+            ("COPY · E-AC-3 5.1".to_string(), Tone::Warning)
+        );
+
+        let transcode = ResolvedAudioPlan {
+            description: String::new(),
+            warning: None,
+            streams: vec![resolved_stream(
+                false,
+                CODING_AC3,
+                6,
+                Some(Eac3CompatMode::TranscodeAc3),
+            )],
+        };
+        assert_eq!(
+            audio_badge(&track, Some(&transcode)),
+            ("ENCODE · AC-3 5.1 (Compat)".to_string(), Tone::Accent)
         );
     }
 

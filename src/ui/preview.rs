@@ -290,10 +290,11 @@ pub(crate) fn render_previews(
     project: &Project,
     selected_title: usize,
     thumbs: Option<&SceneThumbCache>,
+    media_infos: &[Option<MediaInfo>],
 ) -> Result<(RgbaImage, RgbaImage, Option<RgbaImage>)> {
     let feature_indices = features::feature_indices(project);
     let special_active = features::special_features_active(project);
-    let setup_active = features::setup_menu_active(project);
+    let setup_active = features::setup_menu_active_with_media(project, media_infos);
     let idx = if project
         .titles
         .get(selected_title)
@@ -496,10 +497,13 @@ pub(crate) fn render_special_features_preview(
 }
 
 /// Preview of the interactive Audio & Subtitles setup page.
-pub(crate) fn render_setup_preview(project: &Project) -> Result<RgbaImage> {
+pub(crate) fn render_setup_preview(
+    project: &Project,
+    media_infos: &[Option<MediaInfo>],
+) -> Result<RgbaImage> {
     let base = series_menu::base_canvas(project)?;
     let theme = MenuTheme::from_menu(&project.menu);
-    let audio_options = features::setup_audio_options(project);
+    let audio_options = features::setup_audio_options_with_media(project, media_infos);
     let subtitle_options = features::setup_subtitle_options(project);
     let geometry = series_menu::setup_menu_geometry(audio_options.len(), subtitle_options.len());
     let mut canvas = series_menu::setup_menu_background(
@@ -555,14 +559,19 @@ fn series_preview_thumbnail(
         .unwrap_or_else(|| image::RgbaImage::from_pixel(16, 9, image::Rgba([22, 28, 40, 255])))
 }
 
-fn render_series_main(project: &Project, theme: MenuTheme, base: &Canvas) -> Result<RgbaImage> {
+fn render_series_main(
+    project: &Project,
+    theme: MenuTheme,
+    base: &Canvas,
+    media_infos: &[Option<MediaInfo>],
+) -> Result<RgbaImage> {
     let series = project
         .series
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("series configuration is missing"))?;
     let mut canvas = series_menu::series_main_background(theme, base, series);
     let special_active = features::special_features_active(project);
-    let setup_active = features::setup_menu_active(project);
+    let setup_active = features::setup_menu_active_with_media(project, media_infos);
     let layout = main_layout_full(
         theme.template,
         false,
@@ -760,11 +769,13 @@ pub(crate) fn render_series_target(
         SeriesPreviewTarget::SpecialFeatures(page) => {
             return render_special_features_preview(project, page, thumbs, media_infos);
         }
-        SeriesPreviewTarget::Setup => return render_setup_preview(project),
+        SeriesPreviewTarget::Setup => return render_setup_preview(project, media_infos),
         _ => {
             let base = series_menu::base_canvas(project)?;
             match target {
-                SeriesPreviewTarget::Main => render_series_main(project, theme, &base)?,
+                SeriesPreviewTarget::Main => {
+                    render_series_main(project, theme, &base, media_infos)?
+                }
                 SeriesPreviewTarget::Page(page) => {
                     render_series_page(project, page, theme, &base, thumbs, media_infos)?
                 }
@@ -907,7 +918,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
 fn show_header(ui: &mut egui::Ui, state: &mut GuiState) {
     let series_mode = state.project.disc_mode == DiscMode::Series;
     let special_active = features::special_features_active(&state.project);
-    let setup_active = features::setup_menu_active(&state.project);
+    let setup_active = features::setup_menu_active_with_media(&state.project, &state.media_infos);
     let mut refresh_now = false;
 
     if series_mode {
@@ -1086,7 +1097,7 @@ fn show_preview_context(ui: &mut egui::Ui, state: &mut GuiState, refresh_now: &m
 }
 
 fn setup_context(ui: &mut egui::Ui, state: &GuiState) {
-    let audio = features::setup_audio_options(&state.project).len();
+    let audio = features::setup_audio_options_with_media(&state.project, &state.media_infos).len();
     let subtitles = features::setup_subtitle_options(&state.project)
         .len()
         .saturating_sub(1);
@@ -1179,7 +1190,8 @@ fn layout_editor_overlay(ui: &mut egui::Ui, state: &mut GuiState, image_rect: eg
     let handles: Vec<(u8, &str, Rect)> = match state.preview_tab {
         PreviewTab::Main => {
             let special_active = features::special_features_active(&state.project);
-            let setup_active = features::setup_menu_active(&state.project);
+            let setup_active =
+                features::setup_menu_active_with_media(&state.project, &state.media_infos);
             let layout = main_layout_full(
                 template,
                 has_titles,

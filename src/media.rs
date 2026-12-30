@@ -35,10 +35,14 @@ pub struct AudioStreamInfo {
     pub bit_rate: Option<u64>,
     pub language: Option<String>,
     pub title: Option<String>,
-    /// True only when an E-AC-3 stream contains interleaved AC-3 core frames,
-    /// i.e. Blu-ray-compliant Dolby Digital Plus. Pure/coreless E-AC-3 is
-    /// rejected for passthrough and converted to AC-3 in Auto mode.
-    pub eac3_has_ac3_core: bool,
+    /// AC-3 core bitrate reported for an E-AC-3 stream by tsMuxeR
+    /// (`core <N>Kbps`), or `Some(0)` for a detected coreless E-AC-3 stream.
+    /// `None` for non-E-AC-3 streams or when only the bool fallback was used.
+    pub eac3_core_kbps: Option<u32>,
+    /// True only when an E-AC-3 stream contains interleaved AC-3 core frames
+    /// with `core > 0Kbps`, i.e. Blu-ray-compliant Dolby Digital Plus.
+    /// Coreless E-AC-3 (`core 0Kbps`) is handled by `coreless_eac3_policy`.
+    pub has_ac3_core: bool,
 }
 
 impl AudioStreamInfo {
@@ -67,6 +71,17 @@ impl AudioStreamInfo {
         if let Some(title) = &self.title {
             if !title.is_empty() {
                 parts.push(format!("{title:?}"));
+            }
+        }
+        if self.codec.eq_ignore_ascii_case("eac3") {
+            if self.has_ac3_core {
+                if let Some(core) = self.eac3_core_kbps {
+                    parts.push(format!("core {core}Kbps"));
+                } else {
+                    parts.push("AC-3 core".to_string());
+                }
+            } else if let Some(core) = self.eac3_core_kbps {
+                parts.push(format!("coreless (core {core}Kbps)"));
             }
         }
         parts.join(" ")
@@ -233,8 +248,8 @@ pub(crate) fn eac3_stream_has_ac3_core(data: &[u8]) -> bool {
 }
 
 /// Inspect the first half-second of one E-AC-3 stream for an interleaved
-/// AC-3 core. Failures conservatively report `false` so the stream is treated
-/// as pure E-AC-3 and converted to AC-3 rather than authored non-compliantly.
+/// AC-3 core. Used as a fallback when tsMuxeR probing is unavailable or its
+/// E-AC-3 track count does not match. Failures conservatively report `false`.
 fn probe_eac3_ac3_core(path: &Path, audio_index: usize) -> bool {
     let mut cmd = Command::new(ffmpeg());
     cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
@@ -257,6 +272,79 @@ fn probe_eac3_ac3_core(path: &Path, audio_index: usize) -> bool {
         return false;
     };
     eac3_stream_has_ac3_core(&bytes)
+}
+
+fn parse_core_kbps(line: &str) -> Option<u32> {
+    let lower = line.to_ascii_lowercase();
+    let rest = lower.split("core").nth(1)?;
+    let rest = rest.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// Parse `Stream type: E-AC3 (DD+)` blocks from `tsmuxeR <source>` probe
+/// output. Each E-AC-3 block contributes one entry: its `(core N Kbps)` value,
+/// or 0 when the core token is missing (conservatively treated as coreless).
+pub(crate) fn parse_tsmuxer_eac3_core_kbps(output: &str) -> Vec<u32> {
+    let mut result = Vec::new();
+    let mut in_eac3 = false;
+    let mut pushed = false;
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(stream_type) = line.strip_prefix("Stream type:") {
+            if in_eac3 && !pushed {
+                result.push(0);
+            }
+            let upper = stream_type.to_ascii_uppercase();
+            in_eac3 = upper.contains("E-AC3") || upper.contains("EAC3");
+            pushed = false;
+        } else if line.starts_with("Stream info:") && in_eac3 && !pushed {
+            result.push(parse_core_kbps(line).unwrap_or(0));
+            pushed = true;
+        }
+    }
+    if in_eac3 && !pushed {
+        result.push(0);
+    }
+    result
+}
+
+/// Probe all E-AC-3 tracks in a source with tsMuxeR's normal stream listing
+/// (`tsmuxer <source>` without an output path exits after printing tracks).
+fn probe_tsmuxer_eac3_core_kbps(path: &Path) -> Option<Vec<u32>> {
+    let mut cmd = Command::new(tsmuxer());
+    cmd.arg(path);
+    let output = run_capture(&mut cmd, "tsMuxeR E-AC-3 core probe").ok()?;
+    let text = String::from_utf8_lossy(&output);
+    Some(parse_tsmuxer_eac3_core_kbps(&text))
+}
+
+enum Eac3CoreProbe {
+    TsMuxer(Vec<u32>),
+    Fallback(Vec<bool>),
+}
+
+fn probe_eac3_cores(path: &Path, audio_streams: &[AudioStreamInfo]) -> Option<Eac3CoreProbe> {
+    let eac3_streams: Vec<usize> = audio_streams
+        .iter()
+        .enumerate()
+        .filter(|(_, stream)| stream.codec.eq_ignore_ascii_case("eac3"))
+        .map(|(index, _)| index)
+        .collect();
+    if eac3_streams.is_empty() {
+        return None;
+    }
+    if let Some(core_kbps) = probe_tsmuxer_eac3_core_kbps(path) {
+        if core_kbps.len() == eac3_streams.len() {
+            return Some(Eac3CoreProbe::TsMuxer(core_kbps));
+        }
+    }
+    Some(Eac3CoreProbe::Fallback(
+        eac3_streams
+            .iter()
+            .map(|&index| probe_eac3_ac3_core(path, index))
+            .collect(),
+    ))
 }
 
 pub fn probe(path: &Path) -> Result<MediaInfo> {
@@ -388,13 +476,35 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     .and_then(|t| t.get("title"))
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
-                eac3_has_ac3_core: false,
+                eac3_core_kbps: None,
+                has_ac3_core: false,
             });
         }
     }
-    for (index, stream) in audio_streams.iter_mut().enumerate() {
-        if stream.codec.eq_ignore_ascii_case("eac3") {
-            stream.eac3_has_ac3_core = probe_eac3_ac3_core(path, index);
+    if let Some(cores) = probe_eac3_cores(path, &audio_streams) {
+        match cores {
+            Eac3CoreProbe::TsMuxer(values) => {
+                for (stream, kbps) in audio_streams
+                    .iter_mut()
+                    .filter(|stream| stream.codec.eq_ignore_ascii_case("eac3"))
+                    .zip(values)
+                {
+                    stream.eac3_core_kbps = Some(kbps);
+                    stream.has_ac3_core = kbps > 0;
+                }
+            }
+            Eac3CoreProbe::Fallback(values) => {
+                for (stream, has_core) in audio_streams
+                    .iter_mut()
+                    .filter(|stream| stream.codec.eq_ignore_ascii_case("eac3"))
+                    .zip(values)
+                {
+                    stream.has_ac3_core = has_core;
+                    if !has_core {
+                        stream.eac3_core_kbps = Some(0);
+                    }
+                }
+            }
         }
     }
     let has_audio = !audio_streams.is_empty();
@@ -495,6 +605,12 @@ pub struct MovieEncode<'a> {
     pub progress_base: f32,
     pub progress_span: f32,
     pub progress_label: &'a str,
+}
+
+struct AudioMetaEntry {
+    codec: String,
+    path: PathBuf,
+    lang: String,
 }
 
 fn meta_quote(path: &Path) -> String {
@@ -677,7 +793,7 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<crate::encode::EncoderOutco
         job.reporter.check_cancel()?;
 
         // 2. Extract or encode each audio track to its raw elementary stream.
-        let mut audio_entries: Vec<(String, PathBuf)> = Vec::new();
+        let mut audio_entries: Vec<AudioMetaEntry> = Vec::new();
         for (i, track) in job.audio_tracks.iter().enumerate() {
             job.reporter.check_cancel()?;
             let (ext, raw_format, tsmuxer_codec) = audio_raw_plan(track)
@@ -832,7 +948,12 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<crate::encode::EncoderOutco
                 final_codec = "A_AC3".to_string();
                 final_path = combined_path;
             }
-            audio_entries.push((final_codec, final_path));
+            let lang = std::str::from_utf8(&track.language).unwrap_or("und");
+            audio_entries.push(AudioMetaEntry {
+                codec: final_codec,
+                path: final_path,
+                lang: lang.to_string(),
+            });
         }
         job.reporter.check_cancel()?;
 
@@ -857,8 +978,13 @@ pub fn encode_movie(job: &MovieEncode<'_>) -> Result<crate::encode::EncoderOutco
             "V_MPEG4/ISO/AVC, {}, fps={fps_value}\n",
             meta_quote(&video_path)
         ));
-        for (codec, path) in &audio_entries {
-            meta.push_str(&format!("{codec}, {}\n", meta_quote(path)));
+        for entry in &audio_entries {
+            meta.push_str(&format!(
+                "{}, {}, lang={}\n",
+                entry.codec,
+                meta_quote(&entry.path),
+                entry.lang
+            ));
         }
         for path in &subtitle_paths {
             meta.push_str(&format!("S_HDMV/PGS, {}\n", meta_quote(path)));
@@ -1189,7 +1315,8 @@ mod tests {
                 bit_rate: Some(128_000),
                 language: Some("eng".to_string()),
                 title: None,
-                eac3_has_ac3_core: false,
+                eac3_core_kbps: None,
+                has_ac3_core: false,
             }],
             pix_fmt: pix_fmt.to_string(),
             color_range: Some("tv".to_string()),
@@ -1222,6 +1349,45 @@ mod tests {
         assert!(eac3_stream_has_ac3_core(&mixed));
         let ac3_only = synthetic_ac3_frame();
         assert!(!eac3_stream_has_ac3_core(&ac3_only));
+    }
+
+    #[test]
+    fn parses_tsmuxer_eac3_core_kbps_blocks() {
+        let output = "\
+tsMuxeR version 2.7.0
+Track ID:    1
+Stream type: H.264
+Stream info: Profile: High@4.1  Resolution: 1920:1080p
+
+Track ID:    2
+Stream type: AC3
+Stream info: Bitrate: 448Kbps Sample Rate: 48KHz Channels: 5.1
+
+Track ID:    3
+Stream type: E-AC3 (DD+)
+Stream info: EAC3 + ATMOS, Bitrate: 640Kbps (core 0Kbps) Sample Rate: 48KHz Channels: 5.1
+
+Track ID:    4
+Stream type: E-AC3 (DD+)
+Stream info: EAC3 Bitrate: 1536Kbps (core 640Kbps) Sample Rate: 48KHz Channels: 7.1
+
+Track ID:    5
+Stream type: E-AC3 (DD+)
+Stream info: EAC3 Bitrate: 640Kbps Sample Rate: 48KHz Channels: 5.1
+";
+        assert_eq!(parse_tsmuxer_eac3_core_kbps(output), vec![0, 640, 0]);
+    }
+
+    #[test]
+    fn coreless_eac3_probe_metadata_marks_coreless_and_compliant() {
+        let mut probe = info("yuv420p", Some("bt709"), Some(8));
+        probe.audio_streams[0].codec = "eac3".to_string();
+        probe.audio_streams[0].eac3_core_kbps = Some(0);
+        assert!(!probe.audio_streams[0].has_ac3_core);
+        probe.audio_streams[0].eac3_core_kbps = Some(640);
+        probe.audio_streams[0].has_ac3_core = true;
+        assert_eq!(probe.audio_streams[0].eac3_core_kbps, Some(640));
+        assert!(probe.audio_streams[0].has_ac3_core);
     }
 
     #[test]
