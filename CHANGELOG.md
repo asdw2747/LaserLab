@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.5.4) and is published on GitHub as an early preview.
+preview stage (0.5.5) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -10,9 +10,53 @@ preview stage (0.5.4) and is published on GitHub as an early preview.
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.4 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, and v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) | Current |
+| 0.5.0–0.5.5 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode), and v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b) | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.5.5 - 2026-12-30 — LaserLab v0.5.5 "Rainbow" (hardware & burning validation)
+
+### Coreless E-AC-3 policy hardware validation
+
+- The v0.5.4 diagnostic disc (`LaserLab-v0.5.4-DIAG-CorelessEAC3-Policy-720p.iso`,
+  4 converted/untouched streams from a coreless DD+ Atmos source) passed as
+  expected on both target players:
+  - **Samsung UBD-KM85C:** Track 1 (`dual_ac3_fallback` generated AC-3 5.1
+    Compat, default) and Track 3 (`transcode_ac3` AC-3 5.1 Compat) play;
+    Track 2 (`dual_ac3_fallback` untouched original E-AC-3) and Track 4
+    (`keep_eac3_only` untouched E-AC-3) are silent as designed for a strict
+    player. The Setup page showed all four expanded labels and selections
+    re-entered Setup.
+  - **Panasonic DP-UB420:** all four tracks play, including the preserved
+    untouched E-AC-3 Tracks 2 and 4.
+- This confirms the v0.5.4 probing, dual-fallback expansion/order, untouched
+  E-AC-3 preservation for tolerant players, `transcode_ac3`, `keep_eac3_only`,
+  expanded Setup labels/`SetStream`/placeholder behavior on real hardware.
+
+### Burning-tool validation
+
+- **ImgBurn (Windows):** used for all earlier LaserLab hardware validation
+  test-disc burns (through v0.5.2 Discs 1–3 and the prior policy-test burns).
+- **K3b (Linux):** burned `Videos.iso` (24 GB) and the v0.5.4 policy test ISO
+  on the same **HL-DT-ST BD-RE WH16NS40** burner. The v0.5.4 BD-RE burn at 2x
+  used K3b with Verify written data enabled, reported Success, produced a
+  finalized readable Blu-ray (`bd_info` valid), and a full 56,360,960-byte
+  readback matched the ISO SHA-256 exactly
+  (`7e0ffae8f846e42eade04ec2c16ead96653def5795ad8f5620d2bdff896e5c1e`).
+- Documented ImgBurn as the tested Windows burning option and K3b as the
+  tested Linux burning option; direct CLI `growisofs` was observed to fall
+  back to ~0.3x on the same setup, so K3b is recommended on Linux.
+
+### Documentation and version
+
+- Updated README, FEATURE_MAP, and packaging READMEs to mark coreless E-AC-3
+  policies hardware-validated, add ImgBurn/K3b burning compatibility, and
+  keep the remaining pending items (Samsung BD-J6300, QSV/VA-API playback,
+  `minimal`/`ocean`/`forest` templates, compliant core+extension DD+ source).
+- Updated the local `dist/hardware-v054-eac3` test sheet with the pass results.
+- Bumped version to `0.5.5` while keeping `RELEASE_CODENAME = "Rainbow"`
+  (`RELEASE_TIMELINE` shows `0.5.0–0.5.5` `"Rainbow"`). No functional code
+  changes beyond the version bump and validation tests.
 
 ## 0.5.4 - 2026-12-30 — LaserLab v0.5.4 "Rainbow" (coreless E-AC-3 policy)
 

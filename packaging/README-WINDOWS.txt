@@ -1,4 +1,4 @@
-LaserLab 0.5.4 "Rainbow" (Windows portable, early preview)
+LaserLab 0.5.5 "Rainbow" (Windows portable, early preview)
 ================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -77,7 +77,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.5.4 "Rainbow" pill in the toolbar to cycle Rainbow studio quotes in
+   the v0.5.5 "Rainbow" pill in the toolbar to cycle Rainbow studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -86,8 +86,10 @@ Quick start
    progress and status appear inline; the Build Log drawer opens during a
    build and can be collapsed/expanded. Cancel Build stops an encode in
    progress while preserving the previous output.
-10. Burn the completed .iso with ImgBurn (UDF 2.50 is built into the image) or
-    use the BDMV folder directly.
+10. Burn the completed .iso with ImgBurn (tested Windows burning option; UDF
+    2.50 is built into the image). K3b on Linux is also tested; the same
+    HL-DT-ST BD-RE WH16NS40 burner was used for both tools. You can also use
+    the BDMV folder directly.
 
 Disc features
 -------------
@@ -116,7 +118,7 @@ Disc features
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
   margin, and color styling
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.5.4 "Rainbow" studio workstation UI with named cobalt accents
+- v0.5.5 "Rainbow" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN), track/readiness badges
   (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
   a clickable release-codename version pill with Rarity studio quotes, and the
@@ -145,11 +147,16 @@ Disc features
   classic styling overrides; Noir 1080p, two-title Title List/Scenes, NVENC
   and x264 control, TV-range filter bypass, and full-range 10-bit → TV
   BT.709 normalization on UBD-KM85C/Sony/Panasonic; Cinema template/Setup on
-  UBD-KM85C.
+  UBD-KM85C; v0.5.4 coreless E-AC-3 policy disc on Samsung UBD-KM85C (Tracks 1
+  and 3 AC-3 play; untouched E-AC-3 Tracks 2/4 silent as expected; Setup
+  labels/navigation) and Panasonic DP-UB420 (all four tracks play including
+  preserved E-AC-3). Burning verified with ImgBurn on Windows (earlier test
+  discs) and K3b on Linux (same HL-DT-ST BD-RE WH16NS40 burner; K3b policy
+  disc burn verified with full ISO SHA-256 readback match).
 - Software-verified but pending hardware validation: Samsung BD-J6300 for the
-  v0.5.2 three-disc kit; QSV/VA-API playback; Minimal/Ocean/Forest templates;
-  v0.5.4 coreless E-AC-3 policy modes on Samsung/Panasonic; and core+extension
-  Blu-ray DD+ passthrough. Local NVENC/VA-API smokes passed (QSV was
+  v0.5.2 three-disc kit and v0.5.4 policy disc; QSV/VA-API playback;
+  Minimal/Ocean/Forest templates; and core+extension Blu-ray DD+ passthrough
+  from a compliant source. Local NVENC/VA-API smokes passed (QSV was
   unavailable on the build machine).
 - ISO output packs only the BDMV and CERTIFICATE folders, ignoring unrelated
   sibling files in shared output locations.

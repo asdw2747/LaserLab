@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.5.4 "Rainbow" — early preview.** LaserLab is published as an
+**LaserLab v0.5.5 "Rainbow" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,11 +15,11 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.5.4 "Rainbow" is an early-preview release. Releases follow a
+LaserLab v0.5.5 "Rainbow" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
 `laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
-`"Rarity"`, 0.5.0–0.5.4 are `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
+`"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
 is `"Trixie"` followed by the planned 2.x villain codename arc led by
 `"Starlight"` for 4K UHD Blu-ray. All past/current/planned codenames stay
 visible in the in-app **Release Codenames** timeline (right-click or
@@ -62,6 +62,18 @@ hardware-validated, pending, and planned work.
   passed on Samsung UBD-KM85C. Pure/coreless E-AC-3 tracks were silent on
   Samsung UBD-KM85C (both ONN and Onkyo paths) while Panasonic tolerated
   them; see the coreless E-AC-3 policy below.
+- **v0.5.4 coreless E-AC-3 policy disc (720p, BD-RE):** passed on Samsung
+  UBD-KM85C and Panasonic DP-UB420. On Samsung, Track 1 (`dual_ac3_fallback`
+  AC-3 compat, default) and Track 3 (`transcode_ac3` AC-3) play, while
+  Tracks 2 and 4 (untouched coreless E-AC-3) are silent as expected; on
+  Panasonic all four tracks play, including the preserved original E-AC-3
+  Tracks 2 and 4. Setup showed the four expanded labels and selections
+  re-entered Setup.
+- **ISO burning tools:** verified with **ImgBurn** on Windows (used for all
+  earlier hardware test discs) and **K3b** on Linux (burned `Videos.iso` and
+  the v0.5.4 policy disc on the same HL-DT-ST BD-RE WH16NS40 burner; the
+  policy-disc burn completed with Verify enabled and matched the ISO's full
+  SHA-256 on readback).
 
 **Implemented and software-verified, pending hardware validation**
 
@@ -71,13 +83,12 @@ hardware-validated, pending, and planned work.
 - QSV and VA-API hardware-encoded Blu-ray playback on target players (NVENC
   Disc 1 and x264 Disc 2 passed on UBD-KM85C, Sony, and Panasonic; local
   VA-API smokes passed; QSV was unavailable on the build machine).
-- Samsung BD-J6300 validation of the v0.5.2 Discs 1–3 (Discs 1–2 passed on the
-  other three players; Disc 3 audio/subtitles were tested on the other paths).
-- v0.5.4 coreless E-AC-3 policy modes (`dual_ac3_fallback`,
-  `keep_eac3_only`, `transcode_ac3`) on target Samsung/Panasonic players.
-  Probing, expansion, Setup menu/placeholders, bitrate accounting, and the
-  generated AC-3 + untouched E-AC-3 stream ordering are software/smoke-tested;
-  AC-3 playback itself is already hardware-validated.
+- Samsung BD-J6300 validation of the v0.5.2 Discs 1–3 and the v0.5.4 coreless
+  policy disc (Discs 1–2 and the v0.5.4 disc passed on the other players;
+  Disc 3 audio/subtitles were tested on the other paths).
+- Core+extension Blu-ray DD+ passthrough from a compliant commercial source
+  (software/smoke-verified with the AC-3-core test path; coreless policy modes
+  are hardware-validated).
 
 **Coreless E-AC-3 / Dolby Digital Plus compatibility**
 
@@ -99,7 +110,11 @@ per-track `coreless_eac3_policy` for coreless tracks only (compliant DD+ with
 - `transcode_ac3`: transcode the coreless E-AC-3 into a single AC-3
   compatibility track (no untouched E-AC-3 authored).
 
-E-AC-3 encoding remains rejected because FFmpeg only produces coreless DD+.
+Hardware validation (v0.5.4 policy disc): Samsung UBD-KM85C plays the generated
+AC-3 compat Track 1 and transcode Track 3 and outputs silence for untouched
+coreless E-AC-3 Tracks 2/4 as designed; Panasonic DP-UB420 plays all four
+tracks. E-AC-3 encoding remains rejected because FFmpeg only produces coreless
+DD+.
 
 ## Release codenames
 
@@ -108,7 +123,7 @@ E-AC-3 encoding remains rejected because FFmpeg only produces coreless DD+.
 | 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.4 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, v0.5.3 E-AC-3 compatibility guard, and v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) with tsMuxeR core probing, expanded Setup/bitrate/cache support, and GUI policy controls | Current |
+| 0.5.0–0.5.5 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) with tsMuxeR core probing, expanded Setup/bitrate/cache support, and GUI policy controls, plus v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b on the same WH16NS40 burner) | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC, HDR, next-generation audio) | Planned |
 
@@ -244,9 +259,9 @@ E-AC-3 encoding remains rejected because FFmpeg only produces coreless DD+.
   are written to `%LOCALAPPDATA%\LaserLab\startup.log` and shown in a native
   `MessageBoxW` dialog instead of exiting silently. `laserlab info` reports
   detected hardware encoders and the resolved encoder choice.
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.4
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.5
   "Rainbow"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.4 "Rainbow"` release
+  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.5 "Rainbow"` release
   badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
@@ -268,8 +283,13 @@ E-AC-3 encoding remains rejected because FFmpeg only produces coreless DD+.
   project state.
 - portable Windows ZIP packaging with bundled `ffmpeg.exe`, `ffprobe.exe`, and `tsmuxer.exe`
 
-Burning is intentionally left to ImgBurn (or another reliable burner): LaserLab
-writes the BDMV folder and ISO, and does not drive an optical drive.
+Burning is intentionally left to an external disc burner: LaserLab writes the
+BDMV folder and ISO and does not drive an optical drive. The ISO workflow has
+been tested with **ImgBurn** on Windows (all earlier hardware test discs) and
+**K3b** on Linux (`Videos.iso` and the v0.5.4 policy disc, on the same
+HL-DT-ST BD-RE WH16NS40 burner; K3b's full policy-disc readback SHA-256 matched
+the ISO). K3b is the tested Linux burning option; ImgBurn is the tested
+Windows option.
 The title is encoded once and cached next to the output folder
 (`.out-cache/`). Changing chapters, menus, templates, background or music
 rebuilds the menus and navigation without re-encoding the movies. Chapter
@@ -389,7 +409,7 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.5.4 "Rainbow"`
+- **Studio quotes and Release Codenames**: left-clicking the `v0.5.5 "Rainbow"`
   pill cycles a short Rainbow status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
@@ -787,7 +807,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - visual scene/timeline editor with thumbnail cards, draggable timeline
   markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.5.4 "Rainbow", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.5.5 "Rainbow", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
   `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
@@ -799,7 +819,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   Release Codenames timeline modal, plus hardware-encoder selection and
   background detected-GPU badges
 - Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
-  `"Rarity"`, 0.5.0–0.5.4 are `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
+  `"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
   `"Trixie"`, and planned 2.0.0 is `"Starlight"` (4K UHD Blu-ray), which starts
   the 2.x villain codename arc; past
   codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables
@@ -834,11 +854,12 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 
 - **Next validation work**: Samsung BD-J6300 coverage for the v0.5.2 Discs
-  1–3, v0.5.4 coreless E-AC-3 policy modes on Samsung/Panasonic players,
-  QSV/VA-API hardware playback, and the remaining non-classic templates
-  (`minimal`, `ocean`, `forest`) on physical players using BD-RW discs.
-  NVENC/x264 1080p, `noir`/`cinema`, TrueHD/Atmos + AC-3 core, DTS-HD HR,
-  multichannel LPCM, and 720p authored PGS have passed on available hardware
+  1–3 and v0.5.4 policy disc, QSV/VA-API hardware playback, core+extension
+  Blu-ray DD+ passthrough from a compliant source, and the remaining
+  non-classic templates (`minimal`, `ocean`, `forest`) on physical players
+  using BD-RW discs. NVENC/x264 1080p, `noir`/`cinema`, coreless E-AC-3
+  policies, TrueHD/Atmos + AC-3 core, DTS-HD HR, multichannel LPCM, 720p
+  authored PGS, and ImgBurn/K3b burning have passed on available hardware
   (see above).
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
