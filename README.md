@@ -49,19 +49,23 @@ hardware-validated, pending, and planned work.
   played back-to-back without dropping to menus.
 - Full-length movie playback with DTS-HD MA passthrough (earlier disc).
 - **v0.5.2 three-disc validation kit (Discs 1–2, 1080p):** NVENC hardware
-  encoding and the matching x264 control both passed on Samsung UBD-KM85C,
-  Sony BDP-BX37, and Panasonic DP-UB420. Covered TV-range `yuv420p` filter
-  bypass, full-range 10-bit → TV BT.709 normalization, `noir` template/branding,
-  and two-title Title List/Scenes navigation. Samsung BD-J6300 is still
-  pending for these discs.
+  encoding and the matching x264 control both passed on Samsung
+  UBD-KM85C, Samsung BD-J6300, Sony BDP-BX37, and Panasonic DP-UB420. Covered
+  TV-range `yuv420p` filter bypass, full-range 10-bit → TV BT.709
+  normalization, `noir` template/branding, and two-title Title List/Scenes
+  navigation.
 - **v0.5.2 Disc 3 (720p audio matrix / `cinema` / PGS):** TrueHD/Atmos and
   TrueHD with generated AC-3 core, DTS-HD HR with DTS core, multichannel
   24-bit LPCM, and AC-3 passed on Panasonic DP-UB420 → Onkyo TX-RN555 and
   Samsung UBD-KM85C; Sony BDP-BX37 → AVR (which lacks DD+ and DTS-HD) showed
   the AC-3/DTS core fallbacks. `cinema` template/Setup and 720p authored PGS
-  passed on Samsung UBD-KM85C. Pure/coreless E-AC-3 tracks were silent on
-  Samsung UBD-KM85C (both ONN and Onkyo paths) while Panasonic tolerated
+  passed on Samsung UBD-KM85C; the v0.5.2 Disc 3 results were also matched on
+  Samsung BD-J6300. Pure/coreless E-AC-3 tracks were silent on Samsung
+  UBD-KM85C (both ONN and Onkyo paths) while Panasonic tolerated
   them; see the coreless E-AC-3 policy below.
+- **Samsung BD-J6300 coverage:** v0.5.2 Discs 1–3 passed with the same results
+  as UBD-KM85C. The v0.5.4 coreless E-AC-3 policy disc has not yet been run on
+  the BD-J6300 (it passed on UBD-KM85C and Panasonic DP-UB420).
 - **v0.5.4 coreless E-AC-3 policy disc (720p, BD-RE):** passed on Samsung
   UBD-KM85C and Panasonic DP-UB420. On Samsung, Track 1 (`dual_ac3_fallback`
   AC-3 compat, default) and Track 3 (`transcode_ac3` AC-3) play, while
@@ -69,23 +73,32 @@ hardware-validated, pending, and planned work.
   Panasonic all four tracks play, including the preserved original E-AC-3
   Tracks 2 and 4. Setup showed the four expanded labels and selections
   re-entered Setup.
+- **v0.5.5 VA-API 1080p disc:** passed on all four players — Samsung
+  UBD-KM85C, Samsung BD-J6300, Sony BDP-BX37, and Panasonic DP-UB420. Build
+  confirmed `h264_vaapi` with no x264 fallback; playback covered TV-range
+  `yuv420p` filter bypass and full-range 10-bit → TV BT.709 normalization with
+  correct color/contrast.
+- **v0.5.5 Forest template stress disc:** passed on all four players.
+  Validated the 5-button Forest Main Menu (Play/Scenes/Titles/Special
+  Features/Audio & Subtitles) reflow and D-pad reachability, Title List
+  extras, Scenes with bottom-right Back, Special Features bonus-clip return
+  routing, and the Setup page with two audio options.
 - **ISO burning tools:** verified with **ImgBurn** on Windows (used for all
-  earlier hardware test discs) and **K3b** on Linux (burned `Videos.iso` and
-  the v0.5.4 policy disc on the same HL-DT-ST BD-RE WH16NS40 burner; the
-  policy-disc burn completed with Verify enabled and matched the ISO's full
-  SHA-256 on readback).
+  earlier hardware test discs) and **K3b** on Linux (burned `Videos.iso`, the
+  v0.5.4 policy disc, the v0.5.5 VA-API disc, and the v0.5.5 Forest disc on
+  the same HL-DT-ST BD-RE WH16NS40 burner; every K3b image burn matched its
+  full readback SHA-256).
 
 **Implemented and software-verified, pending hardware validation**
 
-- Remaining non-classic menu templates (`minimal`, `ocean`, `forest`) and
-  their title-list/series layouts (`noir` and `cinema` are validated on
-  UBD-KM85C; classic is validated more broadly).
-- QSV and VA-API hardware-encoded Blu-ray playback on target players (NVENC
-  Disc 1 and x264 Disc 2 passed on UBD-KM85C, Sony, and Panasonic; local
-  VA-API smokes passed; QSV was unavailable on the build machine).
-- Samsung BD-J6300 validation of the v0.5.2 Discs 1–3 and the v0.5.4 coreless
-  policy disc (Discs 1–2 and the v0.5.4 disc passed on the other players;
-  Disc 3 audio/subtitles were tested on the other paths).
+- Remaining menu templates (`minimal`, `ocean`) and non-classic Series
+  layouts are deferred until after 0.6.0 features, before v1.0.0. `classic`,
+  `noir`, `cinema`, and `forest` are hardware-validated (Forest and Noir on
+  all four players; Cinema on UBD-KM85C; Classic on older test discs).
+- QSV hardware-encoded Blu-ray playback (QSV was unavailable on the build
+  machine; NVENC, x264, and VA-API are hardware-validated).
+- Samsung BD-J6300 validation of the v0.5.4 coreless policy disc only (the
+  existing ISO is kept in `dist/hardware-v054-eac3/`).
 - Core+extension Blu-ray DD+ passthrough from a compliant commercial source
   (software/smoke-verified with the AC-3-core test path; coreless policy modes
   are hardware-validated).
@@ -113,8 +126,8 @@ per-track `coreless_eac3_policy` for coreless tracks only (compliant DD+ with
 Hardware validation (v0.5.4 policy disc): Samsung UBD-KM85C plays the generated
 AC-3 compat Track 1 and transcode Track 3 and outputs silence for untouched
 coreless E-AC-3 Tracks 2/4 as designed; Panasonic DP-UB420 plays all four
-tracks. E-AC-3 encoding remains rejected because FFmpeg only produces coreless
-DD+.
+tracks. Samsung BD-J6300 has not yet been tested with the policy disc. E-AC-3
+encoding remains rejected because FFmpeg only produces coreless DD+.
 
 ## Release codenames
 
@@ -853,14 +866,14 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 
 See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 
-- **Next validation work**: Samsung BD-J6300 coverage for the v0.5.2 Discs
-  1–3 and v0.5.4 policy disc, QSV/VA-API hardware playback, core+extension
-  Blu-ray DD+ passthrough from a compliant source, and the remaining
-  non-classic templates (`minimal`, `ocean`, `forest`) on physical players
-  using BD-RW discs. NVENC/x264 1080p, `noir`/`cinema`, coreless E-AC-3
-  policies, TrueHD/Atmos + AC-3 core, DTS-HD HR, multichannel LPCM, 720p
-  authored PGS, and ImgBurn/K3b burning have passed on available hardware
-  (see above).
+- **Next validation work**: Samsung BD-J6300 run of the v0.5.4 coreless policy
+  disc, QSV hardware playback, and core+extension Blu-ray DD+ passthrough
+  from a compliant source. `minimal`/`ocean` templates and non-classic Series
+  layouts are deferred until after 0.6.0 features, before v1.0.0.
+  NVENC/x264/VA-API 1080p, `noir`/`cinema`/`forest` templates, coreless
+  E-AC-3 policies, TrueHD/Atmos + AC-3 core, DTS-HD HR, multichannel LPCM,
+  720p authored PGS, and ImgBurn/K3b burning have passed on available
+  hardware (see above).
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
 - **Menus and navigation**: per-title backgrounds, deeper custom layouts,

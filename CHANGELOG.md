@@ -47,12 +47,39 @@ preview stage (0.5.5) and is published on GitHub as an early preview.
   tested Linux burning option; direct CLI `growisofs` was observed to fall
   back to ~0.3x on the same setup, so K3b is recommended on Linux.
 
+### Additional Track A validation (documentation update)
+
+- Finalized documentation for the remaining v0.5.5 Track A hardware checks
+  without bumping the version or rebuilding packages:
+  - **VA-API 1080p disc** (`LaserLab-v0.5.5-DIAG-VAAPI-1080p.iso`) passed on
+    all four players: Samsung UBD-KM85C, Panasonic DP-UB420, Sony BDP-BX37,
+    and Samsung BD-J6300. Build confirmed `h264_vaapi` with no x264 fallback;
+    TV-range bypass and full-range 10-bit → TV BT.709 normalization had
+    correct color/contrast.
+  - **Forest template stress disc**
+    (`LaserLab-v0.5.5-DIAG-Forest-1080p.iso`) passed on all four players:
+    5-button Forest Main Menu reflow/D-pad reachability, Title List extras,
+    Scenes with bottom-right Back, Special Features bonus-clip return routing,
+    Setup page with two audio options, and all three clips with audio.
+  - **Samsung BD-J6300:** v0.5.2 Discs 1–3 confirmed passing with the same
+    results as UBD-KM85C; the v0.5.4 coreless policy disc remains pending on
+    BD-J6300.
+  - **K3b burning:** the VA-API and Forest ISO burns on the same HL-DT-ST
+    BD-RE WH16NS40 reported Success and independent full-image SHA-256
+    readback matched each ISO (Forest 45,416,448 bytes; VA-API 28,246,016
+    bytes).
+  - Updated README, FEATURE_MAP, packaging READMEs, and local Track A test
+    sheets. `minimal`/`ocean` templates and non-classic Series layouts are
+    explicitly deferred until after 0.6.0 features, before v1.0.0.
+
 ### Documentation and version
 
-- Updated README, FEATURE_MAP, and packaging READMEs to mark coreless E-AC-3
-  policies hardware-validated, add ImgBurn/K3b burning compatibility, and
-  keep the remaining pending items (Samsung BD-J6300, QSV/VA-API playback,
-  `minimal`/`ocean`/`forest` templates, compliant core+extension DD+ source).
+- Initial v0.5.5 documentation update marked coreless E-AC-3 policies
+  hardware-validated, added ImgBurn/K3b burning compatibility, and listed the
+  then-remaining pending items (Samsung BD-J6300, QSV/VA-API playback,
+  `minimal`/`ocean`/`forest` templates, compliant core+extension DD+ source);
+  the final Track A results are recorded in the documentation-update section
+  above.
 - Updated the local `dist/hardware-v054-eac3` test sheet with the pass results.
 - Bumped version to `0.5.5` while keeping `RELEASE_CODENAME = "Rainbow"`
   (`RELEASE_TIMELINE` shows `0.5.0–0.5.5` `"Rainbow"`). No functional code

@@ -146,18 +146,21 @@ Disc features
   framing; TV Series navigation and GPR0 Play All back-to-back playback;
   classic styling overrides; Noir 1080p, two-title Title List/Scenes, NVENC
   and x264 control, TV-range filter bypass, and full-range 10-bit → TV
-  BT.709 normalization on UBD-KM85C/Sony/Panasonic; Cinema template/Setup on
-  UBD-KM85C; v0.5.4 coreless E-AC-3 policy disc on Samsung UBD-KM85C (Tracks 1
-  and 3 AC-3 play; untouched E-AC-3 Tracks 2/4 silent as expected; Setup
-  labels/navigation) and Panasonic DP-UB420 (all four tracks play including
-  preserved E-AC-3). Burning verified with ImgBurn on Windows (earlier test
-  discs) and K3b on Linux (same HL-DT-ST BD-RE WH16NS40 burner; K3b policy
-  disc burn verified with full ISO SHA-256 readback match).
-- Software-verified but pending hardware validation: Samsung BD-J6300 for the
-  v0.5.2 three-disc kit and v0.5.4 policy disc; QSV/VA-API playback;
-  Minimal/Ocean/Forest templates; and core+extension Blu-ray DD+ passthrough
-  from a compliant source. Local NVENC/VA-API smokes passed (QSV was
-  unavailable on the build machine).
+  BT.709 normalization on all four players (v0.5.2 Discs 1–3 also matched on
+  Samsung BD-J6300); v0.5.5 VA-API 1080p and Forest template stress disc
+  passed on all four players; Cinema template/Setup on UBD-KM85C; v0.5.4
+  coreless E-AC-3 policy disc on Samsung UBD-KM85C (Tracks 1 and 3 AC-3 play;
+  untouched E-AC-3 Tracks 2/4 silent as expected; Setup labels/navigation)
+  and Panasonic DP-UB420 (all four tracks play including preserved E-AC-3).
+  Burning verified with ImgBurn on Windows (earlier test discs) and K3b on
+  Linux (Videos.iso, v0.5.4 policy disc, v0.5.5 VA-API and Forest discs on
+  the same HL-DT-ST BD-RE WH16NS40 burner; every K3b burn matched its ISO's
+  full SHA-256 on readback).
+- Software-verified but pending hardware validation: Samsung BD-J6300 run of
+  the v0.5.4 policy disc; QSV playback (unavailable on the build machine);
+  and core+extension Blu-ray DD+ passthrough from a compliant source.
+  Minimal/Ocean templates and non-classic Series layouts are deferred until
+  after 0.6.0 features, before v1.0.0.
 - ISO output packs only the BDMV and CERTIFICATE folders, ignoring unrelated
   sibling files in shared output locations.
 - Hardware H.264 Blu-ray encoding via NVENC, Intel QSV, or VA-API with strict
