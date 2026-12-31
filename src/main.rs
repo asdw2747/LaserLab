@@ -2,7 +2,9 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use laserlab::build::{BuildOptions, build, build_diagnostic};
 use laserlab::progress::Reporter;
-use laserlab::project::{DiscMode, Project, VideoEncoderMode, write_demo_project};
+use laserlab::project::{
+    DiscMode, Project, VideoEncoderMode, write_demo_project, write_popup_diagnostic_project,
+};
 use laserlab::{gui, media, util};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,6 +28,9 @@ enum Commands {
     Init {
         #[arg(default_value = "samples/demo")]
         dir: PathBuf,
+        /// Generate the two-audio/two-subtitle Pop-Up Menu diagnostic preset.
+        #[arg(long)]
+        popup_diagnostic: bool,
     },
     /// Encode and author a BDMV folder.
     Build {
@@ -141,7 +146,10 @@ fn parse_encoder_mode(value: &str) -> Result<VideoEncoderMode, String> {
 
 fn run_command(command: Commands) -> Result<()> {
     match command {
-        Commands::Init { dir } => init(&dir),
+        Commands::Init {
+            dir,
+            popup_diagnostic,
+        } => init(&dir, popup_diagnostic),
         Commands::Build {
             project,
             keep_work,
@@ -359,13 +367,17 @@ fn check(project: &Project) -> Result<()> {
     Ok(())
 }
 
-fn init(dir: &Path) -> Result<()> {
+fn init(dir: &Path, popup_diagnostic: bool) -> Result<()> {
     let tools = util::check_tools();
     if !tools.ok() {
         anyhow::bail!("{}", tools.issues.join("\n"));
     }
     std::fs::create_dir_all(dir)?;
-    let project_path = write_demo_project(dir)?;
+    let project_path = if popup_diagnostic {
+        write_popup_diagnostic_project(dir)?
+    } else {
+        write_demo_project(dir)?
+    };
     println!("Project: {}", project_path.display());
 
     let video = dir.join("feature.mp4");
@@ -386,6 +398,20 @@ fn init(dir: &Path) -> Result<()> {
             "lavfi",
             "-i",
             "sine=frequency=440:sample_rate=48000:duration=12",
+        ]);
+        if popup_diagnostic {
+            cmd.args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=660:sample_rate=48000:duration=12",
+            ]);
+        }
+        cmd.args(["-map", "0:v:0", "-map", "1:a:0"]);
+        if popup_diagnostic {
+            cmd.args(["-map", "2:a:0"]);
+        }
+        cmd.args([
             "-c:v",
             "libx264",
             "-preset",
@@ -400,6 +426,23 @@ fn init(dir: &Path) -> Result<()> {
         ])
         .arg(&video);
         util::run(&mut cmd, "ffmpeg demo video")?;
+    }
+    if popup_diagnostic {
+        for (name, text) in [
+            (
+                "subs-en.srt",
+                "1\n00:00:01,000 --> 00:00:03,500\nEnglish subtitle track 1\n\n2\n00:00:06,000 --> 00:00:09,000\nEnglish subtitle track 2\n",
+            ),
+            (
+                "subs-es.srt",
+                "1\n00:00:01,000 --> 00:00:03,500\nPista de subtítulos en español 1\n\n2\n00:00:06,000 --> 00:00:09,000\nPista de subtítulos en español 2\n",
+            ),
+        ] {
+            let path = dir.join(name);
+            if !path.exists() {
+                std::fs::write(path, text)?;
+            }
+        }
     }
 
     let background = dir.join("background.png");
@@ -484,6 +527,20 @@ mod tests {
         match parse(&["laserlab", "gui", "project.toml"]).unwrap() {
             Invocation::Gui(project) => {
                 assert_eq!(project.as_deref(), Some(Path::new("project.toml")))
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn init_accepts_popup_diagnostic_preset() {
+        match parse(&["laserlab", "init", "--popup-diagnostic", "popup-test"]).unwrap() {
+            Invocation::Cli(Commands::Init {
+                dir,
+                popup_diagnostic,
+            }) => {
+                assert_eq!(dir, PathBuf::from("popup-test"));
+                assert!(popup_diagnostic);
             }
             other => panic!("unexpected invocation: {other:?}"),
         }

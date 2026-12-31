@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.5.5 "Rainbow" — early preview.** LaserLab is published as an
+**LaserLab v0.6.0 "Pinkie Pie" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,13 +15,14 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.5.5 "Rainbow" is an early-preview release. Releases follow a
+LaserLab v0.6.0 "Pinkie Pie" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
 `laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
-`"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.3.0 was `"Twilight"`, and planned 1.0.0
-is `"Trixie"` followed by the planned 2.x villain codename arc led by
-`"Starlight"` for 4K UHD Blu-ray. All past/current/planned codenames stay
+`"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0 is `"Pinkie Pie"`, 0.3.0 was
+`"Twilight"`, and planned 1.0.0 is `"Trixie"` followed by the planned 2.x
+villain codename arc led by `"Starlight"` for 4K UHD Blu-ray. All
+past/current/planned codenames stay
 visible in the in-app **Release Codenames** timeline (right-click or
 double-click the version pill, or use the hover tooltip link). See
 [CHANGELOG.md](CHANGELOG.md) for what is included and
@@ -102,6 +103,17 @@ hardware-validated, pending, and planned work.
 - Core+extension Blu-ray DD+ passthrough from a compliant commercial source
   (software/smoke-verified with the AC-3-core test path; coreless policy modes
   are hardware-validated).
+- **v0.6.0 in-movie pop-up menu (IG stream)** and its
+  `laserlab init --popup-diagnostic` BD-RE test preset. Software/build checks
+  pass (PID `0x1400` IG stream injection, PMT/CLPI/MPLS `STN_table` registration,
+  HDMV button-command bytecode, and diagnostic ISO build), but playback of the
+  pop-up bar and its Resume / Next Chapter / Audio / Subtitles / Main Menu
+  buttons has not yet been run on physical players.
+- **v0.6.0 embedded chapter import UI, editable scene titles, and paginated
+  Scenes menus beyond 9 scenes.** The ffprobe chapter parser/import
+  normalization, editable titles, and 9-button page generation are covered by
+  tests; the existing chapter-jump pipeline is hardware-validated, while the
+  new named/paginated Scenes menu layouts need a BD-RE player check.
 
 **Coreless E-AC-3 / Dolby Digital Plus compatibility**
 
@@ -136,7 +148,8 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
 | 0.1.0–0.2.0 | Foundations | Core HDMV pipeline, Smart Bitrate, audio/subtitles, and TV Series mode with `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.5 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) with tsMuxeR core probing, expanded Setup/bitrate/cache support, and GUI policy controls, plus v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b on the same WH16NS40 burner) | Current |
+| 0.5.0–0.5.5 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) with tsMuxeR core probing, expanded Setup/bitrate/cache support, and GUI policy controls, plus v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b on the same WH16NS40 burner) | Shipped |
+| 0.6.0 | "Pinkie Pie" | Version 0.6.0 release identity (Pinkie Pie codename/quotes, #F472B6 / #EC4899 version-pill and timeline accents), embedded MKV/MP4 chapter import with editable scene titles, paginated 9-button Scenes menus, optional in-movie HDMV IG pop-up menu, and Pop-Up Menu BD-RE diagnostic preset | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC, HDR, next-generation audio) | Planned |
 
@@ -208,6 +221,30 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   directly from UTF-8 SubRip `.srt` files with the bundled font, wrapping,
   multi-line cues, and optional size/position/outline/margin/color styling
   (language-tagged, selectable with the player's Subtitle button)
+- **Embedded chapter import and editable scene titles**: `ffprobe -show_chapters`
+  reads embedded chapter start timestamps, names, and titles from `.mkv`,
+  `.mp4`, `.m4v`, `.mov`, and other containers that expose chapters. When the
+  selected title has source chapters, **Import Chapters (N)** appears in the
+  Scenes & Timeline toolbar and Title / Episode inspector; imports are sorted,
+  clamped inside the title duration, deduplicated at the 0.25 s scene gap, and
+  use Replace / Merge when scenes already exist. Each scene has an editable
+  title field (shown on the thumbnail card) and blank titles render as
+  `Scene N`; real embedded chapter names prefill automatically and scene titles
+  are rendered on Scenes menu buttons with clean ellipsis fitting. Scenes menus
+  paginate clean 9-button pages with Prev Page / Next Page / Back when a title
+  has more than 9 scenes, while every chapter mark stays in the `.mpls` mark list.
+- **Optional in-movie pop-up menu**: `[menu] popup_menu = true` (default
+  `false`, with an optional per-title `popup_menu = true|false` override and
+  checkboxes in Menu & Branding / Title / Episode) injects a lightweight HDMV
+  Interactive Graphics pop-up bar into each enabled title's movie `.m2ts` on
+  PID `0x1400` (stream type `0x91`), registered in the PMT, `.clpi`, and `.mpls`
+  `STN_table`. The bottom bar is styled with the active menu template and has
+  **Resume**, **Next Chapter** (`LinkMK` from PSR5+1), **Audio** (GPR cycle
+  `1→…→N→1`), **Subtitles** (`Off→1→…→N→Off`), and **Main Menu**
+  (`JumpTitle 0`) buttons using HDMV `SetStream` + GPR commands. Existing discs
+  are unchanged while the option is off. Software-verified only so far; use
+  `laserlab init --popup-diagnostic <dir>` to generate a two-audio, two-subtitle
+  BD-RE diagnostic preset for player testing.
 - **Six menu templates**: `classic`, `minimal`, `cinema`, `noir`, `ocean`,
   and `forest`
 - **Menu styling overrides**: accent color, heading color, background dimming,
@@ -216,8 +253,9 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   and shrink to stay clear of the subtitle/buttons, and long button labels
   shrink to fit.
 - **Visual scene/timeline editor** with draggable markers, thumbnail cards,
-  editable times, ±1s nudges, add/remove/sort, auto chapters, and inline
-  validation before building
+  editable scene titles and times, **Import Chapters (N)** with Replace/Merge,
+  ±1s nudges, add/remove/sort, auto chapters, paginated Scenes menu previews,
+  and inline validation before building
 - chapter marks and a scene-menu grid with thumbnails
 - a main menu with a background picture and optional background music
 - still HDMV menus that hold their last picture instead of running an infinite
@@ -272,10 +310,11 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   are written to `%LOCALAPPDATA%\LaserLab\startup.log` and shown in a native
   `MessageBoxW` dialog instead of exiting silently. `laserlab info` reports
   detected hardware encoders and the resolved encoder choice.
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.5.5
-  "Rainbow"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette), top toolbar with clickable `v0.5.5 "Rainbow"` release
-  badge, three-pane layout (Disc Summary + Titles/Episodes navigator with a
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.6.0
+  "Pinkie Pie"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
+  `DJ_PON3_CYAN` palette plus `PINKIE_PIE_PINK` / `PINKIE_PIE_MAGENTA` release
+  accents), top toolbar with clickable `v0.6.0 "Pinkie Pie"` release badge,
+  three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
   2x2-tab inspector), and bottom build-action/log dock. Tabs: **Title /
@@ -290,7 +329,7 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   Grid/Scenes previews), Special Features and Setup preview tabs, bonus-clip
   type selection, SRT subtitle styling, colored track/readiness badges, live
   build log, progress and cancellation, plus the Encoder selector with
-  detected-GPU badges and fallback warnings. The version pill cycles Rainbow
+  detected-GPU badges and fallback warnings. The version pill cycles Pinkie Pie
   studio quotes on click; right-click or double-click (or the hover-tooltip
   Codename Timeline link) opens the Release Codenames modal without touching
   project state.
@@ -422,8 +461,8 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.5.5 "Rainbow"`
-  pill cycles a short Rainbow status-bar quote (also previewed on hover) without
+- **Studio quotes and Release Codenames**: left-clicking the `v0.6.0 "Pinkie Pie"`
+  pill cycles a short Pinkie Pie status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
   **Release Codenames** modal, showing past, current, and planned codenames.
@@ -449,8 +488,11 @@ cargo test
 ./scripts/smoke-v04.sh      # v0.4.0 Movie + Series: Special Features pagination/return routing, Setup SetStream menus, background framing, bytecode graph
 ```
 
-`cargo test` (180 tests: 176 library + 4 CLI) covers the release codename quotes and
-`RELEASE_TIMELINE` (`src/version.rs`), background transform clamping/math,
+`cargo test` (193 tests: 188 library + 5 CLI) covers the release codename quotes and
+`RELEASE_TIMELINE` (`src/version.rs`), embedded `ffprobe` chapter parsing,
+scene title alignment/import clamping, paginated Scenes playlist allocation,
+in-movie pop-up IG stream/command bytecode (Resume/LinkMK/SetStream/JumpTitle),
+PMT/STN-table IG injection, background transform clamping/math,
 `SetStream` bytecode, Movie and Series Special Features/Play All exclusion and
 navigation graphs, project schema defaults/validation/round-trips (including
 shared output-root guardrails), template reflow and extra-button navigation,
@@ -568,6 +610,8 @@ template = "cinema"        # classic | minimal | cinema | noir | ocean | forest
 # bg_scale = 1.0           # 0.50 to 3.00; 1.0 = cover fit
 # bg_offset_x = 0.0        # -1.0 to 1.0; positive moves image right
 # bg_offset_y = 0.0        # -1.0 to 1.0; positive moves image down
+# Optional in-movie pop-up menu (IG stream; default false):
+# popup_menu = true        # per-title override: popup_menu = true|false under [[titles]]
 
 # Optional custom button positions in 1080p logical pixels [x, y, w, h]:
 # [menu.layout]
@@ -590,6 +634,9 @@ encoder = "x264"             # auto | x264 | nvenc | qsv | vaapi
 name = "Main Feature"
 video = "feature.mp4"
 chapters = [0.0, 60.0, 120.0]
+# Optional scene titles aligned with chapters (blank entries show "Scene N"):
+scene_titles = ["", "Opening", "Act 2"]
+# popup_menu = false        # optional per-title override of [menu] popup_menu
 menu_title = "Main Feature"
 menu_subtitle = "A personal Blu-ray"
 
@@ -626,11 +673,24 @@ kind = "special_feature"   # "feature" (default) | "special_feature"
 
 - `chapters` are seconds; the first point is the start of the title. Movie
   mode supports up to 9 main feature titles, TV Series mode supports up to 24
-  main episodes, and up to 9 scene buttons per title/episode are supported.
-  Special Features clips are tracked separately (up to 12, `MAX_SPECIAL_FEATURES`)
-  and do not count against the main feature/episode limits. Scene markers must
-  be at least 0.25s apart and before the end of the title; the editor timeline
-  and scene cards enforce and display these rules.
+  main episodes, and each title/episode supports up to 99 scene markers
+  (`MAX_SCENES = 99`). Scenes menus author clean 9-button pages with Prev Page /
+  Next Page / Back when a title has more than 9 scenes; all chapter points stay
+  in the `.mpls` marks list. `scene_titles` is an optional parallel array
+  aligned with `chapters` (index 0 is the start marker); blank/missing entries
+  display `Scene N`, and template rendering ellipsizes long titles to fit the
+  button. Embedded source chapters can be imported from the Scenes & Timeline
+  toolbar or Title inspector. Special Features clips are tracked separately
+  (up to 12, `MAX_SPECIAL_FEATURES`) and do not count against the main
+  feature/episode limits. Scene markers must be at least 0.25s apart and before
+  the end of the title; the editor timeline and scene cards enforce and display
+  these rules.
+- `[menu] popup_menu` defaults to `false` (existing projects/discs are
+  unchanged). Set it to `true` to inject the optional in-movie HDMV IG pop-up
+  bar into feature/episode/movie streams, or override per title with
+  `popup_menu = true|false` under `[[titles]]`. The pop-up bar is
+  software-verified pending player validation; `laserlab init --popup-diagnostic
+  <dir>` generates the two-audio/two-subtitle BD-RE diagnostic preset.
 - `special_features` defaults to `false`; `kind` on each `[[titles]]` entry
   defaults to `"feature"` and accepts `"feature"` or `"special_feature"`.
   Marking any clip `"special_feature"` while `special_features = false` is a
@@ -817,24 +877,32 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 - project-wide 1080p/720p and six built-in templates, plus per-project menu
   styling overrides (accent/heading colors, background dimming, heading scale,
   button corner radius)
-- visual scene/timeline editor with thumbnail cards, draggable timeline
-  markers, add/remove/sort times, ±1s nudges, auto chapters, and validation
+- visual scene/timeline editor with thumbnail cards, editable scene titles and
+  times, **Import Chapters (N)** from embedded source chapters (Replace/Merge),
+  draggable timeline markers, add/remove/sort times, ±1s nudges, auto chapters,
+  paginated 9-button Scenes menu pages, and validation
+- optional in-movie pop-up IG menu (`[menu] popup_menu` / per-title override):
+  bottom-bar Resume / Next Chapter / Audio / Subtitles / Main Menu commands,
+  PID `0x1400` movie stream injection, PMT/CLPI/MPLS registration, and the
+  `init --popup-diagnostic` BD-RE diagnostic preset (software-verified; player
+  validation pending)
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.5.5 "Rainbow", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.6.0 "Pinkie Pie", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
-  `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents, top toolbar, 250px Disc Summary +
+  `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents plus party-pink
+  `PINKIE_PIE_PINK` / `PINKIE_PIE_MAGENTA` release accents, top toolbar, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
   Special Features/Setup tabs and background panning, horizontal Scenes &
   Timeline deck (with bonus-clip placeholder), 350px four-tab inspector with
   clip-type, Special Features/Setup policy, and background framing controls,
   bottom build action bar with collapsible log drawer, track/readiness pills,
-  clickable release-codename version badge with Rainbow studio quotes, and the
+  clickable release-codename version badge with Pinkie Pie studio quotes, and the
   Release Codenames timeline modal, plus hardware-encoder selection and
   background detected-GPU badges
 - Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
-  `"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.3.0 was `"Twilight"`, planned 1.0.0 is
-  `"Trixie"`, and planned 2.0.0 is `"Starlight"` (4K UHD Blu-ray), which starts
-  the 2.x villain codename arc; past
+  `"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0 is `"Pinkie Pie"`, 0.3.0 was
+  `"Twilight"`, planned 1.0.0 is `"Trixie"`, and planned 2.0.0 is `"Starlight"`
+  (4K UHD Blu-ray), which starts the 2.x villain codename arc; past
   codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables
 - Toggleable Special Features menu with paginated 2×2 bonus-clip cards,
   Prev/Next/Main navigation, return-to-page playback routing, exclusion from
@@ -866,10 +934,13 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
 
 See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 
-- **Next validation work**: Samsung BD-J6300 run of the v0.5.4 coreless policy
-  disc, QSV hardware playback, and core+extension Blu-ray DD+ passthrough
-  from a compliant source. `minimal`/`ocean` templates and non-classic Series
-  layouts are deferred until after 0.6.0 features, before v1.0.0.
+- **Next validation work**: v0.6.0 in-movie pop-up menu diagnostic disc
+  (`laserlab init --popup-diagnostic`) on all players, paginated Scenes menus
+  and custom scene-title layout checks, Samsung BD-J6300 run of the v0.5.4
+  coreless policy disc, QSV hardware playback, and core+extension Blu-ray DD+
+  passthrough from a compliant source. `minimal`/`ocean` templates and
+  non-classic Series layouts are deferred until after 0.6.0 features, before
+  v1.0.0.
   NVENC/x264/VA-API 1080p, `noir`/`cinema`/`forest` templates, coreless
   E-AC-3 policies, TrueHD/Atmos + AC-3 core, DTS-HD HR, multichannel LPCM,
   720p authored PGS, and ImgBurn/K3b burning have passed on available
@@ -877,9 +948,10 @@ See [FEATURE_MAP.md](FEATURE_MAP.md) for the detailed feature map, including:
 - **Subtitle upgrades**: GUI preview, bold/italic/font choices, overlap handling,
   timing offsets, forced subtitles, and richer text subtitle formats.
 - **Menus and navigation**: per-title backgrounds, deeper custom layouts,
-  motion menus, and movie-mode pagination beyond 9 main titles/scenes (the
-  interactive Setup and Special Features pages landed in 0.4.0; TV Series
-  pagination up to 24 episodes landed in 0.2.0/0.3.0).
+  motion menus, and movie-mode pagination beyond 9 main titles (the interactive
+  Setup and Special Features pages landed in 0.4.0; scene pagination in clean
+  9-button pages landed in 0.6.0; TV Series pagination up to 24 episodes landed
+  in 0.2.0/0.3.0).
 - **Platform work**: Linux packaging, macOS, Windows installer/signing, and
   eventual UHD/HDR and BD-J considerations.
 - **Release work**: GitHub publication and CI, packaging and release automation,

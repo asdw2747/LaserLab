@@ -14,7 +14,10 @@ pub struct SeriesMenuIds {
     pub series_main: u16,
     pub pages: Vec<u16>,
     pub details: Vec<Option<u16>>,
+    /// First Scenes/Chapters page per episode (when submenus are enabled).
     pub scene_grids: Vec<Option<u16>>,
+    /// Additional Scenes/Chapters pages for episodes with more than 9 scenes.
+    pub scene_extra_pages: Vec<Vec<u16>>,
     /// Playback playlists for Special Features bonus clips (appended after
     /// regular menus when present).
     pub special_playback: Vec<u16>,
@@ -23,6 +26,20 @@ pub struct SeriesMenuIds {
     /// Optional Audio & Subtitles setup playlist.
     pub setup_menu: Option<u16>,
     pub total_playlists: u16,
+}
+
+impl SeriesMenuIds {
+    /// Playlist id for an episode's Scenes page (0-based).
+    pub fn scene_page(&self, episode_index: usize, page: usize) -> Option<u16> {
+        if page == 0 {
+            self.scene_grids.get(episode_index).copied().flatten()
+        } else {
+            self.scene_extra_pages
+                .get(episode_index)
+                .and_then(|pages| pages.get(page - 1))
+                .copied()
+        }
+    }
 }
 
 pub fn page_count(episode_count: usize, per_page: usize) -> usize {
@@ -56,6 +73,30 @@ pub fn allocate_series_ids_full(
     special_count: usize,
     has_setup: bool,
 ) -> SeriesMenuIds {
+    allocate_series_ids_with_scene_pages(
+        episode_count,
+        pages,
+        episode_submenus,
+        has_scenes,
+        special_count,
+        has_setup,
+        &[],
+    )
+}
+
+/// Allocate series playlist ids with optional extra Scenes-menu pages per
+/// episode (>9 scenes). Extra pages are appended after all legacy allocations
+/// so existing series playlist/title numbers stay stable.
+#[allow(clippy::too_many_arguments)]
+pub fn allocate_series_ids_with_scene_pages(
+    episode_count: usize,
+    pages: usize,
+    episode_submenus: bool,
+    has_scenes: &[bool],
+    special_count: usize,
+    has_setup: bool,
+    scene_page_counts: &[usize],
+) -> SeriesMenuIds {
     let mut next = 1u16;
     let mut alloc = || {
         let id = next;
@@ -86,12 +127,25 @@ pub fn allocate_series_ids_full(
     };
     let special_pages: Vec<u16> = (0..special_page_count).map(|_| alloc()).collect();
     let setup_menu = has_setup.then(&mut alloc);
+    let mut scene_extra_pages = vec![Vec::new(); episode_count];
+    if episode_submenus {
+        for (i, extra) in scene_extra_pages.iter_mut().enumerate() {
+            if !has_scenes.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let total = scene_page_counts.get(i).copied().unwrap_or(1).max(1);
+            for _ in 1..total {
+                extra.push(alloc());
+            }
+        }
+    }
     SeriesMenuIds {
         episodes,
         series_main,
         pages,
         details,
         scene_grids,
+        scene_extra_pages,
         special_playback,
         special_pages,
         setup_menu,
@@ -639,6 +693,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn series_scene_pages_append_after_legacy_allocations() {
+        let legacy = allocate_series_ids_full(1, 1, true, &[true], 0, false);
+        assert_eq!(legacy.scene_page(0, 0), legacy.scene_grids[0]);
+        assert_eq!(legacy.scene_page(0, 1), None);
+        let paged = allocate_series_ids_with_scene_pages(1, 1, true, &[true], 0, false, &[2]);
+        assert_eq!(paged.scene_page(0, 0), legacy.scene_grids[0]);
+        assert_eq!(paged.scene_page(0, 1), Some(legacy.total_playlists + 1));
+        assert_eq!(paged.total_playlists, legacy.total_playlists + 1);
+        assert_eq!(paged.scene_extra_pages.len(), 1);
+        assert_eq!(paged.scene_extra_pages[0].len(), 1);
     }
 
     #[test]

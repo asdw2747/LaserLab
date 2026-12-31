@@ -1,7 +1,9 @@
 use crate::util::fmt_time;
 
-/// A title can have at most nine scene buttons (the start marker at 0 is not a scene).
-pub const MAX_SCENES: usize = 9;
+/// Scenes are shown in clean 9-button pages on Scenes menus.
+pub const SCENES_PER_PAGE: usize = 9;
+/// A title can have many scenes across paginated Scenes menu pages.
+pub const MAX_SCENES: usize = 99;
 /// Chapter array includes the fixed start marker plus scene markers.
 pub const MAX_CHAPTERS: usize = MAX_SCENES + 1;
 /// Minimum spacing between scene markers and neighboring markers.
@@ -110,6 +112,161 @@ pub fn shift_scene_time(chapters: &mut [f64], scene: usize, delta: f64, duration
     }
 }
 
+/// Clean an embedded chapter title for storage/prefill. Generic
+/// `Chapter 1`-style names are treated as untitled so the UI displays
+/// `Scene N` instead.
+pub fn clean_chapter_title(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            pending_space = !cleaned.is_empty();
+            continue;
+        }
+        if pending_space {
+            cleaned.push(' ');
+            pending_space = false;
+        }
+        cleaned.push(ch);
+    }
+    let trimmed = cleaned.trim();
+    if is_generic_chapter_title(trimmed) {
+        return String::new();
+    }
+    trimmed.chars().take(120).collect()
+}
+
+fn is_generic_chapter_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("chapter") else {
+        return false;
+    };
+    let rest = rest.trim();
+    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Convert embedded container chapters into LaserLab chapters (fixed 0.0
+/// start marker + scene points) and aligned scene titles. Values are clamped
+/// to the valid scene window, sorted, deduplicated with `MIN_SCENE_GAP`, and
+/// capped at `MAX_SCENES`.
+pub fn import_embedded_chapters(
+    media_chapters: &[crate::media::EmbeddedChapter],
+    duration: f64,
+) -> (Vec<f64>, Vec<String>) {
+    merge_embedded_chapters(&[], &[], media_chapters, duration)
+}
+
+/// Merge embedded chapters with existing scene times/titles. Existing scenes
+/// win collisions; imported points that fall too close are skipped.
+pub fn merge_embedded_chapters(
+    existing_chapters: &[f64],
+    existing_titles: &[String],
+    media_chapters: &[crate::media::EmbeddedChapter],
+    duration: f64,
+) -> (Vec<f64>, Vec<String>) {
+    #[derive(Clone)]
+    struct Candidate {
+        time: f64,
+        title: String,
+        existing: bool,
+    }
+    let mut candidates = Vec::new();
+    for (i, time) in existing_chapters.iter().copied().enumerate() {
+        if !time.is_finite() || time < 0.0 {
+            continue;
+        }
+        let title = existing_titles
+            .get(i)
+            .map(|s| clean_chapter_title(s))
+            .unwrap_or_default();
+        candidates.push(Candidate {
+            time,
+            title,
+            existing: true,
+        });
+    }
+    if duration.is_finite() && duration > 0.0 {
+        let hard_end = (duration - END_MARGIN - 0.001).max(0.0);
+        for chapter in media_chapters {
+            if !chapter.start_time.is_finite() || chapter.start_time < 0.0 {
+                continue;
+            }
+            if chapter.start_time <= 1e-6 {
+                continue;
+            }
+            let title = chapter
+                .title
+                .as_deref()
+                .map(clean_chapter_title)
+                .unwrap_or_default();
+            candidates.push(Candidate {
+                time: chapter.start_time.clamp(0.0, hard_end),
+                title,
+                existing: false,
+            });
+        }
+    }
+    candidates.sort_by(|a, b| {
+        a.time
+            .partial_cmp(&b.time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut out: Vec<Candidate> = Vec::new();
+    for mut candidate in candidates {
+        if candidate.time <= 1e-6 {
+            if out.is_empty() {
+                out.push(Candidate {
+                    time: 0.0,
+                    title: String::new(),
+                    existing: candidate.existing,
+                });
+            }
+            continue;
+        }
+        let duration_limit = if duration.is_finite() && duration > 0.0 {
+            (duration - END_MARGIN).max(0.0)
+        } else {
+            f64::INFINITY
+        };
+        if candidate.time >= duration_limit {
+            candidate.time = (duration_limit - 0.001).max(0.0);
+        }
+        if let Some(last) = out.last_mut() {
+            let gap = candidate.time - last.time;
+            if gap + 1e-9 < MIN_SCENE_GAP {
+                if candidate.existing && !last.existing {
+                    let time = candidate.time.max(last.time + MIN_SCENE_GAP);
+                    if time < duration_limit {
+                        candidate.time = time;
+                        *last = candidate;
+                    }
+                }
+                continue;
+            }
+        }
+        if out.len() >= MAX_CHAPTERS {
+            break;
+        }
+        out.push(candidate);
+    }
+    if out.is_empty() || out[0].time > 1e-9 {
+        out.insert(
+            0,
+            Candidate {
+                time: 0.0,
+                title: String::new(),
+                existing: true,
+            },
+        );
+    } else {
+        out[0].time = 0.0;
+        out[0].title.clear();
+    }
+    let chapters = out.iter().map(|c| c.time).collect();
+    let titles = out.iter().map(|c| c.title.clone()).collect();
+    (chapters, titles)
+}
+
 /// Evenly spaced chapter times (0s plus up to four scenes) for a known duration.
 pub fn auto_chapters(duration: f64) -> Option<Vec<f64>> {
     if !duration.is_finite() || duration <= 0.0 {
@@ -216,8 +373,9 @@ mod tests {
 
     #[test]
     fn add_scene_respects_limits_and_short_titles() {
-        let full = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
-        assert_eq!(add_scene_time(&full, Some(20.0)), None);
+        let full: Vec<f64> = (0..MAX_CHAPTERS).map(|i| i as f64).collect();
+        assert_eq!(add_scene_time(&full, Some(200.0)), None);
+        assert!(add_scene_time(&full[..MAX_CHAPTERS - 1], Some(200.0)).is_some());
         assert_eq!(add_scene_time(&[0.0], Some(0.3)), None);
         assert_eq!(add_scene_time(&[0.0], Some(0.0)), None);
     }
@@ -266,13 +424,65 @@ mod tests {
                 .any(|i| i.scene == Some(0) && i.message.contains("end"))
         );
 
-        let too_many = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
-        let issues = validate_scene_times(&too_many, Some(20.0));
+        let too_many: Vec<f64> = (0..=MAX_SCENES + 1).map(|i| i as f64).collect();
+        let issues = validate_scene_times(&too_many, Some(500.0));
         assert!(
             issues
                 .iter()
                 .any(|i| i.scene.is_none() && i.message.contains("at most"))
         );
+    }
+
+    #[test]
+    fn embedded_chapter_import_preserves_titles_and_clamps_out_of_range() {
+        use crate::media::EmbeddedChapter;
+        let embedded = vec![
+            EmbeddedChapter {
+                start_time: 0.0,
+                title: Some("Opening".to_string()),
+            },
+            EmbeddedChapter {
+                start_time: 12.5,
+                title: Some("  Chapter 2\nTitle  ".to_string()),
+            },
+            EmbeddedChapter {
+                start_time: 30.0,
+                title: Some("Chapter 3".to_string()),
+            },
+            EmbeddedChapter {
+                start_time: 400.0,
+                title: Some("Too Late".to_string()),
+            },
+            EmbeddedChapter {
+                start_time: 400.5,
+                title: Some("Also Too Late".to_string()),
+            },
+        ];
+        let (chapters, titles) = import_embedded_chapters(&embedded, 60.0);
+        assert_eq!(chapters[0], 0.0);
+        assert_eq!(titles[0], "");
+        assert_eq!(chapters[1], 12.5);
+        assert_eq!(titles[1], "Chapter 2 Title");
+        // Generic "Chapter 3" is treated as untitled; out-of-range chapters
+        // are clamped inside the valid end margin and a colliding clamp is
+        // dropped.
+        assert_eq!(chapters.len(), 4);
+        assert_eq!(titles[2], "");
+        assert_eq!(titles[3], "Too Late");
+        assert!(chapters[3] < 60.0 - END_MARGIN);
+        assert!(validate_scene_times(&chapters, Some(60.0)).is_empty());
+
+        let (only_start, only_titles) = import_embedded_chapters(&[], 60.0);
+        assert_eq!(only_start, vec![0.0]);
+        assert_eq!(only_titles, vec![String::new()]);
+
+        // Merge keeps existing scenes and adds new embedded chapters.
+        let existing_titles = vec![String::new(), "Existing".to_string()];
+        let (merged, merged_titles) =
+            merge_embedded_chapters(&[0.0, 20.0], &existing_titles, &embedded, 60.0);
+        assert!(merged.contains(&20.0));
+        assert!(merged.contains(&12.5));
+        assert!(merged_titles.iter().any(|t| t == "Existing"));
     }
 
     #[test]

@@ -4,7 +4,9 @@
 //! palette. The accent names are also a small nod to the release-codename
 //! roadmap: `TWILIGHT_COBALT` is the primary action color for 0.3.0
 //! ("Twilight"), `TRIXIE_COBALT` is its hover/highlight partner on the road to
-//! 1.0.0 ("Trixie"), and `DJ_PON3_CYAN` is the cool secondary highlight.
+//! 1.0.0 ("Trixie"), `DJ_PON3_CYAN` is the cool secondary highlight, and
+//! `PINKIE_PIE_PINK` / `PINKIE_PIE_MAGENTA` are the party pink accents for
+//! 0.6.0 ("Pinkie Pie") version pill and timeline badge.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, vec2,
@@ -16,6 +18,10 @@ pub const TWILIGHT_COBALT: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
 pub const TRIXIE_COBALT: Color32 = Color32::from_rgb(0x3B, 0x82, 0xF6);
 /// Cool cyan highlight for subtle accents, pills and the version badge.
 pub const DJ_PON3_CYAN: Color32 = Color32::from_rgb(0x22, 0xD3, 0xEE);
+/// Party magenta-pink accent for the 0.6.0 "Pinkie Pie" version pill and timeline.
+pub const PINKIE_PIE_PINK: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
+/// Deeper pink highlight for Pinkie Pie borders, hover states and the timeline badge.
+pub const PINKIE_PIE_MAGENTA: Color32 = Color32::from_rgb(0xEC, 0x48, 0x99);
 
 /// Application canvas behind the center stage.
 pub const CANVAS: Color32 = Color32::from_rgb(0x10, 0x13, 0x1A);
@@ -205,6 +211,8 @@ mod tests {
         assert_eq!(TWILIGHT_COBALT, Color32::from_rgb(0x25, 0x63, 0xEB));
         assert_eq!(TRIXIE_COBALT, Color32::from_rgb(0x3B, 0x82, 0xF6));
         assert_eq!(DJ_PON3_CYAN, Color32::from_rgb(0x22, 0xD3, 0xEE));
+        assert_eq!(PINKIE_PIE_PINK, Color32::from_rgb(0xF4, 0x72, 0xB6));
+        assert_eq!(PINKIE_PIE_MAGENTA, Color32::from_rgb(0xEC, 0x48, 0x99));
         assert_eq!(CANVAS, Color32::from_rgb(0x10, 0x13, 0x1A));
         assert_eq!(PANEL, Color32::from_rgb(0x17, 0x1C, 0x26));
         assert_eq!(WIDGET, Color32::from_rgb(0x1E, 0x25, 0x33));

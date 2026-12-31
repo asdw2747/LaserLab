@@ -528,6 +528,8 @@ pub fn apply_episode_rules(
             }
             chapters.truncate(crate::scenes::MAX_CHAPTERS);
             title.chapters = chapters;
+            title.scene_titles = vec![String::new(); title.chapters.len()];
+            title.sync_scene_titles();
             report.chapter_episodes += 1;
         }
     }

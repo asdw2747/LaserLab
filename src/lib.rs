@@ -12,6 +12,7 @@ pub mod m2ts;
 pub mod media;
 pub mod menu;
 pub mod pgs;
+pub mod popup;
 pub mod progress;
 pub mod project;
 pub mod scenes;

@@ -13,18 +13,20 @@ use crate::hdmv::{
 };
 use crate::ig::{Button, ig_stream};
 use crate::imagegen::Canvas;
-use crate::m2ts::{ClipScan, scan, set_stream_types, stream_pids};
+use crate::m2ts::{ClipScan, inject_ig_stream, scan, set_stream_types, stream_pids};
 use crate::media::{
     IG_PID, MediaInfo, MenuEncode, MovieEncode, PG_PID, PMT_PID, VIDEO_PID, encode_menu,
     encode_movie, probe, thumbnail,
 };
 use crate::menu::{self, DetailAction, PageNavKind};
 use crate::pgs;
+use crate::popup;
 use crate::progress::Reporter;
 use crate::project::{
     DiscMode, DiscSize, MAX_SERIES_EPISODES, MAX_SUBTITLE_TRACKS, MAX_TITLES, OutputResolution,
     Project, TitleConfig, language_bytes,
 };
+use crate::scenes;
 use crate::template::{
     self, MenuTheme, Rect, TitleListLayout, main_layout_full, paint_main_background,
     paint_scenes_background, rect_navs, scenes_layout_with_overrides, title_list_extras_layout,
@@ -392,14 +394,29 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         .map(|run| Some(run.audio_resolved.as_slice()))
         .collect();
     let setup_active = features::setup_menu_active_with_plans(project, &resolved_audio_plans);
-    let ids = features::allocate_movie_menu_ids(feature_count, special_count, setup_active)?;
-    let has_titles = feature_count > 1;
-    let special_pages = features::special_feature_pages(project);
-    let root_title = ids.root_title();
     let feature_scene_counts: Vec<usize> = feature_indices
         .iter()
         .map(|&gi| project.titles[gi].scene_chapters().len())
         .collect();
+    let feature_scene_page_counts: Vec<usize> = feature_scene_counts
+        .iter()
+        .map(|&count| {
+            if count == 0 {
+                1
+            } else {
+                count.div_ceil(scenes::SCENES_PER_PAGE)
+            }
+        })
+        .collect();
+    let ids = features::allocate_movie_menu_ids_with_scene_pages(
+        feature_count,
+        special_count,
+        setup_active,
+        &feature_scene_page_counts,
+    )?;
+    let has_titles = feature_count > 1;
+    let special_pages = features::special_feature_pages(project);
+    let root_title = ids.root_title();
     let graph = features::build_movie_graph(&ids, &feature_scene_counts)?;
     let scene_aux_indices = &graph.scene_aux_indices;
 
@@ -420,12 +437,25 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         ensure_dir(&bdmv.join(dir))?;
     }
     ensure_dir(&cert.join("BACKUP"))?;
+    let mut final_scans: Vec<Option<ClipScan>> = vec![None; project.titles.len()];
     for (gi, run) in title_runs.iter().enumerate() {
         let playback = ids.playback_for_title(project, gi)?;
-        link_or_copy(
-            &run.movie_clip,
-            &bdmv.join(format!("STREAM/{:05}.m2ts", playback)),
-        )?;
+        let dest = bdmv.join(format!("STREAM/{:05}.m2ts", playback));
+        let popup = project.popup_menu_for_title(gi);
+        if popup {
+            copy_file(&run.movie_clip, &dest)?;
+            let ig = popup::popup_ig_stream(
+                theme,
+                project.resolution(),
+                &video_attr,
+                run.audio_attrs.len(),
+                run.pg_langs.len(),
+            )?;
+            inject_ig_stream(&dest, &ig, run.movie_scan.first_pts, PMT_PID, IG_PID)?;
+            final_scans[gi] = Some(scan(&dest, VIDEO_PID)?);
+        } else {
+            link_or_copy(&run.movie_clip, &dest)?;
+        }
     }
 
     let menu_total = (2 * feature_count
@@ -540,59 +570,127 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         let _ = title;
     }
 
-    // Feature Scenes menus.
+    // Feature Scenes menus (paginated in clean 9-button pages when needed).
     for (feature_ordinal, &gi) in feature_indices.iter().enumerate() {
-        reporter.check_cancel()?;
         let title = &project.titles[gi];
         let scene_times: Vec<f64> = title.scene_chapters().to_vec();
-        let layout =
-            scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout);
-        let scene_subtitle = if has_titles {
-            project.title_heading(gi)
-        } else {
-            "Select a scene".to_string()
-        };
-        let mut buttons = Vec::with_capacity(scene_times.len() + 1);
-        for (k, time) in scene_times.iter().enumerate() {
-            let thumb = thumbnail(&title.video, *time)?;
-            let rect = layout.cell(k);
-            let nav = scene_nav(k, &layout, scene_times.len());
-            buttons.push(MenuButtonSpec {
-                id: format!("scene-{k}"),
-                label: format!("Scene {}", k + 1),
-                rect,
-                art: MenuButtonArt::Scene(thumb),
-                commands: vec![jump_object(scene_aux_indices[feature_ordinal][k])],
-                nav,
-            });
-        }
-        let back_index = buttons.len();
-        let mut back_nav = [Some(back_index); 4];
-        back_nav[0] = Some(if back_index > 0 {
-            back_index - 1
-        } else {
-            back_index
-        });
-        buttons.push(MenuButtonSpec {
-            id: "back".to_string(),
-            label: "Back".to_string(),
-            rect: layout.back,
-            art: MenuButtonArt::Text,
-            commands: vec![jump_title(ids.feature_main[feature_ordinal])],
-            nav: back_nav,
-        });
-        encoded_menus.push(encode_one_menu(MenuSpec {
-            playlist_id: ids.feature_scenes[feature_ordinal],
-            background: paint_scenes_background(theme, &base_canvas, "Scenes", &scene_subtitle),
-            buttons,
-            default: if scene_times.is_empty() {
-                back_index
+        let page_count = feature_scene_page_counts[feature_ordinal];
+        let paginated = page_count > 1;
+        for page in 0..page_count {
+            reporter.check_cancel()?;
+            let start = page * scenes::SCENES_PER_PAGE;
+            let end = (start + scenes::SCENES_PER_PAGE).min(scene_times.len());
+            let page_len = end.saturating_sub(start);
+            let layout = if paginated {
+                scenes_layout_with_overrides(template, scenes::SCENES_PER_PAGE, &Default::default())
             } else {
-                0
-            },
-            required_audio_streams: 0,
-            pg_langs: Vec::new(),
-        })?);
+                scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout)
+            };
+            let base_subtitle = if has_titles {
+                project.title_heading(gi)
+            } else {
+                "Select a scene".to_string()
+            };
+            let scene_subtitle = if paginated {
+                if base_subtitle.is_empty() {
+                    format!("Page {} of {}", page + 1, page_count)
+                } else {
+                    format!("{base_subtitle} · Page {} of {}", page + 1, page_count)
+                }
+            } else {
+                base_subtitle
+            };
+            let mut buttons = Vec::with_capacity(page_len + 3);
+            for slot in 0..page_len {
+                let k = start + slot;
+                let time = scene_times[k];
+                let thumb = thumbnail(&title.video, time)?;
+                let rect = layout.cell(slot);
+                let nav = if paginated {
+                    [None; 4]
+                } else {
+                    scene_nav(slot, &layout, scene_times.len())
+                };
+                buttons.push(MenuButtonSpec {
+                    id: format!("scene-{k}"),
+                    label: title.scene_display_title(k),
+                    rect,
+                    art: MenuButtonArt::Scene(thumb),
+                    commands: vec![jump_object(scene_aux_indices[feature_ordinal][k])],
+                    nav,
+                });
+            }
+            let back_index;
+            if paginated {
+                let nav_rects = scenes_page_nav_rects(page > 0, page + 1 < page_count);
+                let mut nav_specs: Vec<(&str, &str, Rect, u16)> = Vec::new();
+                let mut nav_idx = 0usize;
+                if page > 0 {
+                    if let Some(id) = ids.scene_page(feature_ordinal, page - 1) {
+                        nav_specs.push(("prev-page", "Prev Page", nav_rects[nav_idx], id));
+                        nav_idx += 1;
+                    }
+                }
+                if page + 1 < page_count {
+                    if let Some(id) = ids.scene_page(feature_ordinal, page + 1) {
+                        nav_specs.push(("next-page", "Next Page", nav_rects[nav_idx], id));
+                        nav_idx += 1;
+                    }
+                }
+                nav_specs.push((
+                    "back",
+                    "Back",
+                    nav_rects[nav_idx],
+                    ids.feature_main[feature_ordinal],
+                ));
+                for (id, label, rect, target) in nav_specs {
+                    buttons.push(MenuButtonSpec {
+                        id: id.to_string(),
+                        label: label.to_string(),
+                        rect,
+                        art: MenuButtonArt::Text,
+                        commands: vec![jump_title(target)],
+                        nav: [None; 4],
+                    });
+                }
+                let rects: Vec<Rect> = buttons.iter().map(|b| b.rect).collect();
+                let navs = rect_navs(&rects);
+                for (button, nav) in buttons.iter_mut().zip(navs) {
+                    button.nav = nav;
+                }
+                back_index = buttons.len() - 1;
+            } else {
+                back_index = buttons.len();
+                let mut back_nav = [Some(back_index); 4];
+                back_nav[0] = Some(if back_index > 0 {
+                    back_index - 1
+                } else {
+                    back_index
+                });
+                buttons.push(MenuButtonSpec {
+                    id: "back".to_string(),
+                    label: "Back".to_string(),
+                    rect: layout.back,
+                    art: MenuButtonArt::Text,
+                    commands: vec![jump_title(ids.feature_main[feature_ordinal])],
+                    nav: back_nav,
+                });
+            }
+            let playlist_id = if page == 0 {
+                ids.feature_scenes[feature_ordinal]
+            } else {
+                ids.scene_page(feature_ordinal, page)
+                    .ok_or_else(|| anyhow::anyhow!("missing scene page playlist"))?
+            };
+            encoded_menus.push(encode_one_menu(MenuSpec {
+                playlist_id,
+                background: paint_scenes_background(theme, &base_canvas, "Scenes", &scene_subtitle),
+                buttons,
+                default: if page_len == 0 { back_index } else { 0 },
+                required_audio_streams: 0,
+                pg_langs: Vec::new(),
+            })?);
+        }
     }
 
     // Multi-feature title list (main features only; bonus clips live behind
@@ -798,22 +896,20 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
 
     for (gi, run) in title_runs.iter().enumerate() {
         let playlist_id = ids.playback_for_title(project, gi)?;
-        let marks: Vec<Mark> = run
-            .movie_marks
-            .iter()
-            .map(|time| Mark {
-                item: 0,
-                time: *time,
-            })
+        let scan = final_scans[gi].as_ref().unwrap_or(&run.movie_scan);
+        let popup = project.popup_menu_for_title(gi);
+        let marks: Vec<Mark> = chapter_marks(&project.titles[gi].chapters, scan)
+            .into_iter()
+            .map(|time| Mark { item: 0, time })
             .collect();
         let item = PlayItem {
             clip: format!("{playlist_id:05}"),
-            in_time: (run.movie_scan.first_pts / 2) as u32,
-            out_time: (run.movie_scan.end_pts / 2) as u32,
+            in_time: (scan.first_pts / 2) as u32,
+            out_time: (scan.end_pts / 2) as u32,
             video: video_attr.clone(),
             audio: run.audio_attrs.clone(),
             pg: run.pg_langs.clone(),
-            ig: false,
+            ig: popup,
             still_mode: 0,
             still_time: 0,
             uo: 0,
@@ -826,13 +922,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         write_pair(
             &bdmv,
             &format!("CLIPINF/{playlist_id:05}.clpi"),
-            &clpi(
-                &run.movie_scan,
-                &video_attr,
-                &run.audio_attrs,
-                &run.pg_langs,
-                false,
-            ),
+            &clpi(scan, &video_attr, &run.audio_attrs, &run.pg_langs, popup),
         )?;
     }
     for menu in &encoded_menus {
@@ -870,6 +960,11 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     }
     for id in &ids.special_pages {
         interactive.push(*id as usize - 1);
+    }
+    for pages in &ids.feature_scene_extra_pages {
+        for id in pages {
+            interactive.push(*id as usize - 1);
+        }
     }
     if let Some(id) = ids.setup_menu {
         interactive.push(id as usize - 1);
@@ -983,14 +1078,26 @@ fn build_series(
         .iter()
         .map(|&gi| !project.titles[gi].scene_chapters().is_empty())
         .collect();
+    let series_scene_page_counts: Vec<usize> = feature_indices
+        .iter()
+        .map(|&gi| {
+            let count = project.titles[gi].scene_chapters().len();
+            if count == 0 {
+                0
+            } else {
+                count.div_ceil(scenes::SCENES_PER_PAGE)
+            }
+        })
+        .collect();
     let special_pages = features::special_feature_pages(project);
-    let ids = menu::allocate_series_ids_full(
+    let ids = menu::allocate_series_ids_with_scene_pages(
         n,
         page_count,
         submenus,
         &has_scenes,
         special_count,
         setup_active,
+        &series_scene_page_counts,
     );
     reporter.log(format!(
         "Series mode: {} episode(s), {} page(s), {} per page, episode submenus {}",
@@ -1032,15 +1139,29 @@ fn build_series(
             playback_by_title[gi] = ids.special_playback[sp];
         }
     }
+    let theme = MenuTheme::from_menu(&project.menu);
+    let mut final_scans: Vec<Option<ClipScan>> = vec![None; project.titles.len()];
     for (gi, run) in title_runs.iter().enumerate() {
         let playback = playback_by_title[gi];
         if playback == 0 {
             continue;
         }
-        link_or_copy(
-            &run.movie_clip,
-            &bdmv.join(format!("STREAM/{:05}.m2ts", playback)),
-        )?;
+        let dest = bdmv.join(format!("STREAM/{:05}.m2ts", playback));
+        let popup = project.popup_menu_for_title(gi);
+        if popup {
+            copy_file(&run.movie_clip, &dest)?;
+            let ig = popup::popup_ig_stream(
+                theme,
+                project.resolution(),
+                video_attr,
+                run.audio_attrs.len(),
+                run.pg_langs.len(),
+            )?;
+            inject_ig_stream(&dest, &ig, run.movie_scan.first_pts, PMT_PID, IG_PID)?;
+            final_scans[gi] = Some(scan(&dest, VIDEO_PID)?);
+        } else {
+            link_or_copy(&run.movie_clip, &dest)?;
+        }
     }
 
     let theme = MenuTheme::from_menu(&project.menu);
@@ -1218,7 +1339,7 @@ fn build_series(
                     DetailAction::Scenes => (
                         "episode-scenes",
                         "Scenes / Chapters",
-                        ids.scene_grids[ep].unwrap_or(detail_id),
+                        ids.scene_page(ep, 0).unwrap_or(detail_id),
                     ),
                     DetailAction::Back => ("back-episodes", "Back to Episodes", page_id),
                 };
@@ -1257,57 +1378,115 @@ fn build_series(
             if !has_scenes[ep] {
                 continue;
             }
-            reporter.check_cancel()?;
             let gi = feature_indices[ep];
             let title = &project.titles[gi];
             let scene_times: Vec<f64> = title.scene_chapters().to_vec();
-            let layout =
-                scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout);
-            let grid_id = ids.scene_grids[ep]
-                .ok_or_else(|| anyhow::anyhow!("missing episode scene playlist id"))?;
+            let page_count = series_scene_page_counts[ep].max(1);
+            let paginated = page_count > 1;
             let detail_id = ids.details[ep]
                 .ok_or_else(|| anyhow::anyhow!("missing episode detail playlist id"))?;
-            let mut buttons = Vec::with_capacity(scene_times.len() + 1);
-            for (k, time) in scene_times.iter().enumerate() {
-                let thumb = thumbnail(&title.video, *time)?;
-                buttons.push(MenuButtonSpec {
-                    id: format!("episode-{ep}-scene-{k}"),
-                    label: format!("Scene {}", k + 1),
-                    rect: layout.cell(k),
-                    art: MenuButtonArt::Scene(thumb),
-                    commands: vec![set_gpr(0, 0), jump_object(scene_aux_indices[ep][k])],
-                    nav: scene_nav(k, &layout, scene_times.len()),
+            let episode_subtitle = menu::episode_code_title(project, gi);
+            for page in 0..page_count {
+                reporter.check_cancel()?;
+                let start = page * scenes::SCENES_PER_PAGE;
+                let end = (start + scenes::SCENES_PER_PAGE).min(scene_times.len());
+                let page_len = end.saturating_sub(start);
+                let layout = if paginated {
+                    scenes_layout_with_overrides(
+                        template,
+                        scenes::SCENES_PER_PAGE,
+                        &Default::default(),
+                    )
+                } else {
+                    scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout)
+                };
+                let grid_id = ids
+                    .scene_page(ep, page)
+                    .ok_or_else(|| anyhow::anyhow!("missing episode scene playlist id"))?;
+                let subtitle = if paginated {
+                    format!("{episode_subtitle} · Page {} of {}", page + 1, page_count)
+                } else {
+                    episode_subtitle.clone()
+                };
+                let mut buttons = Vec::with_capacity(page_len + 3);
+                for slot in 0..page_len {
+                    let k = start + slot;
+                    let time = scene_times[k];
+                    let thumb = thumbnail(&title.video, time)?;
+                    let nav = if paginated {
+                        [None; 4]
+                    } else {
+                        scene_nav(slot, &layout, scene_times.len())
+                    };
+                    buttons.push(MenuButtonSpec {
+                        id: format!("episode-{ep}-scene-{k}"),
+                        label: title.scene_display_title(k),
+                        rect: layout.cell(slot),
+                        art: MenuButtonArt::Scene(thumb),
+                        commands: vec![set_gpr(0, 0), jump_object(scene_aux_indices[ep][k])],
+                        nav,
+                    });
+                }
+                let back_index;
+                if paginated {
+                    let nav_rects = scenes_page_nav_rects(page > 0, page + 1 < page_count);
+                    let mut nav_specs: Vec<(&str, &str, Rect, u16)> = Vec::new();
+                    let mut nav_idx = 0usize;
+                    if page > 0 {
+                        if let Some(id) = ids.scene_page(ep, page - 1) {
+                            nav_specs.push(("prev-page", "Prev Page", nav_rects[nav_idx], id));
+                            nav_idx += 1;
+                        }
+                    }
+                    if page + 1 < page_count {
+                        if let Some(id) = ids.scene_page(ep, page + 1) {
+                            nav_specs.push(("next-page", "Next Page", nav_rects[nav_idx], id));
+                            nav_idx += 1;
+                        }
+                    }
+                    nav_specs.push(("back", "Back", nav_rects[nav_idx], detail_id));
+                    for (id, label, rect, target) in nav_specs {
+                        buttons.push(MenuButtonSpec {
+                            id: id.to_string(),
+                            label: label.to_string(),
+                            rect,
+                            art: MenuButtonArt::Text,
+                            commands: crate::series::normal_play_commands(target),
+                            nav: [None; 4],
+                        });
+                    }
+                    let rects: Vec<Rect> = buttons.iter().map(|b| b.rect).collect();
+                    let navs = rect_navs(&rects);
+                    for (button, nav) in buttons.iter_mut().zip(navs) {
+                        button.nav = nav;
+                    }
+                    back_index = buttons.len() - 1;
+                } else {
+                    back_index = buttons.len();
+                    let mut back_nav = [Some(back_index); 4];
+                    back_nav[0] = Some(if back_index > 0 {
+                        back_index - 1
+                    } else {
+                        back_index
+                    });
+                    buttons.push(MenuButtonSpec {
+                        id: "back".to_string(),
+                        label: "Back".to_string(),
+                        rect: layout.back,
+                        art: MenuButtonArt::Text,
+                        commands: crate::series::normal_play_commands(detail_id),
+                        nav: back_nav,
+                    });
+                }
+                specs.push(MenuSpec {
+                    playlist_id: grid_id,
+                    background: paint_scenes_background(theme, &base_canvas, "Scenes", &subtitle),
+                    buttons,
+                    default: if page_len == 0 { back_index } else { 0 },
+                    required_audio_streams: 0,
+                    pg_langs: Vec::new(),
                 });
             }
-            let back_index = buttons.len();
-            let mut back_nav = [Some(back_index); 4];
-            back_nav[0] = Some(if back_index > 0 {
-                back_index - 1
-            } else {
-                back_index
-            });
-            buttons.push(MenuButtonSpec {
-                id: "back".to_string(),
-                label: "Back".to_string(),
-                rect: layout.back,
-                art: MenuButtonArt::Text,
-                commands: crate::series::normal_play_commands(detail_id),
-                nav: back_nav,
-            });
-            let episode_subtitle = menu::episode_code_title(project, gi);
-            specs.push(MenuSpec {
-                playlist_id: grid_id,
-                background: paint_scenes_background(
-                    theme,
-                    &base_canvas,
-                    "Scenes",
-                    &episode_subtitle,
-                ),
-                buttons,
-                default: 0,
-                required_audio_streams: 0,
-                pg_langs: Vec::new(),
-            });
         }
     }
 
@@ -1460,22 +1639,20 @@ fn build_series(
         if playlist_id == 0 {
             continue;
         }
-        let marks: Vec<Mark> = run
-            .movie_marks
-            .iter()
-            .map(|time| Mark {
-                item: 0,
-                time: *time,
-            })
+        let scan = final_scans[gi].as_ref().unwrap_or(&run.movie_scan);
+        let popup = project.popup_menu_for_title(gi);
+        let marks: Vec<Mark> = chapter_marks(&project.titles[gi].chapters, scan)
+            .into_iter()
+            .map(|time| Mark { item: 0, time })
             .collect();
         let item = PlayItem {
             clip: format!("{playlist_id:05}"),
-            in_time: (run.movie_scan.first_pts / 2) as u32,
-            out_time: (run.movie_scan.end_pts / 2) as u32,
+            in_time: (scan.first_pts / 2) as u32,
+            out_time: (scan.end_pts / 2) as u32,
             video: video_attr.clone(),
             audio: run.audio_attrs.clone(),
             pg: run.pg_langs.clone(),
-            ig: false,
+            ig: popup,
             still_mode: 0,
             still_time: 0,
             uo: 0,
@@ -1488,13 +1665,7 @@ fn build_series(
         write_pair(
             &bdmv,
             &format!("CLIPINF/{playlist_id:05}.clpi"),
-            &clpi(
-                &run.movie_scan,
-                video_attr,
-                &run.audio_attrs,
-                &run.pg_langs,
-                false,
-            ),
+            &clpi(scan, video_attr, &run.audio_attrs, &run.pg_langs, popup),
         )?;
     }
     for menu in &encoded_menus {
@@ -1820,6 +1991,29 @@ fn stack_nav(count: usize, template: crate::project::MenuTemplate) -> Vec<[Optio
             }
             nav
         })
+        .collect()
+}
+
+/// Bottom navigation row for paginated Scenes menus (reuses the episode-grid
+/// centered Prev/Next/Back pattern).
+fn scenes_page_nav_rects(has_prev: bool, has_next: bool) -> Vec<Rect> {
+    let mut kinds = Vec::new();
+    if has_prev {
+        kinds.push(0u8);
+    }
+    if has_next {
+        kinds.push(1u8);
+    }
+    kinds.push(2u8);
+    let w = if kinds.len() >= 3 { 300u32 } else { 320u32 };
+    let h = 64u32;
+    let gap = 30i32;
+    let total = kinds.len() as i32 * w as i32 + (kinds.len() as i32 - 1) * gap;
+    let x0 = (1920 - total) / 2;
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Rect::new(x0 + i as i32 * (w as i32 + gap), 938, w, h))
         .collect()
 }
 
@@ -2665,6 +2859,7 @@ mod tests {
             field_order: Some("progressive".to_string()),
             has_audio: false,
             audio_streams: Vec::new(),
+            chapters: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),
@@ -2763,6 +2958,7 @@ mod tests {
             field_order: Some("progressive".to_string()),
             has_audio: true,
             audio_streams: Vec::new(),
+            chapters: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),

@@ -123,6 +123,7 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let feature_count = state.project.feature_count();
     let can_mark_special = state.project.special_features;
     let episode_ordinal = features::feature_ordinal(&state.project, idx);
+    let popup_effective = state.project.popup_menu_for_title(idx);
 
     let mut changed = false;
     let mut video_changed = false;
@@ -176,6 +177,81 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         widgets::Tone::Cyan,
                     );
                 });
+                if !info.chapters.is_empty() {
+                    ui.add_space(4.0);
+                    let existing_scenes = title.chapters.len().saturating_sub(1);
+                    let imported =
+                        crate::scenes::import_embedded_chapters(&info.chapters, info.duration);
+                    let imported_scenes = imported.0.len().saturating_sub(1);
+                    let mut action = 0u8;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} embedded chapter{}",
+                                info.chapters.len(),
+                                if info.chapters.len() == 1 { "" } else { "s" }
+                            ))
+                            .size(10.5)
+                            .color(theme::MUTED),
+                        );
+                        if existing_scenes == 0 {
+                            if widgets::mini_button(
+                                ui,
+                                &format!("Import Chapters ({})", info.chapters.len()),
+                                widgets::ButtonKind::Secondary,
+                                imported_scenes > 0,
+                            )
+                            .on_hover_text("Create scenes from embedded source chapters and titles")
+                            .clicked()
+                            {
+                                action = 1;
+                            }
+                        } else {
+                            if widgets::mini_button(
+                                ui,
+                                "Replace",
+                                widgets::ButtonKind::Secondary,
+                                imported_scenes > 0,
+                            )
+                            .on_hover_text("Replace existing scenes with embedded chapters")
+                            .clicked()
+                            {
+                                action = 1;
+                            }
+                            if widgets::mini_button(
+                                ui,
+                                "Merge",
+                                widgets::ButtonKind::Secondary,
+                                imported_scenes > 0,
+                            )
+                            .on_hover_text("Merge embedded chapters into existing scenes")
+                            .clicked()
+                            {
+                                action = 2;
+                            }
+                        }
+                    });
+                    if action != 0 {
+                        match action {
+                            1 => {
+                                title.chapters = imported.0;
+                                title.scene_titles = imported.1;
+                            }
+                            2 => {
+                                let (chapters, titles) = crate::scenes::merge_embedded_chapters(
+                                    &title.chapters,
+                                    &title.scene_titles,
+                                    &info.chapters,
+                                    info.duration,
+                                );
+                                title.chapters = chapters;
+                                title.scene_titles = titles;
+                            }
+                            _ => {}
+                        }
+                        changed = true;
+                    }
+                }
             } else if media_error.is_none() {
                 widgets::hint(
                     ui,
@@ -287,6 +363,52 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 );
             });
         }
+
+        ui.add_space(6.0);
+        widgets::section(ui, "In-Movie Pop-Up Menu", |ui| {
+            let mut choice = title.popup_menu;
+            let effective = popup_effective;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Pop-Up Menu").size(11.0).color(theme::MUTED));
+                let label = match choice {
+                    None => "Use disc default",
+                    Some(true) => "On",
+                    Some(false) => "Off",
+                };
+                egui::ComboBox::from_id_salt(("title-popup-menu", idx))
+                    .width(150.0)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_value(&mut choice, None, "Use disc default")
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        if ui.selectable_value(&mut choice, Some(true), "On").changed() {
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_value(&mut choice, Some(false), "Off")
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+            });
+            if choice != title.popup_menu {
+                title.popup_menu = choice;
+                changed = true;
+            }
+            widgets::hint(
+                ui,
+                if effective {
+                    "Pop-up bar will be authored into this title's movie stream (software test pending on hardware)."
+                } else {
+                    "Off: playback uses the normal playlist without an in-movie pop-up bar."
+                },
+            );
+        });
     }
 
     if let Some(err) = &validation_error {
@@ -1077,6 +1199,20 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 } else {
                     "Excluded by the Off policy.".to_string()
                 },
+            );
+            ui.add_space(4.0);
+            if ui
+                .checkbox(&mut project.menu.popup_menu, "In-Movie Pop-Up Menu")
+                .on_hover_text(
+                    "Adds an HDMV IG pop-up bar (Resume, Next Chapter, Audio, Subtitles, Main Menu) to feature/episode movie streams. Per-title overrides are in Title / Episode.",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            widgets::hint(
+                ui,
+                "Off by default so existing discs are unchanged. Feature/episode titles can override this in Title / Episode.",
             );
         });
 

@@ -40,7 +40,7 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
         // right-click or double-click opens the Release Codenames timeline.
         // Hovering shows the quote and a clickable timeline link.
         let quote = state.easter_egg_hover_quote();
-        let pill = widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Cyan);
+        let pill = widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Pinkie);
         let pill = if state.codename_modal_open {
             pill
         } else {

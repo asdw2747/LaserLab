@@ -334,6 +334,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn scene_titles_are_empty(titles: &[String]) -> bool {
+    titles.iter().all(|title| title.trim().is_empty())
+}
+
 fn default_bg_scale() -> f32 {
     1.0
 }
@@ -415,6 +419,13 @@ pub struct TitleConfig {
     pub video: PathBuf,
     #[serde(default)]
     pub chapters: Vec<f64>,
+    /// Optional scene titles aligned with `chapters` (index 0 is the fixed
+    /// start marker and is ignored). Empty/blank entries display `Scene N`.
+    #[serde(default, skip_serializing_if = "scene_titles_are_empty")]
+    pub scene_titles: Vec<String>,
+    /// Optional per-title override for the project-wide pop-up menu setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup_menu: Option<bool>,
     #[serde(default)]
     pub audio: Vec<AudioTrackConfig>,
     #[serde(default)]
@@ -441,6 +452,8 @@ impl TitleConfig {
             name: name.clone(),
             video: video.into(),
             chapters: vec![0.0],
+            scene_titles: vec![String::new()],
+            popup_menu: None,
             audio: Vec::new(),
             subtitles: Vec::new(),
             menu_title: Some(name),
@@ -478,19 +491,74 @@ impl TitleConfig {
                 bail!("chapter {} is negative ({chapter})", i + 1);
             }
         }
-        if self.chapters.is_empty() {
-            self.chapters.push(0.0);
+        self.sync_scene_titles();
+        let mut pairs: Vec<(f64, String)> = self
+            .chapters
+            .iter()
+            .copied()
+            .zip(self.scene_titles.iter().cloned())
+            .collect();
+        if pairs.is_empty() {
+            pairs.push((0.0, String::new()));
         }
-        self.chapters
-            .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        self.chapters.dedup_by(|a, b| (*a - *b).abs() < 0.001);
-        let first = *self.chapters.first().unwrap_or(&0.0);
+        pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut deduped: Vec<(f64, String)> = Vec::with_capacity(pairs.len());
+        for (time, title) in pairs {
+            if let Some(last) = deduped.last_mut()
+                && (last.0 - time).abs() < 0.001
+            {
+                if last.1.trim().is_empty() && !title.trim().is_empty() {
+                    last.1 = title;
+                }
+                continue;
+            }
+            deduped.push((time, title));
+        }
+        let first = deduped.first().map(|p| p.0).unwrap_or(0.0);
         if first.abs() <= 0.001 {
-            self.chapters[0] = 0.0;
+            deduped[0].0 = 0.0;
+            deduped[0].1.clear();
         } else if first > 0.0 {
-            self.chapters.insert(0, 0.0);
+            deduped.insert(0, (0.0, String::new()));
         }
+        self.chapters = deduped.iter().map(|(t, _)| *t).collect();
+        self.scene_titles = deduped.into_iter().map(|(_, t)| t).collect();
         Ok(())
+    }
+
+    pub fn sync_scene_titles(&mut self) {
+        if self.scene_titles.len() < self.chapters.len() {
+            self.scene_titles.resize(self.chapters.len(), String::new());
+        } else if self.scene_titles.len() > self.chapters.len() {
+            self.scene_titles.truncate(self.chapters.len());
+        }
+        if self.chapters.is_empty() {
+            self.scene_titles.resize(1, String::new());
+        }
+    }
+
+    /// Effective title for a scene button; blank titles fall back to `Scene N`.
+    pub fn scene_display_title(&self, scene_index: usize) -> String {
+        self.scene_titles
+            .get(scene_index + 1)
+            .map(|title| title.trim())
+            .filter(|title| !title.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Scene {}", scene_index + 1))
+    }
+
+    /// Sort chapter/scene-title pairs together.
+    pub fn sort_scenes(&mut self) {
+        self.sync_scene_titles();
+        let mut pairs: Vec<(f64, String)> = self
+            .chapters
+            .iter()
+            .copied()
+            .zip(self.scene_titles.iter().cloned())
+            .collect();
+        pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        self.chapters = pairs.iter().map(|(t, _)| *t).collect();
+        self.scene_titles = pairs.into_iter().map(|(_, title)| title).collect();
     }
 
     pub fn has_scenes(&self) -> bool {
@@ -796,6 +864,11 @@ pub struct MenuConfig {
     /// Normalized vertical background pan (-1.0..=1.0).
     #[serde(default, skip_serializing_if = "is_default_offset")]
     pub bg_offset_y: f32,
+    /// Author an in-movie HDMV pop-up menu (IG stream) on feature playlists.
+    /// Off by default so existing validated discs remain unchanged. Individual
+    /// titles can override this via `[[titles]] popup_menu = true|false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub popup_menu: bool,
 }
 
 impl MenuConfig {
@@ -864,6 +937,7 @@ impl Default for MenuConfig {
             bg_scale: 1.0,
             bg_offset_x: 0.0,
             bg_offset_y: 0.0,
+            popup_menu: false,
         }
     }
 }
@@ -1100,6 +1174,8 @@ impl Project {
                 name: title_name,
                 video,
                 chapters: raw.chapters,
+                scene_titles: Vec::new(),
+                popup_menu: None,
                 audio: Vec::new(),
                 subtitles: Vec::new(),
                 menu_title: project.menu.title.clone(),
@@ -1205,6 +1281,15 @@ impl Project {
             .iter()
             .filter(|title| title.kind == ClipKind::SpecialFeature)
             .count()
+    }
+
+    /// Effective pop-up menu setting for a title (per-title override or the
+    /// project-wide `[menu] popup_menu` default).
+    pub fn popup_menu_for_title(&self, title_index: usize) -> bool {
+        self.titles
+            .get(title_index)
+            .and_then(|title| title.popup_menu)
+            .unwrap_or(self.menu.popup_menu)
     }
 
     pub fn validate_disc_mode(&self) -> Result<()> {
@@ -1476,6 +1561,7 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             bg_scale: 1.0,
             bg_offset_x: 0.0,
             bg_offset_y: 0.0,
+            popup_menu: false,
         },
         encoding: EncodingConfig {
             fps: Some("24000/1001".to_string()),
@@ -1495,10 +1581,85 @@ pub fn write_demo_project(dir: &Path) -> Result<PathBuf> {
             name: "My Blu-ray".to_string(),
             video: PathBuf::from("feature.mp4"),
             chapters: vec![0.0, 2.0, 5.0, 9.0],
+            scene_titles: Vec::new(),
+            popup_menu: None,
             audio: vec![AudioTrackConfig::new(0, "eng", Some(192_000))],
             subtitles: Vec::new(),
             menu_title: Some("My Blu-ray".to_string()),
             menu_subtitle: Some("A personal disc".to_string()),
+            episode_number: None,
+            episode_title: None,
+            synopsis: None,
+            kind: ClipKind::Feature,
+        }],
+    };
+    let path = dir.join("project.toml");
+    project.save(&path)?;
+    Ok(path)
+}
+
+/// Write the Pop-Up Menu hardware diagnostic preset project. Use with the
+/// `init --popup-diagnostic` flow, which generates a two-audio-track demo
+/// movie and two SRT subtitle tracks next to this file.
+pub fn write_popup_diagnostic_project(dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let project = Project {
+        name: "LaserLab Pop-Up Menu Diagnostic".to_string(),
+        output: PathBuf::from("out-popup-diagnostic"),
+        menu: MenuConfig {
+            background: Some(PathBuf::from("background.png")),
+            music: Some(PathBuf::from("music.ac3")),
+            title: Some("Pop-Up Menu Diagnostic".to_string()),
+            subtitle: Some("Resume · Next Chapter · Audio · Subtitles · Main Menu".to_string()),
+            template: MenuTemplate::Classic,
+            accent_color: None,
+            heading_color: None,
+            background_dim: None,
+            heading_scale: None,
+            button_radius: None,
+            layout: MenuLayoutOverrides::default(),
+            bg_scale: 1.0,
+            bg_offset_x: 0.0,
+            bg_offset_y: 0.0,
+            popup_menu: true,
+        },
+        encoding: EncodingConfig {
+            fps: Some("24000/1001".to_string()),
+            resolution: OutputResolution::P720,
+            video_bitrate: Some(4_000_000),
+            audio_bitrate: Some(192_000),
+            fast: true,
+            disc_size: DiscSize::Bd25,
+            smart_bitrate: false,
+            encoder: VideoEncoderMode::X264,
+        },
+        disc_mode: DiscMode::Movie,
+        series: None,
+        special_features: false,
+        setup_menu: SetupMenuMode::On,
+        titles: vec![TitleConfig {
+            name: "Pop-Up Menu Diagnostic".to_string(),
+            video: PathBuf::from("feature.mp4"),
+            chapters: vec![0.0, 2.0, 5.0, 9.0],
+            scene_titles: vec![
+                String::new(),
+                "Opening".to_string(),
+                "Middle".to_string(),
+                "Finale".to_string(),
+            ],
+            popup_menu: None,
+            audio: vec![
+                AudioTrackConfig::new(0, "eng", Some(192_000)),
+                AudioTrackConfig::new(1, "spa", Some(192_000)),
+            ],
+            subtitles: vec![
+                SubtitleTrackConfig::new("subs-en.srt", "eng"),
+                SubtitleTrackConfig::new("subs-es.srt", "spa"),
+            ],
+            menu_title: Some("Pop-Up Menu Diagnostic".to_string()),
+            menu_subtitle: Some(
+                "Test POP-UP MENU, Resume, Next Chapter, Audio, Subtitles, Main Menu".to_string(),
+            ),
             episode_number: None,
             episode_title: None,
             synopsis: None,
@@ -2341,5 +2502,67 @@ fps = "24000/1001"
         p.output = home.join("Desktop").join("LaserLab Test Disc");
         assert!(p.suggested_output_subfolder().is_none());
         p.validate_for_build(&[12.0]).unwrap();
+    }
+
+    #[test]
+    fn scene_titles_stay_aligned_when_chapters_sort_and_dedupe() {
+        let mut title = TitleConfig::new("T", "video.mkv");
+        title.chapters = vec![5.0, 0.0, 2.0, 2.0001];
+        title.scene_titles = vec![
+            "Five".to_string(),
+            "".to_string(),
+            "Two".to_string(),
+            "Duplicate".to_string(),
+        ];
+        title.normalize_chapters().unwrap();
+        assert_eq!(title.chapters, vec![0.0, 2.0, 5.0]);
+        assert_eq!(title.scene_titles, vec!["", "Two", "Five"]);
+        assert_eq!(title.scene_display_title(0), "Two");
+        assert_eq!(title.scene_display_title(1), "Five");
+        title.scene_titles[1].clear();
+        assert_eq!(title.scene_display_title(0), "Scene 1");
+    }
+
+    #[test]
+    fn popup_menu_defaults_override_and_round_trip() {
+        assert!(!MenuConfig::default().popup_menu);
+        let mut p = project(vec![0.0, 3.0]);
+        assert!(!p.popup_menu_for_title(0));
+        p.menu.popup_menu = true;
+        assert!(p.popup_menu_for_title(0));
+        p.titles[0].popup_menu = Some(false);
+        assert!(!p.popup_menu_for_title(0));
+        p.titles[0].popup_menu = Some(true);
+        assert!(p.popup_menu_for_title(0));
+
+        // Default false is omitted from serialized TOML and legacy files load
+        // with the pop-up menu disabled.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.toml");
+        let mut p = project(vec![0.0]);
+        p.output = dir.path().join("out");
+        p.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("popup_menu"));
+        assert!(!text.contains("scene_titles"));
+        let loaded = Project::load(&path).unwrap();
+        assert!(!loaded.menu.popup_menu);
+        assert!(!loaded.popup_menu_for_title(0));
+    }
+
+    #[test]
+    fn popup_diagnostic_preset_has_audio_subtitles_and_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_popup_diagnostic_project(dir.path()).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert!(loaded.menu.popup_menu);
+        assert_eq!(loaded.titles.len(), 1);
+        let title = &loaded.titles[0];
+        assert_eq!(title.audio.len(), 2);
+        assert_eq!(title.subtitles.len(), 2);
+        assert_eq!(title.chapters, vec![0.0, 2.0, 5.0, 9.0]);
+        assert_eq!(title.scene_display_title(0), "Opening");
+        assert_eq!(title.scene_display_title(2), "Finale");
+        assert!(loaded.popup_menu_for_title(0));
     }
 }

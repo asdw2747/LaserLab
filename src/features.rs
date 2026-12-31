@@ -361,7 +361,10 @@ pub fn setup_back_commands(root_title: u16) -> Vec<[u8; 12]> {
 pub struct MovieMenuIds {
     pub feature_playback: Vec<u16>,
     pub feature_main: Vec<u16>,
+    /// First Scenes-menu page per feature.
     pub feature_scenes: Vec<u16>,
+    /// Additional Scenes-menu pages for features with more than 9 scenes.
+    pub feature_scene_extra_pages: Vec<Vec<u16>>,
     pub title_list: Option<u16>,
     pub special_playback: Vec<u16>,
     pub special_pages: Vec<u16>,
@@ -372,6 +375,18 @@ pub struct MovieMenuIds {
 impl MovieMenuIds {
     pub fn root_title(&self) -> u16 {
         self.title_list.unwrap_or_else(|| self.feature_main[0])
+    }
+
+    /// Playlist/title id for a feature's Scenes-menu page (0-based).
+    pub fn scene_page(&self, feature_ordinal: usize, page: usize) -> Option<u16> {
+        if page == 0 {
+            self.feature_scenes.get(feature_ordinal).copied()
+        } else {
+            self.feature_scene_extra_pages
+                .get(feature_ordinal)
+                .and_then(|pages| pages.get(page - 1))
+                .copied()
+        }
     }
 
     pub fn special_page_for_clip(&self, clip_ordinal: usize) -> u16 {
@@ -409,6 +424,19 @@ pub fn allocate_movie_menu_ids(
     special_count: usize,
     has_setup: bool,
 ) -> Result<MovieMenuIds> {
+    allocate_movie_menu_ids_with_scene_pages(feature_count, special_count, has_setup, &[])
+}
+
+/// Allocate movie playlist ids. `scene_page_counts` is the total number of
+/// Scenes-menu pages per feature (missing entries or values <= 1 add no extra
+/// pages; extras are appended after all legacy allocations to keep existing
+/// project playlist numbers stable).
+pub fn allocate_movie_menu_ids_with_scene_pages(
+    feature_count: usize,
+    special_count: usize,
+    has_setup: bool,
+    scene_page_counts: &[usize],
+) -> Result<MovieMenuIds> {
     if feature_count == 0 {
         bail!("movie mode needs at least one main feature");
     }
@@ -427,6 +455,7 @@ pub fn allocate_movie_menu_ids(
         feature_playback: Vec::with_capacity(feature_count),
         feature_main: Vec::with_capacity(feature_count),
         feature_scenes: Vec::with_capacity(feature_count),
+        feature_scene_extra_pages: vec![Vec::new(); feature_count],
         title_list: None,
         special_playback: Vec::with_capacity(special_count),
         special_pages: Vec::new(),
@@ -454,6 +483,16 @@ pub fn allocate_movie_menu_ids(
     }
     if has_setup {
         ids.setup_menu = Some(alloc()?);
+    }
+    for (feature_ordinal, extra_pages) in ids.feature_scene_extra_pages.iter_mut().enumerate() {
+        let total_pages = scene_page_counts
+            .get(feature_ordinal)
+            .copied()
+            .unwrap_or(1)
+            .max(1);
+        for _ in 1..total_pages {
+            extra_pages.push(alloc()?);
+        }
     }
     ids.total_playlists = next - 1;
     Ok(ids)
@@ -623,6 +662,24 @@ mod tests {
     }
 
     #[test]
+    fn movie_scene_pagination_appends_extra_pages_without_shifting_legacy_ids() {
+        let legacy = allocate_movie_menu_ids(1, 0, true).unwrap();
+        assert_eq!(legacy.feature_scenes, vec![3]);
+        assert_eq!(legacy.setup_menu, Some(4));
+        assert_eq!(legacy.total_playlists, 4);
+        assert_eq!(legacy.scene_page(0, 0), Some(3));
+        assert_eq!(legacy.scene_page(0, 1), None);
+
+        let paged = allocate_movie_menu_ids_with_scene_pages(1, 0, true, &[2]).unwrap();
+        assert_eq!(paged.feature_scenes, vec![3]);
+        assert_eq!(paged.setup_menu, Some(4));
+        assert_eq!(paged.feature_scene_extra_pages, vec![vec![5]]);
+        assert_eq!(paged.total_playlists, 5);
+        assert_eq!(paged.scene_page(0, 0), Some(3));
+        assert_eq!(paged.scene_page(0, 1), Some(5));
+    }
+
+    #[test]
     fn movie_ids_and_graph_route_special_clips_back_to_their_page() {
         let ids = allocate_movie_menu_ids(2, 5, true).unwrap();
         // Legacy feature/title-list IDs stay stable; extras follow.
@@ -701,6 +758,7 @@ mod tests {
                 eac3_core_kbps: Some(0),
                 has_ac3_core: false,
             }],
+            chapters: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),

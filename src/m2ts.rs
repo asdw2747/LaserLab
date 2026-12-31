@@ -1540,6 +1540,221 @@ fn retype(pkt: &mut [u8], types: &[(u16, u8)]) -> Result<bool> {
     Ok(changed)
 }
 
+/// Build a private_stream_1 PES packet (stream_id 0xBD) carrying one IG
+/// segment payload with the same PES header layout FFmpeg emits for menu IG.
+fn build_ig_pes(payload: &[u8], pts: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(14 + payload.len());
+    out.extend_from_slice(&[0x00, 0x00, 0x01, 0xBD]);
+    let plen = payload.len() + 8;
+    let plen16 = if plen > 0xFFFF { 0 } else { plen as u16 };
+    out.extend_from_slice(&plen16.to_be_bytes());
+    out.extend_from_slice(&[0x84, 0x80, 0x05]);
+    let mut pts_bytes = [0u8; 5];
+    write_pts(&mut pts_bytes, pts);
+    out.extend_from_slice(&pts_bytes);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Packetize one PES into 188-byte TS packets (PUSI on the first packet).
+fn packetize_pes(pid: u16, cc: &mut u8, pes: &[u8]) -> Vec<[u8; 188]> {
+    let mut packets = Vec::new();
+    let mut offset = 0usize;
+    while offset < pes.len() {
+        let chunk = (pes.len() - offset).min(184);
+        let mut ts = [0xFFu8; 188];
+        ts[0] = 0x47;
+        ts[1] = ((pid >> 8) as u8 & 0x1F) | if offset == 0 { 0x40 } else { 0 };
+        ts[2] = pid as u8;
+        let cur_cc = *cc;
+        *cc = (*cc + 1) & 0x0F;
+        if chunk == 184 {
+            ts[3] = 0x10 | cur_cc;
+            ts[4..4 + chunk].copy_from_slice(&pes[offset..offset + chunk]);
+        } else {
+            ts[3] = 0x30 | cur_cc;
+            let aflen = (183 - chunk) as u8;
+            ts[4] = aflen;
+            if aflen > 0 {
+                ts[5] = 0x00;
+            }
+            let data_pos = 5 + aflen as usize;
+            ts[data_pos..data_pos + chunk].copy_from_slice(&pes[offset..offset + chunk]);
+        }
+        packets.push(ts);
+        offset += chunk;
+    }
+    packets
+}
+
+fn add_es_to_pmt_section(section: &[u8], pid: u16, stream_type: u8) -> Option<(Vec<u8>, bool)> {
+    if section.len() < 16 || section[0] != 0x02 {
+        return None;
+    }
+    let program_info_len = (((section[10] & 0x0F) as usize) << 8) | section[11] as usize;
+    let es_start = 12 + program_info_len;
+    let es_end = section.len() - 4;
+    if es_start > es_end {
+        return None;
+    }
+    let mut e = es_start;
+    while e + 5 <= es_end {
+        let es_pid = (((section[e + 1] & 0x1F) as u16) << 8) | section[e + 2] as u16;
+        let es_len = (((section[e + 3] & 0x0F) as usize) << 8) | section[e + 4] as usize;
+        if es_pid == pid {
+            return Some((section.to_vec(), false));
+        }
+        let next = e + 5 + es_len;
+        if next > es_end {
+            return None;
+        }
+        e = next;
+    }
+    if e != es_end {
+        return None;
+    }
+    let mut out = Vec::with_capacity(section.len() + 5);
+    out.extend_from_slice(&section[..es_end]);
+    out.push(stream_type);
+    out.push(0xE0 | ((pid >> 8) as u8 & 0x1F));
+    out.push(pid as u8);
+    out.push(0xF0);
+    out.push(0);
+    let new_len = out.len() + 4 - 3;
+    out[1] = (out[1] & 0xF0) | ((new_len >> 8) as u8 & 0x0F);
+    out[2] = new_len as u8;
+    let crc = crc32_mpeg(&out);
+    out.extend_from_slice(&crc.to_be_bytes());
+    Some((out, true))
+}
+
+/// Add an ES entry to a PMT packet. Returns `Ok(true)` when the packet was a
+/// patched PMT (or already contained the requested PID).
+fn patch_pmt_packet(ts: &mut [u8; 188], pid: u16, stream_type: u8) -> Result<bool> {
+    if ts[0] != 0x47 || ts[1] & 0x40 == 0 {
+        return Ok(false);
+    }
+    let afc = (ts[3] >> 4) & 3;
+    let (payload, _) = adaptation_payload_start(ts, 0, afc)?;
+    let Some((section_start, section_end)) = psi_section_bounds(ts, payload, 188)? else {
+        return Ok(false);
+    };
+    if ts[section_start] != 0x02 {
+        return Ok(false);
+    }
+    let Some((new_section, changed)) =
+        add_es_to_pmt_section(&ts[section_start..section_end], pid, stream_type)
+    else {
+        bail!("could not add IG stream to PMT");
+    };
+    if !changed {
+        return Ok(true);
+    }
+    let new_end = section_start + new_section.len();
+    if new_end > 188 {
+        bail!("PMT section too large after adding IG stream");
+    }
+    ts[section_start..new_end].copy_from_slice(&new_section);
+    ts[new_end..188].fill(0xFF);
+    Ok(true)
+}
+
+/// Mux a generated IG stream into an existing movie M2TS as PID `pid`
+/// (stream type 0x91): add the ES entry to every PMT and insert one PES per
+/// IG segment immediately after the first PMT packet. The clip must be
+/// rescanned afterward because packet positions shift.
+pub fn inject_ig_stream(
+    path: &Path,
+    ig_raw: &[u8],
+    base_pts: u64,
+    pmt_pid: u16,
+    pid: u16,
+) -> Result<()> {
+    let payloads = crate::popup::ig_segment_payloads(ig_raw)?;
+    if payloads.is_empty() {
+        bail!("IG stream has no segments");
+    }
+    let mut ig_packets: Vec<[u8; 192]> = Vec::new();
+    let mut cc = 0u8;
+    for (i, payload) in payloads.iter().enumerate() {
+        let pes = build_ig_pes(payload, base_pts.saturating_add(i as u64 * 2));
+        for ts in packetize_pes(pid, &mut cc, &pes) {
+            let mut packet = [0u8; 192];
+            packet[4..].copy_from_slice(&ts);
+            ig_packets.push(packet);
+        }
+    }
+
+    let total_len = std::fs::metadata(path)?.len();
+    if total_len == 0 || total_len % 192 != 0 {
+        bail!(
+            "{} is not a BDAV stream (length is not 192 x n)",
+            path.display()
+        );
+    }
+    let mut input = std::fs::File::open(path)?;
+    let mut prefix = [0u8; 4];
+    input.read_exact(&mut prefix)?;
+    input.seek(SeekFrom::Start(0))?;
+    let tmp = {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".igtmp");
+        PathBuf::from(os)
+    };
+    let _ = std::fs::remove_file(&tmp);
+    let result = (|| -> Result<()> {
+        let out_file = std::fs::File::create(&tmp)?;
+        let mut out = BufWriter::with_capacity(1 << 20, out_file);
+        let chunk_size = 192 * 16384;
+        let mut buf = vec![0u8; chunk_size];
+        let mut pos = 0u64;
+        let mut inserted = false;
+        let mut patched = false;
+        while pos < total_len {
+            let n = ((total_len - pos) as usize).min(chunk_size);
+            input.read_exact(&mut buf[..n])?;
+            for off in (0..n).step_by(192) {
+                let mut ts = [0u8; 188];
+                ts.copy_from_slice(&buf[off + 4..off + 192]);
+                let b1 = ts[1];
+                let pid_now = ((b1 & 0x1F) as u16) << 8 | ts[2] as u16;
+                if pid_now == pmt_pid {
+                    if patch_pmt_packet(&mut ts, pid, 0x91)? {
+                        patched = true;
+                        out.write_all(&buf[off..off + 4])?;
+                        out.write_all(&ts)?;
+                        if !inserted {
+                            for packet in &mut ig_packets {
+                                packet[..4].copy_from_slice(&prefix);
+                                out.write_all(packet)?;
+                            }
+                            inserted = true;
+                        }
+                        continue;
+                    }
+                }
+                out.write_all(&buf[off..off + 192])?;
+            }
+            pos += n as u64;
+        }
+        out.flush()?;
+        if !patched {
+            bail!(
+                "{}: could not find PMT packet {pmt_pid:#06x}",
+                path.display()
+            );
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    replace_file_transactional(&tmp, path)
+        .with_context(|| format!("could not install IG stream into {}", path.display()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2004,5 +2219,64 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"old clip");
         assert!(!tmp.exists());
         assert!(!bak.exists());
+    }
+
+    #[test]
+    fn injects_ig_stream_and_patches_pmt() {
+        let mut section = vec![
+            0x02, 0xB0, 0x00, 0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x01, 0xF0, 0x00,
+        ];
+        // Existing H.264 video ES entry (PID 0x1011).
+        section.extend_from_slice(&[0x1B, 0xE0 | 0x10, 0x11, 0xF0, 0x00]);
+        let section_len = section.len() + 4 - 3;
+        section[1] = 0xB0 | ((section_len >> 8) as u8 & 0x0F);
+        section[2] = section_len as u8;
+        let crc = crc32_mpeg(&section);
+        section.extend_from_slice(&crc.to_be_bytes());
+
+        let mut pmt_ts = [0xFFu8; 188];
+        pmt_ts[0] = 0x47;
+        pmt_ts[1] = 0x40 | 0x01;
+        pmt_ts[2] = 0x00;
+        pmt_ts[3] = 0x10;
+        pmt_ts[4] = 0x00;
+        pmt_ts[5..5 + section.len()].copy_from_slice(&section);
+        let mut pmt_packet = [0u8; 192];
+        pmt_packet[4..].copy_from_slice(&pmt_ts);
+
+        let mut video_packet = [0xFFu8; 192];
+        video_packet[..4].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        video_packet[4..8].copy_from_slice(&[0x47, 0x10, 0x11, 0x10]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("movie.m2ts");
+        let mut data = Vec::new();
+        data.extend_from_slice(&pmt_packet);
+        data.extend_from_slice(&video_packet);
+        std::fs::write(&path, &data).unwrap();
+
+        let mut raw_ig = vec![b'P', b'G', 0, 0, 0, 0, 0, 0, 0, 0, 0x18, 0x00, 0xC8];
+        raw_ig.extend(std::iter::repeat_n(0xAAu8, 200));
+        inject_ig_stream(&path, &raw_ig, 90_000, 0x0100, 0x1400).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        assert_eq!(out.len() % 192, 0);
+        assert!(out.len() > data.len());
+        let mut saw_ig = false;
+        let mut saw_pmt = false;
+        for off in (0..out.len()).step_by(192) {
+            let ts = &out[off + 4..off + 192];
+            let pid = ((ts[1] & 0x1F) as u16) << 8 | ts[2] as u16;
+            if pid == 0x1400 {
+                saw_ig = true;
+                if ts[1] & 0x40 != 0 {
+                    assert_eq!(&ts[4..8], &[0x00, 0x00, 0x01, 0xBD]);
+                }
+            }
+            if pid == 0x0100 {
+                saw_pmt = true;
+                // PMT now carries stream type 0x91 on PID 0x1400.
+                assert!(ts.windows(5).any(|w| w == [0x91, 0xF4, 0x00, 0xF0, 0x00]));
+            }
+        }
+        assert!(saw_ig && saw_pmt);
     }
 }

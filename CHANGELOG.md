@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.5.5) and is published on GitHub as an early preview.
+preview stage (0.6.0) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -10,9 +10,94 @@ preview stage (0.5.5) and is published on GitHub as an early preview.
 | 0.1.0–0.2.0 | Foundations | HDMV pipeline, Smart Bitrate, audio/subtitles, TV Series mode and `GPR0` Play All navigation | Shipped |
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
-| 0.5.0–0.5.5 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode), and v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b) | Current |
+| 0.5.0–0.5.5 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode), and v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b) | Shipped |
+| 0.6.0 | "Pinkie Pie" | Version 0.6.0 release identity (Pinkie Pie quotes and #F472B6/#EC4899 accents), embedded chapter import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and Pop-Up Menu diagnostic preset | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.6.0 - 2026-12-30 — LaserLab v0.6.0 "Pinkie Pie" (chapters, scenes, pop-up menu & identity)
+
+### Version, codename, and quotes
+
+- Bumped the crate version to `0.6.0` and set
+  `RELEASE_CODENAME = "Pinkie Pie"` while keeping `1.0.0 "Trixie"` and
+  `2.0.0 "Starlight"` planned.
+- Replaced the version-pill easter eggs with 8 Pinkie Pie studio quotes about
+  chapter markers, pop-up menus, UDF 2.50 compliance, muxing, buffer underruns,
+  Samsung player menus, PGS subtitles, and the Trixie/Starlight roadmap.
+
+### Embedded MKV/MP4 chapter import and scene titles
+
+- `media::probe()` now runs `ffprobe -show_chapters` and parses embedded
+  `start_time` values and `tags.title` names into `MediaInfo.chapters`.
+- Added **Import Chapters (N)** to the Scenes & Timeline toolbar and the
+  Title / Episode inspector. Imported chapters are clamped inside the title's
+  valid scene window, sorted, deduplicated at the 0.25 s minimum gap, and
+  converted to scene entries; existing scenes prompt for Replace or Merge.
+- Added backward-compatible `scene_titles` storage aligned with `chapters`
+  (sorting/deduplication keeps titles paired). Every scene card has an
+  editable title field; blank entries display `Scene N`, embedded chapter
+  names are prefilled when real (generic `Chapter N` labels are treated as
+  untitled), and Scenes menu buttons render the effective title with clean
+  ellipsis fitting.
+
+### Paginated Scenes menus
+
+- Scene limits increased to 99 per title (`SCENES_PER_PAGE = 9`), with movie
+  and series Scenes menus generating clean 9-button pages plus centered
+  Prev Page / Next Page / Back navigation when more than 9 scenes exist.
+- Extra page playlists are appended after legacy allocations so existing
+  playlist/title numbers remain stable; all chapter points remain in the
+  `.mpls` mark list and work with the existing keyframe-snapping playback
+  helpers. Unpaginated (<=9) Scenes menus keep their existing layout/nav.
+
+### Optional in-movie pop-up menu (HDMV IG)
+
+- Added `[menu] popup_menu` (default `false`, omitted when saving) and optional
+  per-title `popup_menu` overrides, with toggles in Menu & Branding and
+  Title / Episode. Existing validated discs are unchanged while off.
+- Added `src/popup.rs`: generates a lightweight template-styled IG bottom bar
+  with **Resume** (`Resume`), **Next Chapter** (`PSR5+1` → `LinkMK` via GPR23),
+  **Audio** (GPR20 cycle `1→…→N→1`), **Subtitles** (GPR21 bitfield cycle
+  `Off→1→…→N→Off`), and **Main Menu** (`JumpTitle 0`) using HDMV
+  `SetStream` + GPR commands (with temp GPR24 chains to avoid cascade during a
+  single click).
+- Added M2TS private-stream injection (`inject_ig_stream`) for PID `0x1400`
+  (stream type `0x91`): patches every PMT to add the IG ES entry, packetizes
+  each IG segment into a PES/TS sequence at the movie start PTS, and copies
+  the cached movie into BDMV before injection. Playlists set `PlayItem.ig`,
+  CLPI includes the IG stream entry, and `.mpls` registers IG in `STN_table`;
+  clips are rescanned after injection so EP-map offsets stay correct.
+- Added `laserlab init --popup-diagnostic <dir>` and
+  `write_popup_diagnostic_project()`: generates a two-audio-track,
+  two-subtitle-track (English/Spanish), titled-scene diagnostic project and
+  media for BD-RE pop-up menu testing.
+- Pop-up menu playback and command behavior are **software-verified pending
+  real-player hardware validation** (all four reference players).
+
+### Tests and verification
+
+- Added unit tests for ffprobe chapter JSON parsing, embedded chapter import
+  clamping/titles/merging, scene-title sorting/alignment, scene pagination ID
+  allocation and pop-up overrides, pop-up IG segment generation and HDMV
+  command bytecode, MPLS/CLPI IG registration, and PMT/IG stream injection.
+- Updated test suite: 193 tests (188 library + 5 CLI).
+- `cargo fmt --check`, `cargo test --release`, and `./scripts/release-check.sh`
+  (all seven smoke scripts) pass. A Pop-Up Menu diagnostic project was also
+  generated with `laserlab init --popup-diagnostic` and built to ISO locally;
+  real-player validation remains pending.
+
+### Theme accents and timeline
+
+- Added `PINKIE_PIE_PINK` (`#F472B6`) and `PINKIE_PIE_MAGENTA` (`#EC4899`)
+  party pink accents alongside the cobalt/cyan studio palette, and applied them
+  to the version pill and Current timeline badge.
+- Updated `RELEASE_TIMELINE` to mark `0.6.0 "Pinkie Pie"` as Current alongside
+  shipped `0.5.0–0.5.5 "Rainbow"`, `0.4.0–0.4.3 "Rarity"`, `0.3.0 "Twilight"`,
+  and planned `1.0.0 "Trixie"` / `2.0.0 "Starlight"` (including the 2.x villain
+  codename arc).
+- Updated README, FEATURE_MAP, and packaging READMEs for the new version and
+  release identity.
 
 ## 0.5.5 - 2026-12-30 — LaserLab v0.5.5 "Rainbow" (hardware & burning validation)
 

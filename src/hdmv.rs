@@ -572,6 +572,55 @@ pub fn jump_object(object: u16) -> [u8; 12] {
     cmd(0x21, 0x80, 0, 0, object as u32, 0)
 }
 
+/// HDMV `CallTitle`: suspend the current playback object and jump to a title.
+pub fn call_title(title: u16) -> [u8; 12] {
+    cmd(0x21, 0x83, 0, 0, title as u32, 0)
+}
+
+/// HDMV `Resume`: resume the suspended object and close an IG pop-up menu.
+pub fn resume() -> [u8; 12] {
+    cmd(0x01, 0x04, 0, 0, 0, 0)
+}
+
+/// HDMV `LinkMK`: jump to a playlist mark without restarting the playlist.
+pub fn link_mk(mark: u16) -> [u8; 12] {
+    cmd(0x22, 0x85, 0, 0, mark as u32, 0)
+}
+
+/// HDMV `LinkMK` using a GPR value as the mark number.
+pub fn link_mk_gpr(gpr: u16) -> [u8; 12] {
+    cmd(0x22, 0x05, 0, 0, gpr as u32, 0)
+}
+
+pub fn nop() -> [u8; 12] {
+    [0u8; 12]
+}
+
+/// HDMV SET MOVE from a PSR (e.g. PSR5 current chapter) into a GPR.
+pub fn move_gpr_from_psr(gpr: u16, psr: u8) -> [u8; 12] {
+    cmd(0x50, 0x00, 0, 0x01, gpr as u32, 0x8000_0000 | psr as u32)
+}
+
+/// HDMV SET MOVE GPR dst = GPR src.
+pub fn move_gpr_reg(dst_gpr: u16, src_gpr: u16) -> [u8; 12] {
+    cmd(0x50, 0x00, 0, 0x01, dst_gpr as u32, src_gpr as u32)
+}
+
+/// HDMV SET ADD immediate GPR = GPR + value.
+pub fn add_gpr_imm(gpr: u16, value: u32) -> [u8; 12] {
+    cmd(0x50, 0x40, 0, 0x03, gpr as u32, value)
+}
+
+/// HDMV SET ADD GPR dst = GPR dst + GPR src.
+pub fn add_gpr_reg(dst_gpr: u16, src_gpr: u16) -> [u8; 12] {
+    cmd(0x50, 0x00, 0, 0x03, dst_gpr as u32, src_gpr as u32)
+}
+
+/// HDMV `SetStream` with the destination operand read from a GPR bitfield.
+pub fn set_streams_gpr(gpr: u16) -> [u8; 12] {
+    cmd(0x51, 0x40, 0x00, 0x01, gpr as u32, 0)
+}
+
 pub fn play_pl_mark(playlist: u16, mark: u16) -> [u8; 12] {
     cmd(0x42, 0xC2, 0, 0, playlist as u32, mark as u32)
 }
@@ -730,6 +779,58 @@ mod tests {
         );
         let mark_len = u32::from_be_bytes(data[mark..mark + 4].try_into().unwrap()) as usize;
         assert_eq!(data.len(), mark + 4 + mark_len);
+    }
+
+    #[test]
+    fn mpls_registers_popup_ig_stream_in_stn_table() {
+        let item = PlayItem {
+            clip: "00001".to_string(),
+            in_time: 45_000,
+            out_time: 135_000,
+            video: VideoAttr {
+                video_format: 6,
+                frame_rate: 1,
+            },
+            audio: vec![AudioAttr::ac3(2)],
+            pg: vec![*b"eng"],
+            ig: true,
+            still_mode: 0,
+            still_time: 0,
+            uo: 0,
+        };
+        let data = mpls(
+            &[item],
+            &[Mark {
+                item: 0,
+                time: 45_000,
+            }],
+            0,
+        );
+        // STN entry for PID 0x1400 and coding type 0x91 + language "und".
+        let pos = data
+            .windows(13)
+            .position(|w| {
+                w == [0x01, 0x14, 0x00, 0, 0, 0, 0, 0, 0, 5, CODING_IG, b'u', b'n']
+                    || (w[..9] == [0x01, 0x14, 0x00, 0, 0, 0, 0, 0, 0]
+                        && w[9] == 5
+                        && w[10] == CODING_IG)
+            })
+            .expect("STN_table IG entry");
+        assert!(pos > 0);
+        assert!(data[pos..].starts_with(&[0x01, 0x14, 0x00, 0, 0, 0, 0, 0, 0, 5, CODING_IG]));
+        let clpi_data = clpi(
+            &scan(),
+            &VideoAttr {
+                video_format: 6,
+                frame_rate: 1,
+            },
+            &[AudioAttr::ac3(2)],
+            &[*b"eng"],
+            true,
+        );
+        assert!(clpi_data.windows(8).any(|w| {
+            w[0] == 0x14 && w[1] == 0x00 && w[3] == CODING_IG && &w[4..7] == b"und" && w[7] == 0
+        }));
     }
 
     #[test]

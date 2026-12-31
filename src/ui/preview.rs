@@ -340,17 +340,31 @@ pub(crate) fn render_previews(
 
     let title = &project.titles[idx];
     let scene_times = title.scene_chapters();
-    let scenes_layout =
-        scenes_layout_with_overrides(template, scene_times.len(), &project.menu.layout);
-    let mut scenes = paint_scenes_background(
-        theme,
-        &base,
-        "Scenes",
-        &scene_preview_subtitle(project, idx),
-    )
-    .image;
+    let scene_pages = if scene_times.is_empty() {
+        1
+    } else {
+        scene_times.len().div_ceil(crate::scenes::SCENES_PER_PAGE)
+    };
+    let scenes_layout = scenes_layout_with_overrides(
+        template,
+        if scene_times.len() > crate::scenes::SCENES_PER_PAGE {
+            crate::scenes::SCENES_PER_PAGE
+        } else {
+            scene_times.len()
+        },
+        &project.menu.layout,
+    );
+    let mut scenes_subtitle = scene_preview_subtitle(project, idx);
+    if scene_pages > 1 {
+        scenes_subtitle = format!("{scenes_subtitle} · Page 1 of {scene_pages}");
+    }
+    let mut scenes = paint_scenes_background(theme, &base, "Scenes", &scenes_subtitle).image;
     if !scene_times.is_empty() && title.video.is_file() {
-        for (k, time) in scene_times.iter().enumerate() {
+        for (k, time) in scene_times
+            .iter()
+            .take(crate::scenes::SCENES_PER_PAGE)
+            .enumerate()
+        {
             let thumb = thumbs
                 .and_then(|cache| cache.cached_image(&title.video, *time))
                 .or_else(|| media::thumbnail(&title.video, *time).ok());
@@ -359,7 +373,7 @@ pub(crate) fn render_previews(
                 let img = template::render_scene_button(
                     theme,
                     &thumb,
-                    &format!("Scene {}", k + 1),
+                    &title.scene_display_title(k),
                     false,
                     rect.w as u32,
                     rect.h as u32,
@@ -717,16 +731,31 @@ fn render_series_scenes(
     let ep_index = feature_indices[ep_ordinal];
     let title = &project.titles[ep_index];
     let scene_times = title.scene_chapters();
-    let layout =
-        scenes_layout_with_overrides(theme.template, scene_times.len(), &project.menu.layout);
-    let mut canvas = paint_scenes_background(
-        theme,
-        base,
-        "Scenes",
-        &series_menu::episode_code_title(project, ep_index),
+    let scene_pages = if scene_times.is_empty() {
+        1
+    } else {
+        scene_times.len().div_ceil(crate::scenes::SCENES_PER_PAGE)
+    };
+    let layout = scenes_layout_with_overrides(
+        theme.template,
+        if scene_times.len() > crate::scenes::SCENES_PER_PAGE {
+            crate::scenes::SCENES_PER_PAGE
+        } else {
+            scene_times.len()
+        },
+        &project.menu.layout,
     );
+    let mut subtitle = series_menu::episode_code_title(project, ep_index);
+    if scene_pages > 1 {
+        subtitle = format!("{subtitle} · Page 1 of {scene_pages}");
+    }
+    let mut canvas = paint_scenes_background(theme, base, "Scenes", &subtitle);
     if !scene_times.is_empty() && title.video.is_file() {
-        for (k, time) in scene_times.iter().enumerate() {
+        for (k, time) in scene_times
+            .iter()
+            .take(crate::scenes::SCENES_PER_PAGE)
+            .enumerate()
+        {
             let thumb = thumbs
                 .and_then(|cache| cache.cached_image(&title.video, *time))
                 .or_else(|| media::thumbnail(&title.video, *time).ok());
@@ -735,7 +764,7 @@ fn render_series_scenes(
                 let img = template::render_scene_button(
                     theme,
                     &thumb,
-                    &format!("Scene {}", k + 1),
+                    &title.scene_display_title(k),
                     false,
                     rect.w as u32,
                     rect.h as u32,
@@ -1212,8 +1241,11 @@ fn layout_editor_overlay(ui: &mut egui::Ui, state: &mut GuiState, image_rect: eg
                 .get(state.selected_feature_index())
                 .map(|title| title.scene_chapters().len())
                 .unwrap_or(0);
-            let layout =
-                scenes_layout_with_overrides(template, scene_count, &state.project.menu.layout);
+            let layout = scenes_layout_with_overrides(
+                template,
+                scene_count.min(crate::scenes::SCENES_PER_PAGE),
+                &state.project.menu.layout,
+            );
             vec![(3u8, "Back", layout.back)]
         }
         PreviewTab::Titles | PreviewTab::SpecialFeatures | PreviewTab::Setup => return,

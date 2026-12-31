@@ -234,10 +234,9 @@ mod tests {
     fn easter_egg_quote_text_preserves_full_quote() {
         for quote in crate::version::EASTER_EGG_QUOTES {
             let text = format_quote(quote);
+            assert_eq!(text, format!("“{quote}”"));
             assert!(text.starts_with('“') && text.ends_with('”'));
             assert!(text.contains(quote));
-            assert!(!text.contains('…'));
-            assert!(!text.contains("..."));
         }
     }
 }

@@ -2077,8 +2077,14 @@ pub fn render_scene_button(
     );
     round_corners(&mut thumb, (radius - 4).max(0) as u32);
     imageops::overlay(&mut canvas.image, &thumb, 6, 6);
+    let max_label_width = (width as f32 - 16.0).max(16.0);
+    let fitted_label = if canvas.text_width(label, label_size, false) > max_label_width {
+        canvas.ellipsize(label, max_label_width, label_size, false)
+    } else {
+        label.to_string()
+    };
     canvas.draw_text(
-        label,
+        &fitted_label,
         0,
         thumb_h as i32 + 4,
         width as i32,

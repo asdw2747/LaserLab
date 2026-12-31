@@ -30,7 +30,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut GuiState) {
                         .strong()
                         .color(theme::TEXT),
                 );
-                widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Cyan);
+                widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Pinkie);
             });
             widgets::hint(
                 ui,
@@ -65,7 +65,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut GuiState) {
                                 .size(12.5)
                                 .strong()
                                 .color(if is_current {
-                                    theme::DJ_PON3_CYAN
+                                    theme::PINKIE_PIE_PINK
                                 } else {
                                     main_color
                                 }),
@@ -80,7 +80,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut GuiState) {
                                 .size(12.5)
                                 .strong()
                                 .color(if is_current {
-                                    theme::TRIXIE_COBALT
+                                    theme::PINKIE_PIE_MAGENTA
                                 } else if row.planned {
                                     theme::MUTED
                                 } else {
@@ -104,7 +104,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut GuiState) {
                             );
                         });
                         if is_current {
-                            widgets::badge(ui, "Current", widgets::Tone::Accent);
+                            widgets::badge(ui, "Current", widgets::Tone::Pinkie);
                         } else if row.planned {
                             widgets::badge(ui, "Planned", widgets::Tone::Neutral);
                         } else {

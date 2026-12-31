@@ -1,4 +1,4 @@
-//! LaserLab v0.5.5 "Rainbow" studio workstation UI.
+//! LaserLab v0.6.0 "Pinkie Pie" studio workstation UI.
 //!
 //! Presentation is split into focused modules while the backend modules remain
 //! untouched: toolbar, disc/title navigator, live preview monitor, scenes &

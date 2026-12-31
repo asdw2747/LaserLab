@@ -88,6 +88,12 @@ impl AudioStreamInfo {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddedChapter {
+    pub start_time: f64,
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct MediaInfo {
     pub duration: f64,
@@ -103,6 +109,8 @@ pub struct MediaInfo {
     pub field_order: Option<String>,
     pub has_audio: bool,
     pub audio_streams: Vec<AudioStreamInfo>,
+    /// Embedded container chapters reported by `ffprobe -show_chapters`.
+    pub chapters: Vec<EmbeddedChapter>,
     pub pix_fmt: String,
     /// Video range reported by ffprobe (`tv`/`pc`/`jpeg` etc.).
     pub color_range: Option<String>,
@@ -518,6 +526,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
             .map(|n| n as u32)
             .or_else(|| v.as_str().and_then(|s| s.parse::<u32>().ok()))
     });
+    let chapters = probe_chapters(path).unwrap_or_default();
 
     Ok(MediaInfo {
         duration,
@@ -529,6 +538,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         field_order,
         has_audio,
         audio_streams,
+        chapters,
         pix_fmt,
         color_range,
         color_primaries,
@@ -536,6 +546,78 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         color_space,
         bits_per_raw_sample,
     })
+}
+
+/// Parse `ffprobe -show_chapters -of json` output into timestamped embedded
+/// chapters. Malformed entries without a finite non-negative start timestamp
+/// are skipped; empty or missing `chapters` arrays return an empty list.
+pub fn parse_chapters_json(bytes: &[u8]) -> Result<Vec<EmbeddedChapter>> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let Some(items) = value.get("chapters").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let start_time = item
+            .get("start_time")
+            .and_then(|v| {
+                v.as_str()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .or_else(|| v.as_f64())
+            })
+            .filter(|t| t.is_finite() && *t >= 0.0);
+        let Some(start_time) = start_time else {
+            continue;
+        };
+        let tags = item.get("tags");
+        let title = tags
+            .and_then(|t| {
+                t.get("title")
+                    .or_else(|| t.get("TITLE"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(clean_chapter_title)
+            .filter(|t| !t.is_empty());
+        out.push(EmbeddedChapter { start_time, title });
+    }
+    out.sort_by(|a, b| {
+        a.start_time
+            .partial_cmp(&b.start_time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(out)
+}
+
+fn clean_chapter_title(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            pending_space = !cleaned.is_empty();
+            continue;
+        }
+        if pending_space {
+            cleaned.push(' ');
+            pending_space = false;
+        }
+        cleaned.push(ch);
+    }
+    while cleaned.len() > 120 {
+        if let Some((idx, _)) = cleaned.char_indices().nth(120) {
+            cleaned.truncate(idx);
+            break;
+        }
+        break;
+    }
+    cleaned.trim().to_string()
+}
+
+fn probe_chapters(path: &Path) -> Result<Vec<EmbeddedChapter>> {
+    let mut cmd = Command::new(ffprobe());
+    cmd.args(["-v", "error", "-show_chapters", "-of", "json"])
+        .arg(path);
+    let out = run_capture(&mut cmd, "ffprobe chapters")?;
+    parse_chapters_json(&out)
 }
 
 /// Verify that an imported subtitle file is a readable PGS `.sup` stream.
@@ -1318,6 +1400,7 @@ mod tests {
                 eac3_core_kbps: None,
                 has_ac3_core: false,
             }],
+            chapters: Vec::new(),
             pix_fmt: pix_fmt.to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),
@@ -1443,5 +1526,36 @@ Stream info: EAC3 Bitrate: 640Kbps Sample Rate: 48KHz Channels: 5.1
         install_muxed_title(&muxed, &out, &ok).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"new muxed bytes");
         assert!(!muxed.exists());
+    }
+
+    #[test]
+    fn parses_embedded_ffprobe_chapters() {
+        let json = br#"{
+          "chapters": [
+            {"start_time": "12.500000", "tags": {"title": "  Act Two\nPart 1  "}},
+            {"start_time": "0.000000", "tags": {"title": "Opening"}},
+            {"start_time": "30.25"},
+            {"start_time": "not-a-time", "tags": {"title": "Broken"}}
+          ]
+        }"#;
+        let chapters = parse_chapters_json(json).unwrap();
+        assert_eq!(chapters.len(), 3);
+        assert_eq!(chapters[0].start_time, 0.0);
+        assert_eq!(chapters[0].title.as_deref(), Some("Opening"));
+        assert_eq!(chapters[1].start_time, 12.5);
+        assert_eq!(chapters[1].title.as_deref(), Some("Act Two Part 1"));
+        assert_eq!(chapters[2].start_time, 30.25);
+        assert_eq!(chapters[2].title, None);
+
+        assert!(
+            parse_chapters_json(br#"{"chapters": []}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            parse_chapters_json(br#"{"format": {}}"#)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

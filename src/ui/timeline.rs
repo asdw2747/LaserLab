@@ -24,16 +24,18 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
             media_infos,
             selected_title,
             selected_scene,
+            pending_scene_import,
             dragging_scene,
             scene_thumbs,
             ..
         } = state;
         let idx = (*selected_title).min(project.titles.len().saturating_sub(1));
         *selected_title = idx;
-        let duration = media_infos
-            .get(idx)
-            .and_then(|info| info.as_ref())
-            .map(|info| info.duration);
+        let media_info = media_infos.get(idx).and_then(|info| info.as_ref());
+        let duration = media_info.map(|info| info.duration);
+        let embedded_chapters = media_info
+            .map(|info| info.chapters.clone())
+            .unwrap_or_default();
         let Some(title) = project.titles.get_mut(idx) else {
             return;
         };
@@ -45,7 +47,9 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
             ui,
             title,
             duration,
+            &embedded_chapters,
             selected_scene,
+            pending_scene_import,
             dragging_scene,
             scene_thumbs,
         )
@@ -142,11 +146,14 @@ fn nearest_scene_marker(
     best.filter(|(dist, _)| *dist <= threshold).map(|(_, k)| k)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scene_editor(
     ui: &mut egui::Ui,
     title: &mut TitleConfig,
     duration: Option<f64>,
+    embedded_chapters: &[crate::media::EmbeddedChapter],
     selected_scene: &mut usize,
+    pending_import: &mut bool,
     dragging_scene: &mut Option<usize>,
     thumbs: &mut Option<SceneThumbCache>,
 ) -> bool {
@@ -156,6 +163,7 @@ fn scene_editor(
         *thumbs = Some(SceneThumbCache::new(ctx.clone()));
     }
     let cache = thumbs.as_mut().expect("thumbnail cache");
+    title.sync_scene_titles();
 
     let scene_count = title.chapters.len().saturating_sub(1);
     if *selected_scene >= scene_count {
@@ -176,6 +184,7 @@ fn scene_editor(
     let mut add_clicked = false;
     let mut auto_clicked = false;
     let mut sort_clicked = false;
+    let mut import_clicked = false;
 
     ui.horizontal(|ui| {
         let heading = ui
@@ -227,13 +236,120 @@ fn scene_editor(
                 }
             } else {
                 add_resp.on_disabled_hover_text(if current_scenes >= MAX_SCENES {
-                    "This title already has the maximum of 9 scenes"
+                    "This title already has the maximum of 99 scenes"
                 } else {
                     "Choose a video before adding scenes"
                 });
             }
+            if !embedded_chapters.is_empty() {
+                let label = format!("Import Chapters ({})", embedded_chapters.len());
+                let can_import = known_duration.is_some();
+                let import_resp = widgets::compact_button(
+                    ui,
+                    &label,
+                    widgets::ButtonKind::Secondary,
+                    can_import,
+                );
+                if can_import {
+                    if import_resp
+                        .on_hover_text("Import embedded source chapter markers and titles")
+                        .clicked()
+                    {
+                        import_clicked = true;
+                    }
+                } else {
+                    import_resp.on_disabled_hover_text("Choose a video before importing chapters");
+                }
+            }
         });
     });
+    if *pending_import {
+        if let Some(dur) = known_duration {
+            let imported = scenes::import_embedded_chapters(embedded_chapters, dur);
+            let imported_scenes = imported.0.len().saturating_sub(1);
+            let mut decision = 0u8;
+            theme::inset_frame().show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Import {} embedded chapter(s) as {} scene(s)?",
+                            embedded_chapters.len(),
+                            imported_scenes
+                        ))
+                        .size(11.0)
+                        .color(theme::TEXT),
+                    );
+                    if scene_count > 0 {
+                        if widgets::mini_button(ui, "Replace", widgets::ButtonKind::Secondary, true)
+                            .clicked()
+                        {
+                            decision = 1;
+                        }
+                        if widgets::mini_button(ui, "Merge", widgets::ButtonKind::Secondary, true)
+                            .clicked()
+                        {
+                            decision = 2;
+                        }
+                    } else if widgets::mini_button(
+                        ui,
+                        "Import",
+                        widgets::ButtonKind::Secondary,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        decision = 1;
+                    }
+                    if widgets::mini_button(ui, "Cancel", widgets::ButtonKind::Ghost, true)
+                        .clicked()
+                    {
+                        decision = 3;
+                    }
+                });
+            });
+            if decision != 0 {
+                match decision {
+                    1 => {
+                        title.chapters = imported.0;
+                        title.scene_titles = imported.1;
+                        *selected_scene = 0;
+                        *dragging_scene = None;
+                        changed = true;
+                    }
+                    2 => {
+                        let (chapters, titles) = scenes::merge_embedded_chapters(
+                            &title.chapters,
+                            &title.scene_titles,
+                            embedded_chapters,
+                            dur,
+                        );
+                        title.chapters = chapters;
+                        title.scene_titles = titles;
+                        *selected_scene = 0;
+                        *dragging_scene = None;
+                        changed = true;
+                    }
+                    _ => {}
+                }
+                *pending_import = false;
+            }
+        } else {
+            *pending_import = false;
+        }
+    } else if import_clicked {
+        if let Some(dur) = known_duration {
+            if scene_count == 0 {
+                let (chapters, titles) = scenes::import_embedded_chapters(embedded_chapters, dur);
+                title.chapters = chapters;
+                title.scene_titles = titles;
+                *selected_scene = 0;
+                *dragging_scene = None;
+                changed = true;
+            } else {
+                *pending_import = true;
+            }
+        }
+    }
     ui.add_space(4.0);
 
     let mut invalid: HashSet<usize> = HashSet::new();
@@ -394,7 +510,7 @@ fn scene_editor(
     if scene_count > 0 {
         egui::ScrollArea::horizontal()
             .id_salt(("scene-strip", video.clone()))
-            .max_height(126.0)
+            .max_height(152.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -410,7 +526,7 @@ fn scene_editor(
                         } else {
                             Stroke::new(1.0, theme::HAIRLINE)
                         };
-                        let card_w = 152.0;
+                        let card_w = 176.0;
                         let inner_w = card_w - 12.0;
                         let frame = egui::Frame::new()
                             .fill(if selected {
@@ -568,6 +684,30 @@ fn scene_editor(
                                     remove_scene = Some(k);
                                 }
                             });
+                            let mut scene_title = title
+                                .scene_titles
+                                .get(k + 1)
+                                .cloned()
+                                .unwrap_or_default();
+                            let title_resp = ui.add(
+                                egui::TextEdit::singleline(&mut scene_title)
+                                    .hint_text(format!("Scene {}", k + 1))
+                                    .desired_width(inner_w)
+                                    .font(egui::TextStyle::Small),
+                            );
+                            if title_resp
+                                .on_hover_text("Scene title shown on the Scenes menu button (blank uses Scene N)")
+                                .changed()
+                            {
+                                if title.scene_titles.len() < title.chapters.len() {
+                                    title.scene_titles.resize(title.chapters.len(), String::new());
+                                }
+                                if let Some(slot) = title.scene_titles.get_mut(k + 1) {
+                                    *slot = scene_title;
+                                }
+                                *selected_scene = k;
+                                changed = true;
+                            }
                         });
                         let card_response = card.response.interact(Sense::click());
                         if card_response.clicked() && *selected_scene != k {
@@ -599,6 +739,9 @@ fn scene_editor(
     if let Some(k) = remove_scene {
         if k + 1 < title.chapters.len() {
             title.chapters.remove(k + 1);
+            if k + 1 < title.scene_titles.len() {
+                title.scene_titles.remove(k + 1);
+            }
             changed = true;
             let remaining = title.chapters.len().saturating_sub(1);
             if *selected_scene >= remaining {
@@ -610,8 +753,9 @@ fn scene_editor(
         if let Some(time) = scenes::add_scene_time(&title.chapters, duration) {
             title.chapters.push(time);
             title
-                .chapters
-                .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                .scene_titles
+                .resize(title.chapters.len(), String::new());
+            title.sort_scenes();
             let index = title
                 .chapters
                 .iter()
@@ -623,6 +767,7 @@ fn scene_editor(
     }
     if auto_clicked {
         if let Some(chapters) = known_duration.and_then(scenes::auto_chapters) {
+            title.scene_titles = vec![String::new(); chapters.len()];
             title.chapters = chapters;
             *selected_scene = 0;
             *dragging_scene = None;
@@ -630,9 +775,7 @@ fn scene_editor(
         }
     }
     if sort_clicked {
-        title
-            .chapters
-            .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        title.sort_scenes();
         changed = true;
     }
 

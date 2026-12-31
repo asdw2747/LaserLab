@@ -22,6 +22,7 @@ pub enum Tone {
     Warning,
     Danger,
     Violet,
+    Pinkie,
 }
 
 impl Tone {
@@ -59,11 +60,24 @@ impl Tone {
                 Color32::from_rgb(0x30, 0x20, 0x48),
                 Color32::from_rgb(0x6D, 0x28, 0xD9),
             ),
+            Tone::Pinkie => (
+                theme::PINKIE_PIE_PINK,
+                Color32::from_rgb(0x4A, 0x14, 0x30),
+                theme::PINKIE_PIE_MAGENTA,
+            ),
         }
     }
 
     pub fn fg(self) -> Color32 {
         self.colors().0
+    }
+
+    /// Accent used for hover highlights on pills of this tone.
+    pub fn hover_accent(self) -> Color32 {
+        match self {
+            Tone::Pinkie => theme::PINKIE_PIE_PINK,
+            _ => theme::DJ_PON3_CYAN,
+        }
     }
 }
 
@@ -551,14 +565,15 @@ pub fn pill_button(ui: &mut egui::Ui, text: &str, tone: Tone) -> Response {
     let size = vec2(galley.size().x + pad * 2.0, height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = response.hovered();
+    let hover_accent = tone.hover_accent();
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = if hovered {
-            theme::blend(bg, theme::DJ_PON3_CYAN, 0.16)
+            theme::blend(bg, hover_accent, 0.16)
         } else {
             bg
         };
-        let border = if hovered { theme::DJ_PON3_CYAN } else { stroke };
+        let border = if hovered { hover_accent } else { stroke };
         painter.rect(
             rect,
             CornerRadius::same(11),

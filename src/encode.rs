@@ -1118,6 +1118,7 @@ mod tests {
             field_order: Some("progressive".to_string()),
             has_audio: false,
             audio_streams: Vec::<AudioStreamInfo>::new(),
+            chapters: Vec::new(),
             pix_fmt: pix_fmt.to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),
