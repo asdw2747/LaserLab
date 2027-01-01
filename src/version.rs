@@ -4,7 +4,7 @@
 //! roadmap of 0.x hero codenames that leads up to `"Trixie"` for the planned
 //! 1.0.0 release, followed by the planned 2.x villain codename arc starting
 //! with `"Starlight"`. The 0.4.0–0.4.3 releases are `"Rarity"`, the
-//! 0.5.0–0.5.5 releases are `"Rainbow"`, and 0.6.0 is `"Pinkie Pie"`.
+//! 0.5.0–0.5.5 releases are `"Rainbow"`, and 0.6.0–0.6.1 are `"Pinkie Pie"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
@@ -13,10 +13,10 @@ pub const RELEASE_CODENAME: &str = "Pinkie Pie";
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.6.0`).
+/// Cargo package version without a leading `v` (e.g. `0.6.1`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.6.0 "Pinkie Pie"`.
+/// Display form used by the CLI, GUI toolbar and docs: `v0.6.1 "Pinkie Pie"`.
 pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Pinkie Pie\"");
 
 /// Full product version line used by `laserlab --version`.
@@ -77,10 +77,10 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
-        version: "0.6.0",
+        version: "0.6.0–0.6.1",
         codename: "Pinkie Pie",
-        title: "Party Pink Release Identity",
-        summary: "Version 0.6.0 with the Pinkie Pie codename, party magenta-pink release accents (#F472B6 / #EC4899) for the version pill and Current timeline badge, Pinkie Pie studio quotes, and an updated release-codename roadmap.",
+        title: "Pinkie Pie Features & Scenes UI Polish",
+        summary: "Version 0.6.0 embedded MKV/MP4 chapter import, editable scene titles, paginated Scenes menus, optional in-movie pop-up menu, Pinkie Pie identity/quotes/party-pink accents and timeline; 0.6.1 polishes the Scenes & Timeline scene-card title layout, dock height, and header button spacing.",
         planned: false,
     },
     ReleaseMilestone {
@@ -130,7 +130,7 @@ mod tests {
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert!(CLI_VERSION.starts_with("v0.6.0"));
+        assert!(CLI_VERSION.starts_with("v0.6.1"));
     }
 
     #[test]
@@ -200,10 +200,12 @@ mod tests {
                 && row.summary.contains("v0.5.5")
         }));
         assert!(rows.iter().any(|row| {
-            row.version == "0.6.0"
+            row.version.contains("0.6.0")
+                && row.version.contains("0.6.1")
                 && row.codename == "Pinkie Pie"
                 && !row.planned
                 && row.summary.contains("Pinkie")
+                && row.summary.contains("0.6.1")
         }));
         assert!(
             rows.iter()

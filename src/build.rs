@@ -8,12 +8,12 @@ use crate::audio::{ResolvedAudio, resolve_title_audio};
 use crate::encode::{EncoderBackend, FilterPlan, HardwareSupport, ResolvedEncoder};
 use crate::features::{self, SPECIAL_FEATURES_PER_PAGE};
 use crate::hdmv::{
-    AudioAttr, Mark, PlayItem, VideoAttr, chapter_marks, clpi, index_bdmv, jump_object, jump_title,
-    movie_objects, mpls, play_pl, play_pl_mark, set_gpr,
+    AudioAttr, IgSubPath, Mark, PlayItem, VideoAttr, chapter_marks, clpi, clpi_ig_subclip,
+    index_bdmv, jump_object, jump_title, movie_objects, mpls, play_pl, play_pl_mark, set_gpr,
 };
 use crate::ig::{Button, ig_stream};
 use crate::imagegen::Canvas;
-use crate::m2ts::{ClipScan, inject_ig_stream, scan, set_stream_types, stream_pids};
+use crate::m2ts::{ClipScan, scan, set_stream_types, stream_pids, write_ig_subclip};
 use crate::media::{
     IG_PID, MediaInfo, MenuEncode, MovieEncode, PG_PID, PMT_PID, VIDEO_PID, encode_menu,
     encode_movie, probe, thumbnail,
@@ -437,24 +437,41 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
         ensure_dir(&bdmv.join(dir))?;
     }
     ensure_dir(&cert.join("BACKUP"))?;
-    let mut final_scans: Vec<Option<ClipScan>> = vec![None; project.titles.len()];
+    let mut popup_subpaths: Vec<Option<IgSubPath>> = vec![None; project.titles.len()];
+    let mut next_clip_id = ids.total_playlists as u32 + 1;
     for (gi, run) in title_runs.iter().enumerate() {
         let playback = ids.playback_for_title(project, gi)?;
         let dest = bdmv.join(format!("STREAM/{:05}.m2ts", playback));
-        let popup = project.popup_menu_for_title(gi);
-        if popup {
-            copy_file(&run.movie_clip, &dest)?;
+        link_or_copy(&run.movie_clip, &dest)?;
+        if project.popup_menu_for_title(gi) {
+            let subclip_id = u16::try_from(next_clip_id)
+                .map_err(|_| anyhow::anyhow!("too many clips for pop-up menu sub-paths"))?;
+            next_clip_id += 1;
+            let mark_count = chapter_marks(&project.titles[gi].chapters, &run.movie_scan)
+                .len()
+                .max(1);
             let ig = popup::popup_ig_stream(
                 theme,
                 project.resolution(),
                 &video_attr,
                 run.audio_attrs.len(),
                 run.pg_langs.len(),
+                mark_count,
             )?;
-            inject_ig_stream(&dest, &ig, run.movie_scan.first_pts, PMT_PID, IG_PID)?;
-            final_scans[gi] = Some(scan(&dest, VIDEO_PID)?);
-        } else {
-            link_or_copy(&run.movie_clip, &dest)?;
+            let clip = format!("{subclip_id:05}");
+            let info = write_ig_subclip(&bdmv.join(format!("STREAM/{clip}.m2ts")), &ig)?;
+            write_pair(
+                &bdmv,
+                &format!("CLIPINF/{clip}.clpi"),
+                &clpi_ig_subclip(info.packets, info.ics_spn, info.first_pts, info.end_pts),
+            )?;
+            popup_subpaths[gi] = Some(IgSubPath {
+                subpath_id: 0,
+                subclip_id: 0,
+                clip,
+                in_time: (info.first_pts / 2) as u32,
+                out_time: (info.end_pts / 2) as u32,
+            });
         }
     }
 
@@ -896,7 +913,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
 
     for (gi, run) in title_runs.iter().enumerate() {
         let playlist_id = ids.playback_for_title(project, gi)?;
-        let scan = final_scans[gi].as_ref().unwrap_or(&run.movie_scan);
+        let scan = &run.movie_scan;
         let popup = project.popup_menu_for_title(gi);
         let marks: Vec<Mark> = chapter_marks(&project.titles[gi].chapters, scan)
             .into_iter()
@@ -910,6 +927,7 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             audio: run.audio_attrs.clone(),
             pg: run.pg_langs.clone(),
             ig: popup,
+            ig_subpath: popup_subpaths[gi].clone(),
             still_mode: 0,
             still_time: 0,
             uo: 0,
@@ -919,10 +937,12 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             &format!("PLAYLIST/{playlist_id:05}.mpls"),
             &mpls(&[item], &marks, 0),
         )?;
+        // The main movie clip has no IG stream; the pop-up lives in its
+        // preloaded IG sub-path clip.
         write_pair(
             &bdmv,
             &format!("CLIPINF/{playlist_id:05}.clpi"),
-            &clpi(scan, &video_attr, &run.audio_attrs, &run.pg_langs, popup),
+            &clpi(scan, &video_attr, &run.audio_attrs, &run.pg_langs, false),
         )?;
     }
     for menu in &encoded_menus {
@@ -1140,27 +1160,44 @@ fn build_series(
         }
     }
     let theme = MenuTheme::from_menu(&project.menu);
-    let mut final_scans: Vec<Option<ClipScan>> = vec![None; project.titles.len()];
+    let mut popup_subpaths: Vec<Option<IgSubPath>> = vec![None; project.titles.len()];
+    let mut next_clip_id = ids.total_playlists as u32 + 1;
     for (gi, run) in title_runs.iter().enumerate() {
         let playback = playback_by_title[gi];
         if playback == 0 {
             continue;
         }
         let dest = bdmv.join(format!("STREAM/{:05}.m2ts", playback));
-        let popup = project.popup_menu_for_title(gi);
-        if popup {
-            copy_file(&run.movie_clip, &dest)?;
+        link_or_copy(&run.movie_clip, &dest)?;
+        if project.popup_menu_for_title(gi) {
+            let subclip_id = u16::try_from(next_clip_id)
+                .map_err(|_| anyhow::anyhow!("too many clips for pop-up menu sub-paths"))?;
+            next_clip_id += 1;
+            let mark_count = chapter_marks(&project.titles[gi].chapters, &run.movie_scan)
+                .len()
+                .max(1);
             let ig = popup::popup_ig_stream(
                 theme,
                 project.resolution(),
                 video_attr,
                 run.audio_attrs.len(),
                 run.pg_langs.len(),
+                mark_count,
             )?;
-            inject_ig_stream(&dest, &ig, run.movie_scan.first_pts, PMT_PID, IG_PID)?;
-            final_scans[gi] = Some(scan(&dest, VIDEO_PID)?);
-        } else {
-            link_or_copy(&run.movie_clip, &dest)?;
+            let clip = format!("{subclip_id:05}");
+            let info = write_ig_subclip(&bdmv.join(format!("STREAM/{clip}.m2ts")), &ig)?;
+            write_pair(
+                &bdmv,
+                &format!("CLIPINF/{clip}.clpi"),
+                &clpi_ig_subclip(info.packets, info.ics_spn, info.first_pts, info.end_pts),
+            )?;
+            popup_subpaths[gi] = Some(IgSubPath {
+                subpath_id: 0,
+                subclip_id: 0,
+                clip,
+                in_time: (info.first_pts / 2) as u32,
+                out_time: (info.end_pts / 2) as u32,
+            });
         }
     }
 
@@ -1639,7 +1676,7 @@ fn build_series(
         if playlist_id == 0 {
             continue;
         }
-        let scan = final_scans[gi].as_ref().unwrap_or(&run.movie_scan);
+        let scan = &run.movie_scan;
         let popup = project.popup_menu_for_title(gi);
         let marks: Vec<Mark> = chapter_marks(&project.titles[gi].chapters, scan)
             .into_iter()
@@ -1653,6 +1690,7 @@ fn build_series(
             audio: run.audio_attrs.clone(),
             pg: run.pg_langs.clone(),
             ig: popup,
+            ig_subpath: popup_subpaths[gi].clone(),
             still_mode: 0,
             still_time: 0,
             uo: 0,
@@ -1665,7 +1703,7 @@ fn build_series(
         write_pair(
             &bdmv,
             &format!("CLIPINF/{playlist_id:05}.clpi"),
-            &clpi(scan, video_attr, &run.audio_attrs, &run.pg_langs, popup),
+            &clpi(scan, video_attr, &run.audio_attrs, &run.pg_langs, false),
         )?;
     }
     for menu in &encoded_menus {
@@ -1779,6 +1817,7 @@ fn build_no_menu(
         audio: run.audio_attrs.clone(),
         pg: run.pg_langs.clone(),
         ig: false,
+        ig_subpath: None,
         still_mode: 0,
         still_time: 0,
         uo: 0,
@@ -1966,6 +2005,7 @@ fn build_menu_clip(
         audio: vec![AudioAttr::und_ac3(2); total_audio],
         pg: pg_langs,
         ig: true,
+        ig_subpath: None,
         still_mode: 2,
         still_time: 0,
         uo: 0,
@@ -2212,6 +2252,7 @@ pub fn build_diagnostic(project: &Project, options: &BuildOptions) -> Result<Pat
         audio: audio_attrs.clone(),
         pg: Vec::new(),
         ig: false,
+        ig_subpath: None,
         still_mode: 0,
         still_time: 0,
         uo: 0,
@@ -2860,6 +2901,7 @@ mod tests {
             has_audio: false,
             audio_streams: Vec::new(),
             chapters: Vec::new(),
+            subtitle_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),
@@ -2959,6 +3001,7 @@ mod tests {
             has_audio: true,
             audio_streams: Vec::new(),
             chapters: Vec::new(),
+            subtitle_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),

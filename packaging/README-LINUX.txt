@@ -1,4 +1,4 @@
-LaserLab 0.6.0 "Pinkie Pie" (Linux x86_64 AppImage, early preview)
+LaserLab 0.6.1 "Pinkie Pie" (Linux x86_64 AppImage, early preview)
 ============================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.6.0-x86_64.AppImage
-  ./LaserLab-0.6.0-x86_64.AppImage
+  chmod +x LaserLab-0.6.1-x86_64.AppImage
+  ./LaserLab-0.6.1-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.6.0-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.6.1-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.6.0-x86_64.AppImage --version
-  ./LaserLab-0.6.0-x86_64.AppImage init mydisc
-  ./LaserLab-0.6.0-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.6.0-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.6.0-x86_64.AppImage --help
+  ./LaserLab-0.6.1-x86_64.AppImage --version
+  ./LaserLab-0.6.1-x86_64.AppImage init mydisc
+  ./LaserLab-0.6.1-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.6.1-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.6.1-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,12 +29,12 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.6.0-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.6.1-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
-- v0.6.0 "Pinkie Pie" studio workstation GUI: cobalt-and-slate theme with
+- v0.6.1 "Pinkie Pie" studio workstation GUI: cobalt-and-slate theme with
   party-pink accents (PINKIE_PIE_PINK / PINKIE_PIE_MAGENTA), top toolbar with
   clickable codename pill (Pinkie Pie studio quotes; right-click/double-click
   or tooltip link opens the Release Codenames modal with Pinkie Pie marked
@@ -73,14 +73,18 @@ Disc features
   transcode_ac3 is rejected. DTS/DTS-HD and E-AC-3 are not encode targets
   (synthetic DTS encoding removed in v0.4.1; E-AC-3 encoding removed in v0.5.3
   because FFmpeg cannot produce BD DD+ with an AC-3 core)
-- PGS .sup import and SRT-to-PGS subtitle authoring with styling
+- PGS .sup import, SRT-to-PGS subtitle authoring with styling, and embedded
+  subtitle import from source videos (PGS → subtitles/*.sup; text formats →
+  subtitles/*.srt with automatic language and source-title label wiring)
 - Embedded MKV/MP4/MOV chapter import (`Import Chapters (N)` with Replace/Merge),
-  editable scene titles rendered on Scenes menu buttons, and paginated 9-button
-  Scenes menus (Prev Page / Next Page / Back) when >9 scenes exist
+  editable scene titles rendered on Scenes menu buttons, wider scene cards
+  with full-width title inputs and compact header controls, and paginated
+  9-button Scenes menus (Prev Page / Next Page / Back) when >9 scenes exist
 - Optional in-movie pop-up menu (`[menu] popup_menu`, per-title override):
-  HDMV IG bar with Resume, Next Chapter, Audio, Subtitles, and Main Menu on
-  PID 0x1400; `laserlab init --popup-diagnostic <dir>` creates a BD-RE test
-  preset (software-verified; player validation pending)
+  preloaded HDMV IG sub-path clip (`SubPath_type=3`, pop-up UI) with Resume,
+  Next Chapter, Audio, Subtitles, and Main Menu commands;
+  `laserlab init --popup-diagnostic <dir>` creates a BD-RE test preset
+  (hardware-validated on all four reference players)
 - Six menu templates and menu styling overrides
 - Disc size targeting (BD-25/BD-50/BD-100/Custom) with Smart Bitrate calculator and live ISO size/warnings
 - Interactive button-layout editor (Menu & Branding > Button Layout: drag
@@ -138,15 +142,18 @@ and 3 AC-3 play; untouched E-AC-3 Tracks 2/4 silent as expected; Setup
 labels/navigation) and Panasonic DP-UB420 (all four tracks play including
 preserved E-AC-3). Burning verified with ImgBurn (Windows, earlier test
 discs) and K3b (Linux: Videos.iso, v0.5.4 policy disc, v0.5.5 VA-API and
-Forest discs on the same HL-DT-ST BD-RE WH16NS40; every K3b burn matched its
-ISO's full SHA-256 on readback).
+Forest discs, and both v0.6.1 diagnostic discs on the same HL-DT-ST BD-RE
+WH16NS40; every K3b burn matched its ISO's full SHA-256 on readback).
+v0.6.1 diagnostic discs also passed on all four players: corrected preloaded
+IG sub-path pop-up menu; Scenes pagination, custom scene titles, embedded
+subtitle labels/playback. The GUI-only embedded chapter/subtitle import check
+passed locally.
 
-Pending hardware validation: v0.6.0 in-movie pop-up menu (`laserlab init
---popup-diagnostic`), paginated Scenes menus and custom scene-title labels,
-Samsung BD-J6300 run of the v0.5.4 policy disc, QSV playback (unavailable on
-the build machine), and core+extension Blu-ray DD+ passthrough from a
-compliant source. Minimal/Ocean templates and non-classic Series layouts are
-deferred until after 0.6.0 features, before v1.0.0.
+Pending hardware validation: Samsung BD-J6300 run of the v0.5.4 policy disc,
+QSV playback (unavailable on the build machine), and core+extension Blu-ray
+DD+ passthrough from a compliant source. Minimal/Ocean templates and
+non-classic Series layouts are deferred until after 0.6.0 features, before
+v1.0.0.
 
 License
 -------

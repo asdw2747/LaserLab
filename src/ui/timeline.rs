@@ -15,7 +15,7 @@ use crate::ui::{theme, widgets};
 use crate::util;
 
 /// Vertical space reserved for the timeline deck when fitting the preview.
-pub(crate) const MIN_HEIGHT: f32 = 260.0;
+pub(crate) const MIN_HEIGHT: f32 = 330.0;
 
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut GuiState) {
     let changed = {
@@ -206,8 +206,16 @@ fn scene_editor(
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let sort_resp = widgets::compact_button(ui, "Sort", widgets::ButtonKind::Secondary, needs_sort);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // Keep a small right inset so the rightmost button never clips its
+            // focus stroke against the center-panel border.
+            ui.allocate_space(vec2(2.0, 0.0));
+            let sort_resp = widgets::compact_toolbar_button(
+                ui,
+                "Sort",
+                widgets::ButtonKind::Secondary,
+                needs_sort,
+            );
             if needs_sort {
                 if sort_resp.clicked() {
                     sort_clicked = true;
@@ -215,7 +223,7 @@ fn scene_editor(
             } else {
                 sort_resp.on_disabled_hover_text("Scene times are already in order");
             }
-            let auto_resp = widgets::compact_button(
+            let auto_resp = widgets::compact_toolbar_button(
                 ui,
                 "Auto Chapters",
                 widgets::ButtonKind::Secondary,
@@ -228,8 +236,12 @@ fn scene_editor(
             } else {
                 auto_resp.on_disabled_hover_text("Choose a video to auto-generate chapter points");
             }
-            let add_resp =
-                widgets::compact_button(ui, "+ Add Scene", widgets::ButtonKind::Secondary, can_add);
+            let add_resp = widgets::compact_toolbar_button(
+                ui,
+                "+ Add Scene",
+                widgets::ButtonKind::Secondary,
+                can_add,
+            );
             if can_add {
                 if add_resp.clicked() {
                     add_clicked = true;
@@ -244,7 +256,7 @@ fn scene_editor(
             if !embedded_chapters.is_empty() {
                 let label = format!("Import Chapters ({})", embedded_chapters.len());
                 let can_import = known_duration.is_some();
-                let import_resp = widgets::compact_button(
+                let import_resp = widgets::compact_toolbar_button(
                     ui,
                     &label,
                     widgets::ButtonKind::Secondary,
@@ -510,7 +522,7 @@ fn scene_editor(
     if scene_count > 0 {
         egui::ScrollArea::horizontal()
             .id_salt(("scene-strip", video.clone()))
-            .max_height(152.0)
+            .max_height(190.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -526,7 +538,7 @@ fn scene_editor(
                         } else {
                             Stroke::new(1.0, theme::HAIRLINE)
                         };
-                        let card_w = 176.0;
+                        let card_w = 244.0;
                         let inner_w = card_w - 12.0;
                         let frame = egui::Frame::new()
                             .fill(if selected {
@@ -540,7 +552,7 @@ fn scene_editor(
                         let card = frame.show(ui, |ui| {
                             ui.set_width(inner_w);
                             let (thumb_rect, thumb_resp) =
-                                ui.allocate_exact_size(vec2(inner_w, 76.0), Sense::click());
+                                ui.allocate_exact_size(vec2(inner_w, 84.0), Sense::click());
                             let texture = cache.texture(&ctx, &video, time.max(0.0));
                             let painter = ui.painter_at(thumb_rect);
                             if let Some(texture) = texture {
@@ -607,12 +619,13 @@ fn scene_editor(
                             if thumb_resp.clicked() {
                                 *selected_scene = k;
                             }
-                            ui.add_space(3.0);
+                            ui.add_space(4.0);
                             let mut value = title.chapters[k + 1];
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 let drag = ui
-                                    .add(
+                                    .add_sized(
+                                        [92.0, 22.0],
                                         egui::DragValue::new(&mut value)
                                             .speed(0.05)
                                             .range(0.0..=86_400.0)
@@ -684,12 +697,14 @@ fn scene_editor(
                                     remove_scene = Some(k);
                                 }
                             });
+                            ui.add_space(2.0);
                             let mut scene_title = title
                                 .scene_titles
                                 .get(k + 1)
                                 .cloned()
                                 .unwrap_or_default();
-                            let title_resp = ui.add(
+                            let title_resp = ui.add_sized(
+                                [inner_w, 24.0],
                                 egui::TextEdit::singleline(&mut scene_title)
                                     .hint_text(format!("Scene {}", k + 1))
                                     .desired_width(inner_w)

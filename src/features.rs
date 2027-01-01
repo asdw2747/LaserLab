@@ -296,12 +296,27 @@ pub fn setup_subtitle_options(project: &Project) -> Vec<SetupOption> {
             } else {
                 "PGS .sup"
             };
-            format!(
-                "Subtitle {} · {} · {}",
-                k + 1,
-                language_display(&sub.language),
-                kind
-            )
+            if let Some(label) = sub
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+            {
+                format!(
+                    "Subtitle {} · {} · {} · {}",
+                    k + 1,
+                    language_display(&sub.language),
+                    label,
+                    kind
+                )
+            } else {
+                format!(
+                    "Subtitle {} · {} · {}",
+                    k + 1,
+                    language_display(&sub.language),
+                    kind
+                )
+            }
         } else {
             format!("Subtitle {}", k + 1)
         };
@@ -759,6 +774,7 @@ mod tests {
                 has_ac3_core: false,
             }],
             chapters: Vec::new(),
+            subtitle_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),

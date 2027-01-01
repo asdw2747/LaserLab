@@ -317,6 +317,24 @@ pub fn compact_button(ui: &mut egui::Ui, label: &str, kind: ButtonKind, enabled:
     )
 }
 
+/// Dense toolbar button for the Scenes & Timeline header row.
+pub fn compact_toolbar_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+) -> Response {
+    button_impl(
+        ui,
+        label,
+        kind,
+        enabled,
+        vec2(0.0, 22.0),
+        11.0,
+        vec2(5.0, 2.0),
+    )
+}
+
 pub fn mini_button(ui: &mut egui::Ui, label: &str, kind: ButtonKind, enabled: bool) -> Response {
     button_impl(
         ui,

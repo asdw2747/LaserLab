@@ -94,6 +94,157 @@ pub struct EmbeddedChapter {
     pub title: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddedSubtitleKind {
+    /// HDMV PGS bitmap subtitles, extracted unchanged as `.sup`.
+    Pgs,
+    /// Text subtitles (SubRip/ASS/WebVTT/mov_text/etc.) converted to `.srt`.
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedSubtitleInfo {
+    /// Absolute ffprobe stream index used with FFmpeg `-map 0:<index>`.
+    pub stream_index: usize,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+}
+
+impl EmbeddedSubtitleInfo {
+    pub fn kind(&self) -> Option<EmbeddedSubtitleKind> {
+        let codec = self.codec.to_ascii_lowercase();
+        if matches!(
+            codec.as_str(),
+            "hdmv_pgs_subtitle" | "pgssub" | "pgs" | "sup"
+        ) {
+            Some(EmbeddedSubtitleKind::Pgs)
+        } else if matches!(
+            codec.as_str(),
+            "subrip"
+                | "srt"
+                | "ass"
+                | "ssa"
+                | "webvtt"
+                | "mov_text"
+                | "text"
+                | "microdvd"
+                | "jacosub"
+                | "sami"
+                | "realtext"
+                | "subviewer"
+                | "subviewer1"
+                | "vplayer"
+                | "pjs"
+                | "stl"
+                | "mpl2"
+        ) {
+            Some(EmbeddedSubtitleKind::Text)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_extractable(&self) -> bool {
+        self.kind().is_some()
+    }
+
+    pub fn format_label(&self) -> String {
+        match self.kind() {
+            Some(EmbeddedSubtitleKind::Pgs) => "PGS".to_string(),
+            _ => match self.codec.to_ascii_lowercase().as_str() {
+                "subrip" | "srt" => "SRT".to_string(),
+                "ass" | "ssa" => "ASS".to_string(),
+                "webvtt" => "WebVTT".to_string(),
+                "mov_text" => "MP4 text".to_string(),
+                other => other.to_ascii_uppercase(),
+            },
+        }
+    }
+
+    /// Three-letter Blu-ray language code, normalized from common ffprobe
+    /// tags (`en`/`eng`, `spa`, etc.). Missing tags default to `eng`.
+    pub fn language_code(&self) -> String {
+        normalize_embedded_language(self.language.as_deref())
+    }
+
+    pub fn clean_label(&self) -> Option<String> {
+        self.title
+            .as_deref()
+            .map(clean_stream_tag)
+            .filter(|label| !label.is_empty())
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = vec![self.format_label(), self.language_code()];
+        if let Some(label) = self.clean_label() {
+            parts.push(label);
+        }
+        parts.push(format!("stream {}", self.stream_index));
+        parts.join(" · ")
+    }
+}
+
+/// Normalize ffprobe language tags to the three-letter codes LaserLab
+/// validates. Two-letter ISO 639-1 tags are mapped; unknown/missing tags
+/// default to `eng`.
+pub fn normalize_embedded_language(raw: Option<&str>) -> String {
+    let lang = raw.unwrap_or("").trim().to_ascii_lowercase();
+    if lang.is_empty() {
+        return "eng".to_string();
+    }
+    if lang.len() == 3 && lang.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return lang;
+    }
+    let mapped = match lang.as_str() {
+        "en" => "eng",
+        "es" => "spa",
+        "fr" => "fra",
+        "de" => "deu",
+        "it" => "ita",
+        "pt" => "por",
+        "nl" => "nld",
+        "sv" => "swe",
+        "no" | "nb" => "nor",
+        "da" => "dan",
+        "fi" => "fin",
+        "pl" => "pol",
+        "cs" => "ces",
+        "sk" => "slk",
+        "hu" => "hun",
+        "ro" => "ron",
+        "tr" => "tur",
+        "ru" => "rus",
+        "uk" => "ukr",
+        "el" => "ell",
+        "he" => "heb",
+        "ar" => "ara",
+        "hi" => "hin",
+        "ja" => "jpn",
+        "ko" => "kor",
+        "zh" => "zho",
+        _ => "eng",
+    };
+    mapped.to_string()
+}
+
+fn clean_stream_tag(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            pending_space = !cleaned.is_empty();
+            continue;
+        }
+        if pending_space {
+            cleaned.push(' ');
+            pending_space = false;
+        }
+        cleaned.push(ch);
+    }
+    cleaned.trim().chars().take(120).collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct MediaInfo {
     pub duration: f64,
@@ -111,6 +262,8 @@ pub struct MediaInfo {
     pub audio_streams: Vec<AudioStreamInfo>,
     /// Embedded container chapters reported by `ffprobe -show_chapters`.
     pub chapters: Vec<EmbeddedChapter>,
+    /// Embedded subtitle streams reported by `ffprobe -select_streams s`.
+    pub subtitle_streams: Vec<EmbeddedSubtitleInfo>,
     pub pix_fmt: String,
     /// Video range reported by ffprobe (`tv`/`pc`/`jpeg` etc.).
     pub color_range: Option<String>,
@@ -527,6 +680,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
             .or_else(|| v.as_str().and_then(|s| s.parse::<u32>().ok()))
     });
     let chapters = probe_chapters(path).unwrap_or_default();
+    let subtitle_streams = probe_subtitle_streams(path).unwrap_or_default();
 
     Ok(MediaInfo {
         duration,
@@ -539,6 +693,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         has_audio,
         audio_streams,
         chapters,
+        subtitle_streams,
         pix_fmt,
         color_range,
         color_primaries,
@@ -618,6 +773,201 @@ fn probe_chapters(path: &Path) -> Result<Vec<EmbeddedChapter>> {
         .arg(path);
     let out = run_capture(&mut cmd, "ffprobe chapters")?;
     parse_chapters_json(&out)
+}
+
+/// Parse `ffprobe -select_streams s -of json` output into embedded subtitle
+/// metadata. Missing/empty stream lists return an empty vector.
+pub fn parse_subtitle_streams_json(bytes: &[u8]) -> Result<Vec<EmbeddedSubtitleInfo>> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let Some(items) = value.get("streams").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(index) = item
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| usize::try_from(v).ok())
+        else {
+            continue;
+        };
+        let codec = item
+            .get("codec_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if codec.is_empty() {
+            continue;
+        }
+        let tags = item.get("tags");
+        let tag = |name: &str| {
+            tags.and_then(|t| t.get(name).or_else(|| t.get(&name.to_ascii_uppercase())))
+                .and_then(|v| v.as_str())
+                .map(clean_stream_tag)
+                .filter(|s| !s.is_empty())
+        };
+        out.push(EmbeddedSubtitleInfo {
+            stream_index: index,
+            codec,
+            language: tag("language"),
+            title: tag("title"),
+        });
+    }
+    out.sort_by_key(|info| info.stream_index);
+    Ok(out)
+}
+
+fn probe_subtitle_streams(path: &Path) -> Result<Vec<EmbeddedSubtitleInfo>> {
+    let mut cmd = Command::new(ffprobe());
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "s",
+        "-show_entries",
+        "stream=index,codec_name:stream_tags=language,title",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let out = run_capture(&mut cmd, "ffprobe subtitles")?;
+    parse_subtitle_streams_json(&out)
+}
+
+fn sanitize_subtitle_stem(path: &Path) -> String {
+    let raw = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut stem = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            stem.push(ch);
+        } else {
+            stem.push('_');
+        }
+    }
+    let stem = stem.trim_matches(['.', '_', '-']);
+    if stem.is_empty() {
+        "subtitle".to_string()
+    } else {
+        stem.chars().take(48).collect()
+    }
+}
+
+/// Choose a unique, safe output path under `dir` for an embedded subtitle
+/// stream, e.g. `subtitles/Movie.eng.s3.srt` (with `-2`, `-3` suffixes when a
+/// file already exists).
+pub fn unique_embedded_subtitle_path(
+    dir: &Path,
+    video: &Path,
+    info: &EmbeddedSubtitleInfo,
+) -> Result<PathBuf> {
+    let Some(kind) = info.kind() else {
+        bail!(
+            "embedded subtitle stream {} uses unsupported codec {:?}",
+            info.stream_index,
+            info.codec
+        );
+    };
+    let ext = match kind {
+        EmbeddedSubtitleKind::Pgs => "sup",
+        EmbeddedSubtitleKind::Text => "srt",
+    };
+    let base = format!(
+        "{}.{}.s{}",
+        sanitize_subtitle_stem(video),
+        info.language_code(),
+        info.stream_index
+    );
+    let mut candidate = dir.join(format!("{base}.{ext}"));
+    let mut suffix = 2u32;
+    while candidate.exists() {
+        candidate = dir.join(format!("{base}-{suffix}.{ext}"));
+        suffix += 1;
+    }
+    Ok(candidate)
+}
+
+/// Extract one embedded subtitle stream with FFmpeg. PGS streams are copied
+/// unchanged to a `.sup`; text streams are converted to UTF-8 `.srt`.
+pub fn extract_embedded_subtitle(
+    video: &Path,
+    info: &EmbeddedSubtitleInfo,
+    dest: &Path,
+) -> Result<()> {
+    let Some(kind) = info.kind() else {
+        bail!(
+            "embedded subtitle stream {} uses unsupported codec {:?}",
+            info.stream_index,
+            info.codec
+        );
+    };
+    if !video.is_file() {
+        bail!("video file does not exist: {}", video.display());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("could not create {}", parent.display()))?;
+    }
+    let file_name = dest
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("invalid subtitle destination {}", dest.display()))?
+        .to_string_lossy();
+    let tmp = dest.with_file_name(format!("{file_name}.part"));
+    if tmp.exists() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let mut cmd = Command::new(ffmpeg());
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"])
+        .arg(video)
+        .args(["-map", &format!("0:{}", info.stream_index)]);
+    match kind {
+        EmbeddedSubtitleKind::Pgs => {
+            cmd.args(["-c:s", "copy", "-f", "sup"]);
+        }
+        EmbeddedSubtitleKind::Text => {
+            cmd.args(["-c:s", "srt", "-f", "srt"]);
+        }
+    }
+    cmd.arg(&tmp);
+    let reporter = Reporter::quiet();
+    let result = (|| -> Result<()> {
+        run_cancellable(&mut cmd, "ffmpeg subtitle extraction", &reporter)?;
+        let len = std::fs::metadata(&tmp)
+            .with_context(|| format!("FFmpeg did not create subtitle file {}", tmp.display()))?
+            .len();
+        if len == 0 {
+            bail!(
+                "FFmpeg extracted no subtitle packets from stream {}",
+                info.stream_index
+            );
+        }
+        if kind == EmbeddedSubtitleKind::Pgs {
+            validate_sup(&tmp)?;
+        }
+        std::fs::rename(&tmp, dest)
+            .with_context(|| format!("could not install extracted subtitle {}", dest.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Extract an embedded subtitle into `dir` and return its chosen output path.
+pub fn export_embedded_subtitle(
+    video: &Path,
+    info: &EmbeddedSubtitleInfo,
+    dir: &Path,
+) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("could not create subtitle folder {}", dir.display()))?;
+    let dest = unique_embedded_subtitle_path(dir, video, info)?;
+    extract_embedded_subtitle(video, info, &dest)?;
+    Ok(dest)
 }
 
 /// Verify that an imported subtitle file is a readable PGS `.sup` stream.
@@ -1401,6 +1751,7 @@ mod tests {
                 has_ac3_core: false,
             }],
             chapters: Vec::new(),
+            subtitle_streams: Vec::new(),
             pix_fmt: pix_fmt.to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),
@@ -1556,6 +1907,147 @@ Stream info: EAC3 Bitrate: 640Kbps Sample Rate: 48KHz Channels: 5.1
             parse_chapters_json(br#"{"format": {}}"#)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn parses_embedded_subtitle_stream_metadata() {
+        let json = br#"{
+          "streams": [
+            {"index": 4, "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "fre"}},
+            {"index": 2, "codec_name": "subrip", "tags": {"language": "en", "title": "Full SDH"}},
+            {"index": 5, "codec_name": "dvd_subtitle", "tags": {"language": "spa"}}
+          ]
+        }"#;
+        let streams = parse_subtitle_streams_json(json).unwrap();
+        assert_eq!(streams.len(), 3);
+        assert_eq!(streams[0].stream_index, 2);
+        assert_eq!(streams[0].kind(), Some(EmbeddedSubtitleKind::Text));
+        assert_eq!(streams[0].language_code(), "eng");
+        assert_eq!(streams[0].clean_label().as_deref(), Some("Full SDH"));
+        assert_eq!(streams[1].kind(), Some(EmbeddedSubtitleKind::Pgs));
+        assert_eq!(streams[1].language_code(), "fre");
+        assert!(streams[1].is_extractable());
+        assert_eq!(streams[2].kind(), None);
+        assert!(!streams[2].is_extractable());
+        assert_eq!(normalize_embedded_language(Some("und")), "und");
+        assert_eq!(normalize_embedded_language(None), "eng");
+        assert_eq!(normalize_embedded_language(Some("ja")), "jpn");
+        assert!(
+            parse_subtitle_streams_json(br#"{"streams": []}"#)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn embedded_subtitle_paths_are_sanitized_and_unique() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = Path::new("/videos/My:Movie?Name.mkv");
+        let text = EmbeddedSubtitleInfo {
+            stream_index: 3,
+            codec: "subrip".to_string(),
+            language: Some("en".to_string()),
+            title: Some("Full SDH".to_string()),
+        };
+        let first = unique_embedded_subtitle_path(dir.path(), video, &text).unwrap();
+        assert_eq!(
+            first.file_name().unwrap().to_string_lossy(),
+            "My_Movie_Name.eng.s3.srt"
+        );
+        std::fs::write(&first, b"x").unwrap();
+        let second = unique_embedded_subtitle_path(dir.path(), video, &text).unwrap();
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            "My_Movie_Name.eng.s3-2.srt"
+        );
+        let pgs = EmbeddedSubtitleInfo {
+            stream_index: 4,
+            codec: "hdmv_pgs_subtitle".to_string(),
+            language: Some("fre".to_string()),
+            title: None,
+        };
+        assert!(
+            unique_embedded_subtitle_path(dir.path(), video, &pgs)
+                .unwrap()
+                .ends_with("My_Movie_Name.fre.s4.sup")
+        );
+        let unsupported = EmbeddedSubtitleInfo {
+            stream_index: 5,
+            codec: "dvd_subtitle".to_string(),
+            language: None,
+            title: None,
+        };
+        assert!(unique_embedded_subtitle_path(dir.path(), video, &unsupported).is_err());
+    }
+
+    #[test]
+    fn exports_embedded_text_subtitle_with_ffmpeg() {
+        if !crate::util::check_tools().ok() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let srt = dir.path().join("input.srt");
+        std::fs::write(
+            &srt,
+            "1\n00:00:00,100 --> 00:00:01,500\nHello embedded caption\n",
+        )
+        .unwrap();
+        let video = dir.path().join("embedded.mkv");
+        let mut cmd = Command::new(ffmpeg());
+        cmd.args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=160x90:r=10:d=2",
+            "-i",
+        ])
+        .arg(&srt)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:s:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:s",
+            "srt",
+            "-metadata:s:s:0",
+            "language=eng",
+            "-metadata:s:s:0",
+            "title=Full SDH",
+            "-t",
+            "2",
+        ])
+        .arg(&video);
+        crate::util::run(&mut cmd, "ffmpeg test fixture").unwrap();
+
+        let streams = probe_subtitle_streams(&video).unwrap();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].kind(), Some(EmbeddedSubtitleKind::Text));
+        assert_eq!(streams[0].language_code(), "eng");
+        assert_eq!(streams[0].clean_label().as_deref(), Some("Full SDH"));
+
+        let export_dir = dir.path().join("subtitles");
+        let first = export_embedded_subtitle(&video, &streams[0], &export_dir).unwrap();
+        assert_eq!(first.parent().unwrap(), export_dir);
+        let content = std::fs::read_to_string(&first).unwrap();
+        assert!(content.contains("Hello embedded caption"), "{content}");
+        let second = export_embedded_subtitle(&video, &streams[0], &export_dir).unwrap();
+        assert_ne!(first, second);
+        assert!(
+            second
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("-2.srt")
         );
     }
 }

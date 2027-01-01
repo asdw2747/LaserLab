@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Layout, RichText, vec2};
 use crate::audio::resolve_audio_track;
 use crate::features;
 use crate::gui::GuiState;
+use crate::media::{self, EmbeddedSubtitleInfo};
 use crate::pgs::{self, SubtitlePosition};
 use crate::project::{
     AudioCodec, AudioMode, AudioTrackConfig, ClipKind, DiscMode, DiscSize, Eac3CompatMode,
@@ -447,10 +448,18 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let default_audio_bitrate = state.project.encoding.audio_bitrate.unwrap_or(192_000);
     let default_audio_kbps = default_audio_bitrate / 1000;
     let validation_error = state.validation_errors.get(idx).and_then(|e| e.clone());
+    let embedded_subtitles = state
+        .media_infos
+        .get(idx)
+        .and_then(|m| m.as_ref())
+        .map(|info| info.subtitle_streams.clone())
+        .unwrap_or_default();
+    let subtitle_import_error = state.subtitle_import_error.clone();
     let _ = series_mode;
 
     let mut changed = false;
     let mut add_subtitle_clicked = false;
+    let mut extract_subtitle: Option<EmbeddedSubtitleInfo> = None;
 
     {
         let title = &mut state.project.titles[idx];
@@ -718,7 +727,7 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             if title.subtitles.is_empty() {
                 widgets::hint(
                     ui,
-                    "No subtitle tracks. Add an imported PGS .sup file or a UTF-8 .srt file to author PGS captions.",
+                    "No subtitle tracks. Add an imported PGS .sup file, a UTF-8 .srt file, or import an embedded subtitle stream from the source video below.",
                 );
             }
             let mut remove_subtitle: Option<usize> = None;
@@ -748,6 +757,26 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             }
                         });
                     });
+                    ui.add_space(3.0);
+                    widgets::field_label(ui, "Label");
+                    let mut label = sub.label.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut label)
+                                .hint_text("Optional track label (e.g. Forced, SDH)")
+                                .desired_width(ui.available_width())
+                                .text_color(theme::TEXT),
+                        )
+                        .on_hover_text("Human-readable subtitle track label shown in this list and Setup menu")
+                        .changed()
+                    {
+                        sub.label = if label.trim().is_empty() {
+                            None
+                        } else {
+                            Some(label)
+                        };
+                        changed = true;
+                    }
                     ui.add_space(3.0);
                     widgets::field_label(ui, "File");
                     let mut file_text = sub.file.to_string_lossy().to_string();
@@ -915,6 +944,90 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             {
                 add_subtitle_clicked = true;
             }
+
+            if !embedded_subtitles.is_empty() {
+                ui.add_space(8.0);
+                widgets::group_label(
+                    ui,
+                    &format!(
+                        "Embedded Subtitles in Source ({})",
+                        embedded_subtitles.len()
+                    ),
+                );
+                widgets::hint(
+                    ui,
+                    "Extract an embedded stream into the project's subtitles/ folder and add it to this title. PGS extracts to .sup; text streams convert to .srt.",
+                );
+                if let Some(err) = &subtitle_import_error {
+                    ui.label(RichText::new(err).size(10.5).color(theme::DANGER));
+                }
+                let at_limit = title.subtitles.len() >= MAX_SUBTITLE_TRACKS;
+                for (ordinal, info) in embedded_subtitles.iter().enumerate() {
+                    let extractable = info.is_extractable();
+                    theme::inset_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let tone = if matches!(
+                                info.kind(),
+                                Some(media::EmbeddedSubtitleKind::Pgs)
+                            ) {
+                                widgets::Tone::Violet
+                            } else if extractable {
+                                widgets::Tone::Cyan
+                            } else {
+                                widgets::Tone::Neutral
+                            };
+                            widgets::badge(ui, &format!("E{}", ordinal + 1), widgets::Tone::Neutral);
+                            widgets::badge(ui, &info.format_label(), tone);
+                            let summary = info.summary();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(widgets::truncate_chars(&summary, 40))
+                                        .size(10.5)
+                                        .color(if extractable { theme::TEXT } else { theme::MUTED }),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(summary.clone());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if extractable {
+                                    let enabled = !at_limit;
+                                    let resp = widgets::mini_button(
+                                        ui,
+                                        "Import",
+                                        widgets::ButtonKind::Secondary,
+                                        enabled,
+                                    );
+                                    if enabled {
+                                        if resp
+                                            .on_hover_text(
+                                                "Extract this stream to subtitles/ and add a subtitle track",
+                                            )
+                                            .clicked()
+                                        {
+                                            extract_subtitle = Some(info.clone());
+                                        }
+                                    } else {
+                                        resp.on_disabled_hover_text(
+                                            "This title already has 8 subtitle tracks",
+                                        );
+                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new("Unsupported")
+                                            .size(10.0)
+                                            .color(theme::MUTED),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Embedded {} bitmap subtitles cannot be authored by LaserLab",
+                                        info.codec
+                                    ));
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(3.0);
+                }
+            }
         });
     }
 
@@ -927,6 +1040,37 @@ fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 if title.subtitles.len() < MAX_SUBTITLE_TRACKS {
                     title.subtitles.push(SubtitleTrackConfig::new(p, "eng"));
                     changed = true;
+                }
+            }
+        }
+    }
+
+    if let Some(info) = extract_subtitle {
+        if state.project.titles[idx].subtitles.len() >= MAX_SUBTITLE_TRACKS {
+            state.subtitle_import_error =
+                Some("This title already has the maximum of 8 subtitle tracks.".to_string());
+        } else {
+            let video = state.project.titles[idx].video.clone();
+            let subtitle_dir = subtitle_export_dir(state);
+            match media::export_embedded_subtitle(&video, &info, &subtitle_dir) {
+                Ok(path) => {
+                    let mut track = SubtitleTrackConfig::new(path, info.language_code());
+                    track.label = info.clean_label();
+                    state.project.titles[idx].subtitles.push(track);
+                    state.subtitle_import_error = None;
+                    let message = format!(
+                        "Imported embedded {} subtitle into subtitles/",
+                        info.format_label()
+                    );
+                    state.status = message.clone();
+                    state.log.push(message);
+                    changed = true;
+                }
+                Err(err) => {
+                    let message = format!("Could not import embedded subtitle: {err:#}");
+                    state.subtitle_import_error = Some(message.clone());
+                    state.status = message.clone();
+                    state.log.push(message);
                 }
             }
         }
@@ -1831,6 +1975,32 @@ fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             smart_active,
         );
     });
+}
+
+/// Project-relative `subtitles/` folder used for extracted embedded tracks.
+fn subtitle_export_dir(state: &GuiState) -> std::path::PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let base = state
+        .project_path
+        .as_ref()
+        .and_then(|path| path.parent())
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            state
+                .project
+                .output
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or_else(|| cwd.clone());
+    let base = if base.is_absolute() {
+        base
+    } else {
+        cwd.join(base)
+    };
+    base.join("subtitles")
 }
 
 #[cfg(test)]

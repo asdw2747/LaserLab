@@ -730,6 +730,10 @@ pub struct SubtitleTrackConfig {
     pub file: PathBuf,
     #[serde(default = "default_language")]
     pub language: String,
+    /// Optional human-readable track label (for example an embedded source
+    /// stream title such as "Forced" or "Full SDH").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// SRT authoring style overrides (ignored for imported `.sup` tracks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<u32>,
@@ -750,6 +754,7 @@ impl SubtitleTrackConfig {
         Self {
             file: file.into(),
             language: language.into(),
+            label: None,
             font_size: None,
             position: None,
             outline: None,
@@ -2309,6 +2314,7 @@ fps = "24000/1001"
             .subtitles
             .push(SubtitleTrackConfig::new(&srt, "eng"));
         let sub = &mut p.titles[0].subtitles[0];
+        sub.label = Some("Full SDH".to_string());
         sub.font_size = Some(60);
         sub.position = Some(SubtitlePosition::Top);
         sub.outline = Some(4);
@@ -2321,6 +2327,7 @@ fps = "24000/1001"
         p.save(&path).unwrap();
         let mut loaded = Project::load(&path).unwrap();
         let sub = &loaded.titles[0].subtitles[0];
+        assert_eq!(sub.label.as_deref(), Some("Full SDH"));
         assert_eq!(sub.font_size, Some(60));
         assert_eq!(sub.position, Some(SubtitlePosition::Top));
         assert_eq!(sub.outline, Some(4));

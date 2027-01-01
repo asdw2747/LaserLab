@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.6.0) and is published on GitHub as an early preview.
+preview stage (0.6.1) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -11,9 +11,124 @@ preview stage (0.6.0) and is published on GitHub as an early preview.
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
 | 0.5.0–0.5.5 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode), and v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b) | Shipped |
-| 0.6.0 | "Pinkie Pie" | Version 0.6.0 release identity (Pinkie Pie quotes and #F472B6/#EC4899 accents), embedded chapter import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and Pop-Up Menu diagnostic preset | Current |
+| 0.6.0–0.6.1 | "Pinkie Pie" | Version 0.6.0 release identity (Pinkie Pie quotes and #F472B6/#EC4899 accents), embedded chapter import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and Pop-Up Menu diagnostic preset; v0.6.1 Scenes & Timeline scene-card title layout, dock-height, and header-spacing polish, embedded subtitle import, and spec-compliant preloaded-pop-up command/model fixes | Current |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.6.1 - 2026-12-31 — LaserLab v0.6.1 "Pinkie Pie" (Scenes UI polish, embedded subtitle import & pop-up fixes)
+
+### Scenes & Timeline scene cards
+
+- Widened scene cards from 176 px to 244 px and stacked the card controls:
+  the thumbnail sits above a timestamp row (`DragValue`, `-1s`, `+1s`, and
+  delete), followed by a dedicated full-width editable scene-title `TextEdit`
+  with the `Scene N` hint. Long chapter names are no longer squeezed beside
+  the timestamp.
+- Increased the scene strip height and reserved `MIN_HEIGHT = 330` for the
+  timeline deck so the stacked cards, borders, and horizontal scrollbar fit
+  comfortably without clipping.
+- Tightened the `Import Chapters (N)`, `+ Add Scene`, `Auto Chapters`, and
+  `Sort` header buttons (compact 22 px toolbar buttons, tighter padding and
+  4 px spacing) with a small right inset so `Sort` stays clear of the panel
+  border at 1920×1080.
+
+### Embedded subtitle import
+
+- `media::probe()` now probes embedded subtitle streams with `ffprobe
+  -select_streams s` and exposes `MediaInfo.subtitle_streams` (stream index,
+  codec, language, title), with normalization of common two/three-letter
+  language tags.
+- Added embedded-subtitle rows to the Audio & Subtitles inspector with
+  codec/language/label badges and an **Import** action. PGS streams extract to
+  `.sup`; text streams (SubRip/ASS/SSA/WebVTT/mov_text/etc.) convert to `.srt`
+  with bundled FFmpeg. Unsupported bitmap codecs show as Unsupported.
+- Extracted files are written to the project's `subtitles/` folder with
+  sanitized, unique `<video>.<lang>.s<index>.<ext>` names; the new
+  `SubtitleTrackConfig.label` field is prefilled from the source stream title
+  alongside the normalized language, shown/editable in the inspector, and
+  included in Setup menu subtitle labels when present.
+- Added tests for subtitle stream JSON parsing/language normalization, safe
+  unique extraction paths, and real FFmpeg text-subtitle extraction.
+
+### Pop-Up menu hardware-test fixes (folded into v0.6.1)
+
+- Reworked the in-movie pop-up from a multiplexed always-on IG stream inside
+  the movie `.m2ts` into a **preloaded IG sub-path**: a standalone IG-only clip
+  (`application_type = 5`) with PAT/PMT/SIT/PCR, IG PES packets padded to
+  6,144-byte preload blocks, and a CLPI containing an IG EP_map
+  (`EP_stream_type = 7`). Playlists now emit `SubPath_type = 3` with one
+  SubPlayItem (`connection_condition = 1`) and a `STN_table` IG entry of
+  stream-entry type 2 (`subpath_id=0`, `subclip_id=0`, PID `0x1400`); the movie
+  clip stays unmodified. The IG interactive composition uses
+  `stream_model = 1` + `ui_model = 1` (`0xC0`, pop-up UI, preloaded model) and
+  omits the two multiplexed timeouts.
+- **Resume** now executes `SETSYSTEM PopUpMenuOff` (`0x11 0x00 0x00 0x07`)
+  instead of `Resume` (which only resumes a suspended MovieObject and left the
+  popup visible). **Main Menu** runs `PopUpMenuOff` before `JumpTitle 0`.
+- **Next Chapter** reads PSR5 (1-based current chapter, equal to the 0-based
+  index of the next entry mark) into GPR23 and calls `LinkMK` only when
+  `PSR5 < mark_count`, preventing the previous off-by-one jump and the
+  end-of-track failure on the last chapter.
+- **Audio/Subtitles** cycles now read the live PSR1/PSR2 state and apply
+  changes through the correct packed-GPR non-immediate `SetStream` operand
+  (audio-enable bit 31, audio-stream GPR in bits 27..16, PG-enable bit 15,
+  display flag bit 14, PG-stream GPR in bits 11..0). Audio preserves the
+  current subtitle stream/display flag; Subtitles preserves the current audio
+  stream. The previous GPR-as-raw-bitfield encoding was ignored or turned
+  subtitles off on players.
+- Added a last-chapter no-op guard and HDMV VM simulation tests for audio,
+  subtitle, next-chapter, and Resume command sequences; fixed ODS
+  fragmentation headers and added preloaded sub-clip TS/CLPI/MPLS tests.
+- Added `scripts/smoke-popup.sh` (wired into `scripts/release-check.sh`) to
+  build the `--popup-diagnostic` preset and assert the preloaded IG sub-clip,
+  CLPI EP_map, MPLS SubPath/STN type-2 registration, unchanged movie stream
+  table, and optional libbluray/hdmv-menus output.
+- Local libbluray playback verification passes for popup visibility
+  (hidden until POPUP, visible on POPUP), Resume/Main Menu close, Next Chapter
+  seek, Audio 1→2→1, and Subtitles Off→1→2→Off.
+- **Hardware validation passed on all four players** (Samsung UBD-KM85C,
+  Panasonic DP-UB420, Sony BDP-BX37, Samsung BD-J6300) with the corrected
+  preloaded IG sub-path BD-RE diagnostic disc: POP-UP MENU opens the bar,
+  Resume closes it, Next Chapter advances and no-ops safely on the last
+  chapter, Audio cycles 1→2→1 preserving subtitles, Subtitles cycle
+  Off→English→Spanish→Off preserving audio, and Main Menu returns cleanly.
+
+### Hardware validation
+
+- **Both v0.6.1 BD-RE diagnostic discs passed on all four players** — Samsung
+  UBD-KM85C, Panasonic DP-UB420, Sony BDP-BX37, and Samsung BD-J6300 — after
+  K3b burns with full-image readback SHA-256 matches:
+  - **Disc 1 (Pop-Up Menu diagnostic, corrected preloaded IG sub-path):**
+    popup stays hidden until POP-UP MENU, opens on POP-UP, Resume closes the
+    overlay, Next Chapter advances and safely no-ops on the last chapter,
+    Audio cycles 1→2→1 preserving subtitles, Subtitles cycle
+    Off→English→Spanish→Off preserving audio, and Main Menu returns cleanly.
+  - **Disc 2 (Scenes pagination, custom titles & embedded subtitles):**
+    page 1 9-button layout including the long `Intermission Featurette` label,
+    page 2 `Bonus`/`End`, Prev/Next/Back navigation, all 11 scene jumps and
+    returns, Setup `Off` + `Full SDH`/`Forced` labels, English/Spanish
+    captions and Off, with audio preserved.
+- **GUI-only embedded import check passed locally:**
+  `projects/import-ui/project.toml` showed 12 embedded chapters; **Import
+  Chapters (12)** created 11 titled scenes (`Setup` → `End`); **Embedded
+  Subtitles in Source (2)** imported `eng`/`Full SDH` and `spa`/`Forced` to
+  `subtitles/chapter-subtitle-test.eng.s2.srt` and `.spa.s3.srt` and added
+  them as SRT→PGS tracks; saving persisted chapters, scene titles, languages,
+  and labels.
+
+### Version and docs
+
+- Bumped crate version to `0.6.1`, keeping `RELEASE_CODENAME = "Pinkie Pie"`.
+- Updated `RELEASE_TIMELINE` to show `0.6.0–0.6.1` for Pinkie Pie, with
+  `README.md`, `FEATURE_MAP.md`, and packaging READMEs updated for the
+  v0.6.1 Scenes & Timeline polish.
+- Verified locally with `cargo fmt --check`, `cargo test` (200 tests: 195
+  library + 5 CLI), and `./scripts/release-check.sh` (all eight smoke scripts,
+  including the new `smoke-popup.sh`); `laserlab --version` reports
+  `LaserLab v0.6.1 "Pinkie Pie"`.
+- v0.6.1 release notes and validation status updated across `README.md`,
+  `FEATURE_MAP.md`, and packaging READMEs; changes committed, tagged, packaged,
+  pushed, and published as GitHub release `v0.6.1`.
 
 ## 0.6.0 - 2026-12-30 — LaserLab v0.6.0 "Pinkie Pie" (chapters, scenes, pop-up menu & identity)
 
@@ -72,8 +187,9 @@ preview stage (0.6.0) and is published on GitHub as an early preview.
   `write_popup_diagnostic_project()`: generates a two-audio-track,
   two-subtitle-track (English/Spanish), titled-scene diagnostic project and
   media for BD-RE pop-up menu testing.
-- Pop-up menu playback and command behavior are **software-verified pending
-  real-player hardware validation** (all four reference players).
+- Pop-up menu playback and command behavior were software-verified at v0.6.0
+  release; the initial player failures were fixed in v0.6.1, whose corrected
+  preloaded IG sub-path diagnostic disc passed on all four reference players.
 
 ### Tests and verification
 

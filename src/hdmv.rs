@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 
 use crate::m2ts::ClipScan;
-use crate::media::{AUDIO_PID, IG_PID, PG_PID, PMT_PID, VIDEO_PID};
+use crate::media::{AUDIO_PID, IG_PID, PCR_PID, PG_PID, PMT_PID, VIDEO_PID};
 use crate::project::OutputResolution;
 use crate::util::{put_u16, put_u32};
 
@@ -114,6 +114,16 @@ impl VideoAttr {
     }
 }
 
+/// A preloaded IG sub-path clip (MPLS SubPath_type=3) for a pop-up menu.
+#[derive(Debug, Clone)]
+pub struct IgSubPath {
+    pub subpath_id: u8,
+    pub subclip_id: u8,
+    pub clip: String,
+    pub in_time: u32,
+    pub out_time: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlayItem {
     pub clip: String,
@@ -123,6 +133,9 @@ pub struct PlayItem {
     pub audio: Vec<AudioAttr>,
     pub pg: Vec<[u8; 3]>,
     pub ig: bool,
+    /// When set, the STN IG entry references this sub-path/sub-clip instead
+    /// of an IG stream multiplexed into the PlayItem clip.
+    pub ig_subpath: Option<IgSubPath>,
     pub still_mode: u8,
     pub still_time: u16,
     pub uo: u64,
@@ -211,7 +224,15 @@ pub fn mpls(items: &[PlayItem], marks: &[Mark], uo: u64) -> Vec<u8> {
             stn.push(0);
         }
         if item.ig {
-            let e = entry(IG_PID);
+            let e = if let Some(sp) = &item.ig_subpath {
+                // stream_entry type 2: stream lives in a SubPath clip.
+                let mut out = vec![2u8, sp.subpath_id, sp.subclip_id];
+                out.extend_from_slice(&IG_PID.to_be_bytes());
+                out.extend_from_slice(&[0u8; 4]);
+                out
+            } else {
+                entry(IG_PID)
+            };
             stn.push(e.len() as u8);
             stn.extend_from_slice(&e);
             stn.push(5);
@@ -235,11 +256,26 @@ pub fn mpls(items: &[PlayItem], marks: &[Mark], uo: u64) -> Vec<u8> {
         put_u16(&mut body, item_data.len() as u16);
         body.extend_from_slice(&item_data);
     }
+    // Deduplicate IG sub-paths by subpath_id.
+    let mut subpaths: Vec<&IgSubPath> = Vec::new();
+    for item in items {
+        if let Some(sp) = &item.ig_subpath {
+            if !subpaths
+                .iter()
+                .any(|known| known.subpath_id == sp.subpath_id)
+            {
+                subpaths.push(sp);
+            }
+        }
+    }
     let mut playlist = Vec::new();
     put_u16(&mut playlist, 0);
     put_u16(&mut playlist, items.len() as u16);
-    put_u16(&mut playlist, 0);
+    put_u16(&mut playlist, subpaths.len() as u16);
     playlist.extend_from_slice(&body);
+    for sp in subpaths {
+        playlist.extend_from_slice(&subpath_bytes(sp));
+    }
     let mut playlist_len = Vec::new();
     put_u32(&mut playlist_len, playlist.len() as u32);
     playlist_len.extend_from_slice(&playlist);
@@ -270,6 +306,32 @@ pub fn mpls(items: &[PlayItem], marks: &[Mark], uo: u64) -> Vec<u8> {
     out.extend_from_slice(&app);
     out.extend_from_slice(&playlist_len);
     out.extend_from_slice(&mark_len);
+    out
+}
+
+fn subpath_bytes(sp: &IgSubPath) -> Vec<u8> {
+    debug_assert_eq!(sp.clip.len(), 5);
+    let mut body = Vec::new();
+    body.push(0); // reserved
+    body.push(3); // SubPath_type: Interactive Graphics presentation menu
+    body.extend_from_slice(&[0, 0]); // reserved 15 bits + is_repeat_SubPath=0
+    body.push(0); // reserved
+    body.push(1); // number_of_SubPlayItems
+    let mut item = Vec::new();
+    item.extend_from_slice(sp.clip.as_bytes());
+    item.extend_from_slice(b"M2TS");
+    // reserved 27 bits, connection_condition=1, is_multi_Clip_entries=0
+    item.extend_from_slice(&[0, 0, 0, 2]);
+    item.push(0); // ref_to_STC_id
+    item.extend_from_slice(&sp.in_time.to_be_bytes());
+    item.extend_from_slice(&sp.out_time.to_be_bytes());
+    item.extend_from_slice(&0u16.to_be_bytes()); // sync_PlayItem_id (unused)
+    item.extend_from_slice(&0u32.to_be_bytes()); // sync_start_PTS (unused)
+    body.extend_from_slice(&(item.len() as u16).to_be_bytes());
+    body.extend_from_slice(&item);
+    let mut out = Vec::new();
+    put_u32(&mut out, body.len() as u32);
+    out.extend_from_slice(&body);
     out
 }
 
@@ -309,41 +371,6 @@ pub fn clpi(
     pg: &[[u8; 3]],
     ig: bool,
 ) -> Vec<u8> {
-    let ts_type = {
-        let mut v = vec![0x80];
-        v.extend_from_slice(b"HDMV");
-        v.extend_from_slice(&[0u8; 9]);
-        v.extend_from_slice(&[0u8; 16]);
-        v
-    };
-    let mut info = Vec::new();
-    put_u16(&mut info, 0);
-    info.push(1);
-    info.push(1);
-    put_u32(&mut info, 0);
-    put_u32(&mut info, TS_RATE);
-    put_u32(&mut info, scan.packets);
-    info.extend_from_slice(&[0u8; 128]);
-    put_u16(&mut info, ts_type.len() as u16);
-    info.extend_from_slice(&ts_type);
-    let mut info_len = Vec::new();
-    put_u32(&mut info_len, info.len() as u32);
-    info_len.extend_from_slice(&info);
-
-    let mut seq = Vec::new();
-    seq.push(0);
-    seq.push(1);
-    put_u32(&mut seq, 0);
-    seq.push(1);
-    seq.push(0);
-    put_u16(&mut seq, scan.pcr_pid);
-    put_u32(&mut seq, 0);
-    put_u32(&mut seq, (scan.first_pts / 2) as u32);
-    put_u32(&mut seq, (scan.end_pts / 2) as u32);
-    let mut seq_len = Vec::new();
-    put_u32(&mut seq_len, seq.len() as u32);
-    seq_len.extend_from_slice(&seq);
-
     let isrc = [b'0'; 12];
     let mut streams = Vec::new();
     put_u16(&mut streams, VIDEO_PID);
@@ -387,24 +414,134 @@ pub fn clpi(
         streams.push(coding.len() as u8);
         streams.extend_from_slice(&coding);
     }
+    let mut cpi_body = Vec::new();
+    put_u16(&mut cpi_body, 1);
+    cpi_body.extend_from_slice(&ep_map(scan));
+    let stream_count = 1 + audio.len() as u8 + pg.len() as u8 + if ig { 1 } else { 0 };
+    clpi_document(
+        1,
+        scan.packets,
+        scan.pcr_pid,
+        scan.first_pts,
+        scan.end_pts,
+        stream_count,
+        &streams,
+        Some(&cpi_body),
+    )
+}
+
+/// CLPI for a preloaded IG pop-up sub-clip (`application_type = 5`).
+/// The clip has one program carrying only the IG stream. The CPI EP_map has
+/// one entry (EP_stream_type=7, IG) at the first ICS packet, as required for
+/// out-of-mux IG streams.
+pub fn clpi_ig_subclip(packets: u32, ics_spn: u32, ics_pts: u64, end_pts: u64) -> Vec<u8> {
+    let isrc = [b'0'; 12];
+    let mut streams = Vec::new();
+    put_u16(&mut streams, IG_PID);
+    let mut coding = vec![CODING_IG];
+    coding.extend_from_slice(b"und");
+    coding.push(0);
+    coding.extend_from_slice(&isrc);
+    coding.extend_from_slice(&[0u8; 4]);
+    streams.push(coding.len() as u8);
+    streams.extend_from_slice(&coding);
+
+    // CPI = CPI_type 1 + EP_map with a single IG stream entry.
+    let mut table = Vec::new();
+    let coarse_pts = ((ics_pts >> 19) & 0x3FFF) as u32;
+    put_u32(&mut table, coarse_pts); // ref_to_EP_fine_id = 0
+    put_u32(&mut table, ics_spn);
+    let fine = (((ics_pts >> 9) & 0x7FF) as u32) << 17 | (ics_spn & 0x1FFFF);
+    let mut one = Vec::new();
+    put_u32(&mut one, 4 + table.len() as u32);
+    one.extend_from_slice(&table);
+    put_u32(&mut one, fine);
+    let counts: u64 = (7u64 << 34) | (1u64 << 18) | 1;
+    let mut head = Vec::new();
+    head.extend_from_slice(&[0, 1]); // reserved, number_of_stream_PID_entries
+    put_u16(&mut head, IG_PID);
+    head.extend_from_slice(&counts.to_be_bytes()[2..8]);
+    put_u32(&mut head, 2 + 2 + 6 + 4);
+    head.extend_from_slice(&one);
+    let mut cpi_body = Vec::new();
+    put_u16(&mut cpi_body, 1); // CPI_type = EP_map
+    cpi_body.extend_from_slice(&head);
+
+    clpi_document(
+        5,
+        packets,
+        PCR_PID,
+        0,
+        end_pts,
+        1,
+        &streams,
+        Some(&cpi_body),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clpi_document(
+    application_type: u8,
+    packets: u32,
+    pcr_pid: u16,
+    first_pts: u64,
+    end_pts: u64,
+    stream_count: u8,
+    streams: &[u8],
+    cpi_body: Option<&[u8]>,
+) -> Vec<u8> {
+    let ts_type = {
+        let mut v = vec![0x80];
+        v.extend_from_slice(b"HDMV");
+        v.extend_from_slice(&[0u8; 9]);
+        v.extend_from_slice(&[0u8; 16]);
+        v
+    };
+    let mut info = Vec::new();
+    put_u16(&mut info, 0);
+    info.push(1);
+    info.push(application_type);
+    put_u32(&mut info, 0);
+    put_u32(&mut info, TS_RATE);
+    put_u32(&mut info, packets);
+    info.extend_from_slice(&[0u8; 128]);
+    put_u16(&mut info, ts_type.len() as u16);
+    info.extend_from_slice(&ts_type);
+    let mut info_len = Vec::new();
+    put_u32(&mut info_len, info.len() as u32);
+    info_len.extend_from_slice(&info);
+
+    let mut seq = Vec::new();
+    seq.push(0);
+    seq.push(1);
+    put_u32(&mut seq, 0);
+    seq.push(1);
+    seq.push(0);
+    put_u16(&mut seq, pcr_pid);
+    put_u32(&mut seq, 0);
+    put_u32(&mut seq, (first_pts / 2) as u32);
+    put_u32(&mut seq, (end_pts / 2) as u32);
+    let mut seq_len = Vec::new();
+    put_u32(&mut seq_len, seq.len() as u32);
+    seq_len.extend_from_slice(&seq);
+
     let mut prog = Vec::new();
     prog.push(0);
     prog.push(1);
     put_u32(&mut prog, 0);
     put_u16(&mut prog, PMT_PID);
-    prog.push(1 + audio.len() as u8 + pg.len() as u8 + if ig { 1 } else { 0 });
+    prog.push(stream_count);
     prog.push(0);
-    prog.extend_from_slice(&streams);
+    prog.extend_from_slice(streams);
     let mut prog_len = Vec::new();
     put_u32(&mut prog_len, prog.len() as u32);
     prog_len.extend_from_slice(&prog);
 
-    let mut cpi = Vec::new();
-    put_u16(&mut cpi, 1);
-    cpi.extend_from_slice(&ep_map(scan));
     let mut cpi_len = Vec::new();
-    put_u32(&mut cpi_len, cpi.len() as u32);
-    cpi_len.extend_from_slice(&cpi);
+    put_u32(&mut cpi_len, cpi_body.map_or(0, |b| b.len() as u32));
+    if let Some(body) = cpi_body {
+        cpi_len.extend_from_slice(body);
+    }
 
     let parts = [info_len, seq_len, prog_len, cpi_len, {
         let mut v = Vec::new();
@@ -577,9 +714,14 @@ pub fn call_title(title: u16) -> [u8; 12] {
     cmd(0x21, 0x83, 0, 0, title as u32, 0)
 }
 
-/// HDMV `Resume`: resume the suspended object and close an IG pop-up menu.
+/// HDMV `Resume`: resume a suspended object. Does not close a pop-up menu.
 pub fn resume() -> [u8; 12] {
     cmd(0x01, 0x04, 0, 0, 0, 0)
+}
+
+/// HDMV SETSYSTEM `PopUpMenuOff` (no operands): hides the pop-up menu.
+pub fn popup_off() -> [u8; 12] {
+    cmd(0x11, 0x00, 0x00, 0x07, 0, 0)
 }
 
 /// HDMV `LinkMK`: jump to a playlist mark without restarting the playlist.
@@ -616,9 +758,34 @@ pub fn add_gpr_reg(dst_gpr: u16, src_gpr: u16) -> [u8; 12] {
     cmd(0x50, 0x00, 0, 0x03, dst_gpr as u32, src_gpr as u32)
 }
 
-/// HDMV `SetStream` with the destination operand read from a GPR bitfield.
-pub fn set_streams_gpr(gpr: u16) -> [u8; 12] {
-    cmd(0x51, 0x40, 0x00, 0x01, gpr as u32, 0)
+/// HDMV SET MUL GPR dst = GPR dst * GPR src.
+pub fn mul_gpr_reg(dst_gpr: u16, src_gpr: u16) -> [u8; 12] {
+    cmd(0x50, 0x00, 0, 0x05, dst_gpr as u32, src_gpr as u32)
+}
+
+/// HDMV SET AND immediate: GPR dst = GPR dst & value.
+pub fn and_gpr_imm(gpr: u16, value: u32) -> [u8; 12] {
+    cmd(0x50, 0x40, 0, 0x09, gpr as u32, value)
+}
+
+/// HDMV SET SHR immediate: GPR dst = GPR dst >> bits.
+pub fn shr_gpr_imm(gpr: u16, bits: u32) -> [u8; 12] {
+    cmd(0x50, 0x40, 0, 0x0F, gpr as u32, bits)
+}
+
+/// HDMV `SetStream` with both stereo operands sourced from GPRs.
+///
+/// Non-immediate SetStream operand 1 packs flags and GPR indices:
+/// bit 31 audio-enable, bits 27..16 audio-stream GPR, bit 15 PG-enable,
+/// bit 14 subtitle display flag, bits 11..0 PG-stream GPR. The VM reads each
+/// GPR's low 12 bits into the corresponding stream-number field.
+pub fn set_streams_gprs(audio_gpr: u16, subtitle_gpr: u16, show_subtitle: bool) -> [u8; 12] {
+    let mut dst =
+        0x8000_8000u32 | ((audio_gpr as u32 & 0x0FFF) << 16) | (subtitle_gpr as u32 & 0x0FFF);
+    if show_subtitle {
+        dst |= 0x4000;
+    }
+    cmd(0x51, 0x40, 0x00, 0x01, dst, 0)
 }
 
 pub fn play_pl_mark(playlist: u16, mark: u16) -> [u8; 12] {
@@ -636,6 +803,12 @@ pub fn set_gpr(reg: u16, value: u32) -> [u8; 12] {
 pub fn if_gpr_equal(reg: u16, value: u32) -> [u8; 12] {
     // COMPARE group / EQ option.
     cmd(0x48, 0x40, 0x02, 0x00, reg as u32, value)
+}
+
+/// Compare GPR < immediate. The next command runs only when true.
+pub fn if_gpr_less(reg: u16, value: u32) -> [u8; 12] {
+    // COMPARE group / LT option.
+    cmd(0x48, 0x40, 0x07, 0x00, reg as u32, value)
 }
 
 pub fn set_button(button: u16) -> [u8; 12] {
@@ -756,6 +929,7 @@ mod tests {
             audio: vec![AudioAttr::ac3(2)],
             pg: vec![],
             ig: false,
+            ig_subpath: None,
             still_mode: 0,
             still_time: 0,
             uo: 0,
@@ -794,6 +968,7 @@ mod tests {
             audio: vec![AudioAttr::ac3(2)],
             pg: vec![*b"eng"],
             ig: true,
+            ig_subpath: None,
             still_mode: 0,
             still_time: 0,
             uo: 0,
@@ -831,6 +1006,104 @@ mod tests {
         assert!(clpi_data.windows(8).any(|w| {
             w[0] == 0x14 && w[1] == 0x00 && w[3] == CODING_IG && &w[4..7] == b"und" && w[7] == 0
         }));
+    }
+
+    #[test]
+    fn mpls_ig_subpath_registers_preloaded_popup_clip() {
+        let item = PlayItem {
+            clip: "00001".to_string(),
+            in_time: 45_000,
+            out_time: 135_000,
+            video: VideoAttr {
+                video_format: 6,
+                frame_rate: 1,
+            },
+            audio: vec![AudioAttr::ac3(2)],
+            pg: vec![*b"eng"],
+            ig: true,
+            ig_subpath: Some(IgSubPath {
+                subpath_id: 0,
+                subclip_id: 0,
+                clip: "00005".to_string(),
+                in_time: 0,
+                out_time: 18,
+            }),
+            still_mode: 0,
+            still_time: 0,
+            uo: 0,
+        };
+        let data = mpls(
+            &[item],
+            &[Mark {
+                item: 0,
+                time: 45_000,
+            }],
+            0,
+        );
+        let list = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
+        assert_eq!(
+            u16::from_be_bytes(data[list + 6..list + 8].try_into().unwrap()),
+            1
+        );
+        assert_eq!(
+            u16::from_be_bytes(data[list + 8..list + 10].try_into().unwrap()),
+            1,
+            "one SubPath"
+        );
+        // STN IG entry: stream_entry type 2 (sub-path 0, sub-clip 0, PID 0x1400).
+        let stn_entry = [
+            9u8, 2, 0, 0, 0x14, 0x00, 0, 0, 0, 0, 5, CODING_IG, b'u', b'n', b'd', 0,
+        ];
+        assert!(data.windows(stn_entry.len()).any(|w| w == stn_entry));
+        // SubPath_type=3 with one SubPlayItem pointing at clip 00005.
+        let subpath = [
+            0, 0, 0, b'$', 0, 3, 0, 0, 0, 1, 0, 28, b'0', b'0', b'0', b'0', b'5', b'M', b'2', b'T',
+            b'S', 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0,
+        ];
+        assert!(data.windows(subpath.len()).any(|w| w == subpath));
+    }
+
+    #[test]
+    fn clpi_ig_subclip_marks_application_type_and_ig_program() {
+        let data = clpi_ig_subclip(32, 4, 0, 36);
+        assert_eq!(&data[0..4], b"HDMV");
+        assert_eq!(data[46], 1, "clip_stream_type");
+        assert_eq!(data[47], 5, "sub-TS application_type for IG menu");
+        assert_eq!(
+            u32::from_be_bytes(data[8..12].try_into().unwrap()),
+            220,
+            "sequence info offset"
+        );
+        let prog = u32::from_be_bytes(data[12..16].try_into().unwrap()) as usize;
+        assert_eq!(data[prog + 5], 1, "one program");
+        assert_eq!(
+            u16::from_be_bytes(data[prog + 10..prog + 12].try_into().unwrap()),
+            PMT_PID
+        );
+        assert_eq!(data[prog + 12], 1, "one stream");
+        assert_eq!(
+            u16::from_be_bytes(data[prog + 14..prog + 16].try_into().unwrap()),
+            IG_PID
+        );
+        // CPI EP_map entry: one IG stream (EP_stream_type 7) at ICS SPN 4.
+        let cpi = u32::from_be_bytes(data[16..20].try_into().unwrap()) as usize;
+        assert!(u32::from_be_bytes(data[cpi..cpi + 4].try_into().unwrap()) > 0);
+        assert_eq!(
+            u16::from_be_bytes(data[cpi + 4..cpi + 6].try_into().unwrap()),
+            1,
+            "CPI type 1"
+        );
+        assert_eq!(data[cpi + 7], 1, "one EP_map stream entry");
+        assert_eq!(
+            u16::from_be_bytes(data[cpi + 8..cpi + 10].try_into().unwrap()),
+            IG_PID
+        );
+        assert_eq!((data[cpi + 11] >> 2) & 0x0F, 7, "EP_stream_type 7 for IG");
+        assert_eq!(
+            u32::from_be_bytes(data[cpi + 10 + 6..cpi + 10 + 10].try_into().unwrap()),
+            14,
+            "EP_map start address (2 + PID + 6-byte counts + 4-byte address)"
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-LaserLab 0.6.0 "Pinkie Pie" (Windows portable, early preview)
+LaserLab 0.6.1 "Pinkie Pie" (Windows portable, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -69,10 +69,11 @@ Quick start
    title has more than 9 scenes.
    Optional in-movie pop-up menu: enable **In-Movie Pop-Up Menu** under Menu &
    Branding (global `[menu] popup_menu`, default off) or override per title in
-   Title / Episode. A template-styled IG bar with Resume, Next Chapter, Audio,
-   Subtitles, and Main Menu is injected on PID 0x1400. Pop-up playback is
-   software-verified pending player validation; `laserlab init
-   --popup-diagnostic <dir>` creates a two-audio/two-subtitle BD-RE test preset.
+   Title / Episode. A template-styled preloaded IG sub-path clip
+   (`SubPath_type=3`, pop-up UI) provides Resume, Next Chapter, Audio,
+   Subtitles, and Main Menu. The corrected pop-up playback is hardware-validated
+   on all four reference players; `laserlab init --popup-diagnostic <dir>`
+   creates a two-audio/two-subtitle BD-RE test preset.
 8. The center monitor preview refreshes after edits settle; quick tabs switch
    between Main Menu, Scenes, and Title List (plus Special Features and Setup
    when active; TV Series mode has Main Menu, Episode Grid, Scenes, Special
@@ -89,7 +90,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.6.0 "Pinkie Pie" pill in the toolbar to cycle Pinkie Pie studio quotes in
+   the v0.6.1 "Pinkie Pie" pill in the toolbar to cycle Pinkie Pie studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -123,20 +124,24 @@ Disc features
   Up to 12 Special Feature bonus clips can be authored alongside either mode;
   they are excluded from main title lists, episode grids, and Play All, and
   play from paginated 2x2 Special Features pages (4 cards/page, return to page).
-- Visual timeline/scene editor with thumbnails, draggable markers, editable
-  scene titles, Import Chapters (Replace/Merge), paginated 9-button Scenes
-  menu pages, and inline validation (scene times at least 0.25s apart and
-  before the title end)
+- Visual timeline/scene editor with wider cards, stacked timestamp/title rows
+  (full-width editable scene title with `Scene N` hint), draggable markers,
+  Import Chapters (Replace/Merge), paginated 9-button Scenes menu pages,
+  compact header controls, and inline validation (scene times at least 0.25s
+  apart and before the title end)
 - Optional in-movie pop-up menu (`[menu] popup_menu`, per-title override):
-  HDMV IG bar with Resume, Next Chapter, Audio, Subtitles, and Main Menu on
-  PID 0x1400; diagnostic preset via `laserlab init --popup-diagnostic`
-  (software-verified; player validation pending)
+  preloaded HDMV IG sub-path clip (`SubPath_type=3`, pop-up UI) with Resume,
+  Next Chapter, Audio, Subtitles, and Main Menu; diagnostic preset via
+  `laserlab init --popup-diagnostic` (hardware-validated on all four
+  reference players)
 - Up to 8 audio tracks and 8 PGS subtitle tracks per title
-- Subtitles: import existing PGS .sup files unchanged, or convert UTF-8 .srt
+- Subtitles: import existing PGS .sup files unchanged, convert UTF-8 .srt
   files to PGS at build time with wrapping, multi-line cues, outlines, position,
-  margin, and color styling
+  margin, and color styling, or import embedded source-video subtitles
+  (PGS → subtitles/*.sup; text formats → subtitles/*.srt with automatic
+  language and source-title label wiring)
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.6.0 "Pinkie Pie" studio workstation UI with named cobalt accents
+- v0.6.1 "Pinkie Pie" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN) plus party-pink accents
   (PINKIE_PIE_PINK / PINKIE_PIE_MAGENTA), track/readiness badges
   (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
@@ -171,17 +176,19 @@ Disc features
   coreless E-AC-3 policy disc on Samsung UBD-KM85C (Tracks 1 and 3 AC-3 play;
   untouched E-AC-3 Tracks 2/4 silent as expected; Setup labels/navigation)
   and Panasonic DP-UB420 (all four tracks play including preserved E-AC-3).
-  Burning verified with ImgBurn on Windows (earlier test discs) and K3b on
-  Linux (Videos.iso, v0.5.4 policy disc, v0.5.5 VA-API and Forest discs on
-  the same HL-DT-ST BD-RE WH16NS40 burner; every K3b burn matched its ISO's
-  full SHA-256 on readback).
-- Software-verified but pending hardware validation: v0.6.0 in-movie pop-up
-  menu (use `laserlab init --popup-diagnostic`), paginated Scenes menus and
-  custom scene-title labels, Samsung BD-J6300 run of the v0.5.4 policy disc,
-  QSV playback (unavailable on the build machine), and core+extension
-  Blu-ray DD+ passthrough from a compliant source. Minimal/Ocean templates and
-  non-classic Series layouts are deferred until after 0.6.0 features, before
-  v1.0.0.
+  Both v0.6.1 diagnostic discs passed on all four players: corrected
+  preloaded IG sub-path pop-up menu; Scenes pagination, custom scene titles,
+  embedded subtitle labels/playback. The GUI-only embedded chapter/subtitle
+  import check passed locally. Burning verified with ImgBurn on Windows
+  (earlier test discs) and K3b on Linux (Videos.iso, v0.5.4 policy disc,
+  v0.5.5 VA-API and Forest discs, and both v0.6.1 diagnostic discs on the
+  same HL-DT-ST BD-RE WH16NS40 burner; every K3b burn matched its ISO's full
+  SHA-256 on readback).
+- Software-verified but pending hardware validation: Samsung BD-J6300 run of
+  the v0.5.4 policy disc, QSV playback (unavailable on the build machine), and
+  core+extension Blu-ray DD+ passthrough from a compliant source.
+  Minimal/Ocean templates and non-classic Series layouts are deferred until
+  after 0.6.0 features, before v1.0.0.
 - ISO output packs only the BDMV and CERTIFICATE folders, ignoring unrelated
   sibling files in shared output locations.
 - Hardware H.264 Blu-ray encoding via NVENC, Intel QSV, or VA-API with strict

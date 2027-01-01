@@ -53,12 +53,57 @@ impl Button {
     }
 }
 
+/// Interactive graphics composition delivery/UI model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IgModel {
+    /// Multiplexed into a clip, always-on (menu clips).
+    AlwaysOnMultiplexed,
+    /// Preloaded out-of-mux clip, pop-up UI (feature pop-up menus).
+    PreloadedPopup,
+}
+
 pub fn ig_stream(
     buttons: &[Button],
     frame_rate_code: u8,
     default: usize,
     width: u16,
     height: u16,
+) -> Result<Vec<u8>> {
+    ig_stream_with_model(
+        buttons,
+        frame_rate_code,
+        default,
+        width,
+        height,
+        IgModel::AlwaysOnMultiplexed,
+    )
+}
+
+/// Generate a preloaded pop-up menu interactive graphics stream.
+pub fn popup_ig_stream(
+    buttons: &[Button],
+    frame_rate_code: u8,
+    default: usize,
+    width: u16,
+    height: u16,
+) -> Result<Vec<u8>> {
+    ig_stream_with_model(
+        buttons,
+        frame_rate_code,
+        default,
+        width,
+        height,
+        IgModel::PreloadedPopup,
+    )
+}
+
+pub fn ig_stream_with_model(
+    buttons: &[Button],
+    frame_rate_code: u8,
+    default: usize,
+    width: u16,
+    height: u16,
+    model: IgModel,
 ) -> Result<Vec<u8>> {
     if buttons.is_empty() {
         bail!("a menu needs at least one button");
@@ -188,8 +233,17 @@ pub fn ig_stream(
     }
 
     let mut body = Vec::new();
-    body.push(0);
-    body.extend_from_slice(&[0u8; 10]);
+    match model {
+        // stream_model=0 (multiplexed), ui_model=0 (always-on), followed by
+        // the two 33-bit timeout fields (both zero: never time out).
+        IgModel::AlwaysOnMultiplexed => {
+            body.push(0x00);
+            body.extend_from_slice(&[0u8; 10]);
+        }
+        // stream_model=1 (non-multiplexed/preloaded), ui_model=1 (pop-up).
+        // Preloaded streams omit the composition/selection timeout fields.
+        IgModel::PreloadedPopup => body.push(0xC0),
+    }
     body.extend_from_slice(&[0, 0, 0]);
     body.push(1);
     body.extend_from_slice(&page);
@@ -220,13 +274,16 @@ pub fn ig_stream(
 
 fn objects_for(oid: u16, indexed: &[u8], w: u16, h: u16) -> Result<Vec<u8>> {
     let coded = rle(indexed, w as usize, h as usize);
-    let mut data = Vec::new();
-    put_u24(&mut data, coded.len() + 4);
-    data.extend_from_slice(&w.to_be_bytes());
-    data.extend_from_slice(&h.to_be_bytes());
-    data.extend_from_slice(&coded);
-    let chunk_size = MAX_SEGMENT - 4;
-    let chunks: Vec<&[u8]> = data.chunks(chunk_size).collect();
+    let mut payload = Vec::with_capacity(coded.len() + 4);
+    payload.extend_from_slice(&w.to_be_bytes());
+    payload.extend_from_slice(&h.to_be_bytes());
+    payload.extend_from_slice(&coded);
+    // Each ODS fragment carries object_id, version, sequence flags and a
+    // 24-bit data-length field before its fragment payload. The decoder joins
+    // fragments by stripping those 7 header bytes from later fragments, so the
+    // first fragment's length must describe the whole concatenated payload.
+    let chunk_size = MAX_SEGMENT - 7;
+    let chunks: Vec<&[u8]> = payload.chunks(chunk_size).collect();
     let mut out = Vec::new();
     for (k, chunk) in chunks.iter().enumerate() {
         let flags =
@@ -235,6 +292,8 @@ fn objects_for(oid: u16, indexed: &[u8], w: u16, h: u16) -> Result<Vec<u8>> {
         body.extend_from_slice(&oid.to_be_bytes());
         body.push(0);
         body.push(flags);
+        let declared = if k == 0 { payload.len() } else { chunk.len() };
+        put_u24(&mut body, declared);
         body.extend_from_slice(chunk);
         out.extend_from_slice(&segment(ODS, &body));
     }

@@ -444,6 +444,7 @@ mod tests {
             has_audio: !streams.is_empty(),
             audio_streams: streams,
             chapters: Vec::new(),
+            subtitle_streams: Vec::new(),
             pix_fmt: "yuv420p".to_string(),
             color_range: Some("tv".to_string()),
             color_primaries: Some("bt709".to_string()),
