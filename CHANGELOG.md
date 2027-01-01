@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.7.0) and is published on GitHub as an early preview.
+preview stage (0.7.1) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -12,12 +12,49 @@ preview stage (0.7.0) and is published on GitHub as an early preview.
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
 | 0.5.0–0.5.5 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode), and v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b) | Shipped |
 | 0.6.0–0.6.1 | "Pinkie Pie" | Version 0.6.0 release identity, embedded chapter import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and Pop-Up Menu diagnostic preset; v0.6.1 scene-card polish, embedded subtitle import, and preloaded-pop-up fixes (hardware-validated on all four players) | Shipped |
-| 0.7.0 | "Applejack" | Applejack identity/quotes and amber/gold accents; multi-disc TV season splitter with `Disc_N` projects/outputs and summary modal; reusable project presets (built-ins + user TOML presets); pre-burn free-space preflight; completion-aware Open Output Folder action (automated tests only; no new hardware validation claimed) | Current |
+| 0.7.0–0.7.1 | "Applejack" | Applejack identity/quotes and amber/gold accents; multi-disc TV season splitter with `Disc_N` projects/outputs and summary modal; reusable project presets (built-ins + user TOML presets); pre-burn free-space preflight; completion-aware Open Output Folder action; v0.7.1 per-disc summary cards and earlier-disc-first tie-break (automated tests only; no new hardware validation claimed) | Current |
 | 0.8.0 | "Fluttershy" | Planned release on the road to 1.0.0 | Planned |
 | 0.9.0 | "Spike" | Planned release on the road to 1.0.0 | Planned |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
 | 1.1.0 | "Sunset Shimmer" | Planned post-1.0 refinement release | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.7.1 - 2027-01-01 — LaserLab v0.7.1 "Applejack" (split summary & partition polish)
+
+LaserLab 0.7.1 is a focused validation follow-up to v0.7.0 under the same
+**Applejack** codename (0.7.0–0.7.1). It fixes the two UI/partitioning polish
+issues found during the first live GUI validation pass; the v0.7.0 feature set,
+project format, and audio/disc-authoring invariants are unchanged.
+
+### Season split summary polish
+
+- Replaced the cramped six-column split summary table with one scrollable card
+  per disc.
+- Each disc card shows runtime, Smart Bitrate, and estimated ISO/usable capacity
+  as badges, followed by a wrapped episode list and separate Project, Output,
+  and ISO path lines. Long seasons scroll cleanly inside the modal.
+
+### Balanced partition tie-break
+
+- Added episode count on the most recent disc as the final tie-break in the
+  multi-disc partitioner, after disc count, weakest-disc bitrate, and
+  highest-disc bitrate.
+- Equally optimal plans now fill earlier discs first. The live 3 × 78-minute
+  BD-25 validation case now produces `Disc 1 = E1 + E2` (18.9 Mbps, 2:36:00)
+  and `Disc 2 = E3` (35.0 Mbps, 1:18:00) instead of leaving two episodes on
+  the final disc.
+- Added a regression test for the equal-quality earlier-disc-first tie-break.
+
+### Release bookkeeping
+
+- Bumped the crate to `0.7.1` while keeping `RELEASE_CODENAME = "Applejack"`;
+  `RELEASE_TIMELINE` now lists `0.7.0–0.7.1 "Applejack"` as current, and
+  `laserlab --version` prints `LaserLab v0.7.1 "Applejack"`.
+- Updated README, FEATURE_MAP, CHANGELOG, and packaging READMEs for v0.7.1.
+- Validation: `cargo fmt`, 221 Rust tests (216 library + 5 CLI), and
+  `./scripts/release-check.sh` (all eight smoke scripts) pass. v0.7.0–0.7.1
+  new workflows remain automated-test/GUI-wiring validated only; no new
+  physical-player or hardware-validation claims are made.
 
 ## 0.7.0 - 2026-12-31 — LaserLab v0.7.0 "Applejack" (multi-disc seasons, presets, preflight & output access)
 

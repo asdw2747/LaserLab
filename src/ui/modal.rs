@@ -269,37 +269,21 @@ fn split_modal(ctx: &egui::Context, state: &mut GuiState) {
                         ),
                     );
                     ui.add_space(10.0);
-                    egui::Grid::new("split-summary-grid")
-                        .num_columns(6)
-                        .spacing(vec2(12.0, 8.0))
-                        .striped(true)
+                    egui::ScrollArea::vertical()
+                        .id_salt("split-summary-list")
+                        .max_height(520.0)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            for header in [
-                                "DISC",
-                                "EPISODES",
-                                "RUNTIME",
-                                "SMART BITRATE",
-                                "EST. ISO / BUDGET",
-                                "PROJECT + OUTPUT",
-                            ] {
-                                ui.label(
-                                    RichText::new(header)
-                                        .size(10.0)
-                                        .strong()
-                                        .color(theme::MUTED),
-                                );
-                            }
-                            ui.end_row();
                             for file in files {
-                                ui.label(
-                                    RichText::new(format!("Disc {}", file.disc_number))
-                                        .size(12.0)
-                                        .strong()
-                                        .color(theme::APPLEJACK_GOLD),
-                                );
+                                let disc = plan
+                                    .discs
+                                    .iter()
+                                    .find(|disc| disc.disc_number == file.disc_number);
                                 let mut labels = Vec::new();
+                                let mut has_feature = false;
                                 for (index, title) in file.project.titles.iter().enumerate() {
                                     if title.kind == crate::project::ClipKind::Feature {
+                                        has_feature = true;
                                         labels.push(format!(
                                             "E{} · {}",
                                             title.display_episode_number(index),
@@ -309,82 +293,103 @@ fn split_modal(ctx: &egui::Context, state: &mut GuiState) {
                                         labels.push(format!("Bonus · {}", title.name));
                                     }
                                 }
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(labels.join("\n")).size(10.5).color(theme::TEXT),
-                                    )
-                                    .wrap(),
-                                );
-                                let disc = plan
-                                    .discs
-                                    .iter()
-                                    .find(|disc| disc.disc_number == file.disc_number);
-                                let (duration, smart) = disc
-                                    .map(|disc| (disc.duration, Some(&disc.smart)))
-                                    .unwrap_or((0.0, None));
-                                ui.label(
-                                    RichText::new(crate::util::fmt_time(duration))
-                                        .size(11.0)
-                                        .color(theme::TEXT),
-                                );
-                                if let Some(smart) = smart {
-                                    let budget = smart.usable_bytes.map(|usable| {
-                                        format!(
-                                            "{:.1} GB / {:.1} GiB",
-                                            smart.estimated_iso_bytes as f64 / 1_000_000_000.0,
-                                            usable as f64 / crate::bitrate::GIB as f64
-                                        )
-                                    });
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{:.1} Mbps",
-                                            smart.video_bitrate as f64 / 1_000_000.0
-                                        ))
-                                        .size(11.0)
-                                        .strong()
-                                        .color(theme::SUCCESS),
-                                    );
-                                    ui.label(
-                                        RichText::new(budget.unwrap_or_else(|| {
-                                            format!(
-                                                "{:.1} GB",
-                                                smart.estimated_iso_bytes as f64 / 1_000_000_000.0
-                                            )
-                                        }))
-                                        .size(10.5)
-                                        .color(theme::TEXT),
-                                    );
-                                } else {
-                                    ui.label("—");
-                                    ui.label("—");
-                                }
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            file.project_path
-                                                .file_name()
-                                                .map(|name| name.to_string_lossy().to_string())
-                                                .unwrap_or_else(|| {
-                                                    file.project_path.display().to_string()
+                                theme::inset_frame().show(ui, |ui| {
+                                    ui.set_width((ui.available_width() - 2.0).max(300.0));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                                        ui.label(
+                                            RichText::new(format!("Disc {}", file.disc_number))
+                                                .size(13.0)
+                                                .strong()
+                                                .color(theme::APPLEJACK_GOLD),
+                                        );
+                                        if let Some(disc) = disc {
+                                            widgets::badge(
+                                                ui,
+                                                &crate::util::fmt_time(disc.duration),
+                                                widgets::Tone::Neutral,
+                                            );
+                                            widgets::badge(
+                                                ui,
+                                                &format!(
+                                                    "{:.1} Mbps Smart Bitrate",
+                                                    disc.smart.video_bitrate as f64 / 1_000_000.0
+                                                ),
+                                                widgets::Tone::Success,
+                                            );
+                                            let budget = disc.smart.usable_bytes.map(|usable| {
+                                                format!(
+                                                    "{:.1} GB / {:.1} GiB usable",
+                                                    disc.smart.estimated_iso_bytes as f64
+                                                        / 1_000_000_000.0,
+                                                    usable as f64 / crate::bitrate::GIB as f64
+                                                )
+                                            });
+                                            widgets::badge(
+                                                ui,
+                                                &budget.unwrap_or_else(|| {
+                                                    format!(
+                                                        "{:.1} GB estimated ISO",
+                                                        disc.smart.estimated_iso_bytes as f64
+                                                            / 1_000_000_000.0
+                                                    )
                                                 }),
+                                                widgets::Tone::Neutral,
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{}: {}",
+                                                if has_feature {
+                                                    "Episodes"
+                                                } else {
+                                                    "Clips"
+                                                },
+                                                labels.join("  ·  ")
+                                            ))
+                                            .size(11.0)
+                                            .color(theme::TEXT),
                                         )
-                                        .size(10.5)
-                                        .color(theme::TEXT),
+                                        .wrap(),
                                     );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Output: {}  ·  ISO: {}",
-                                            file.output.display(),
-                                            crate::iso::iso_path(&file.output).display()
-                                        ))
-                                        .size(10.0)
-                                        .color(theme::MUTED),
-                                    );
+                                    ui.add_space(4.0);
+                                    for (kind, value) in [
+                                        ("Project", file.project_path.display().to_string()),
+                                        ("Output", file.output.display().to_string()),
+                                        (
+                                            "ISO",
+                                            crate::iso::iso_path(&file.output)
+                                                .display()
+                                                .to_string(),
+                                        ),
+                                    ] {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.label(
+                                                RichText::new(format!("{kind}:"))
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(theme::MUTED),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(value)
+                                                        .size(10.0)
+                                                        .color(theme::MUTED)
+                                                        .monospace(),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                    }
                                 });
-                                ui.end_row();
+                                ui.add_space(6.0);
                             }
                         });
-                    ui.add_space(10.0);
+                    ui.add_space(6.0);
                     ui.separator();
                     widgets::hint(
                         ui,

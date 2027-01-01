@@ -5,7 +5,7 @@
 //! 1.0.0 release, followed by the planned 2.x villain codename arc starting
 //! with `"Starlight"`. The 0.4.0–0.4.3 releases are `"Rarity"`, the
 //! 0.5.0–0.5.5 releases are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`, and
-//! 0.7.0 is `"Applejack"`.
+//! 0.7.0–0.7.1 are `"Applejack"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
@@ -14,10 +14,10 @@ pub const RELEASE_CODENAME: &str = "Applejack";
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.7.0`).
+/// Cargo package version without a leading `v` (e.g. `0.7.1`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.7.0 "Applejack"`.
+/// Display form used by the CLI, GUI toolbar and docs: `v0.7.1 "Applejack"`.
 pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Applejack\"");
 
 /// Full product version line used by `laserlab --version`.
@@ -83,10 +83,10 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
-        version: "0.7.0",
+        version: "0.7.0–0.7.1",
         codename: "Applejack",
         title: "Multi-Disc Seasons, Presets, Preflight & Output Access",
-        summary: "Applejack identity/quotes/amber-gold accents, multi-disc TV season splitting with per-disc projects and isolated outputs, reusable project presets, free-space build preflight, and one-click Open Output Folder after builds.",
+        summary: "Applejack identity/quotes/amber-gold accents, multi-disc TV season splitting with per-disc projects and isolated outputs, reusable project presets, free-space build preflight, and one-click Open Output Folder after builds; v0.7.1 polishes the split summary with per-disc cards and balances ties by filling earlier discs first.",
         planned: false,
     },
     ReleaseMilestone {
@@ -157,8 +157,8 @@ mod tests {
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert_eq!(VERSION, "0.7.0");
-        assert_eq!(CLI_VERSION, "v0.7.0 \"Applejack\"");
+        assert_eq!(VERSION, "0.7.1");
+        assert_eq!(CLI_VERSION, "v0.7.1 \"Applejack\"");
     }
 
     #[test]
@@ -215,10 +215,12 @@ mod tests {
                 && !row.planned
         }));
         assert!(rows.iter().any(|row| {
-            row.version == "0.7.0"
+            row.version.contains("0.7.0")
+                && row.version.contains("0.7.1")
                 && row.codename == "Applejack"
                 && !row.planned
                 && row.summary.contains("multi-disc")
+                && row.summary.contains("v0.7.1")
         }));
         for (version, codename) in [
             ("0.8.0", "Fluttershy"),

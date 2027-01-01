@@ -1,4 +1,4 @@
-LaserLab 0.7.0 "Applejack" (Windows portable, early preview)
+LaserLab 0.7.1 "Applejack" (Windows portable, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -90,7 +90,7 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.7.0 "Applejack" pill in the toolbar to cycle Applejack studio quotes in
+   the v0.7.1 "Applejack" pill in the toolbar to cycle Applejack studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
@@ -147,7 +147,7 @@ Disc features
   (PGS → subtitles/*.sup; text formats → subtitles/*.srt with automatic
   language and source-title label wiring)
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.7.0 "Applejack" studio workstation UI with named cobalt accents
+- v0.7.1 "Applejack" studio workstation UI with named cobalt accents
   (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN) plus amber/gold Applejack
   accents (APPLEJACK_AMBER / APPLEJACK_GOLD, with historical Pinkie accents),
   track/readiness badges (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3,
@@ -157,7 +157,8 @@ Disc features
 - Multi-disc TV season splitter (Series mode + BD-25/BD-50): writes
   <series>_disc1.toml, <series>_disc2.toml, ... with disc_number/total_discs,
   Smart Bitrate, isolated <output>/Disc_N folders, 14 Mbps 1080p / 8 Mbps
-  720p quality floor, special features on the final disc, and a summary modal
+  720p quality floor, special features on the final disc, earlier-disc-first
+  tie-break for equal-quality plans, and a per-disc-card summary modal
   (prepares projects; does not auto-encode)
 - Project presets in the toolbar Presets menu and Encode & Output -> Project
   Presets card: capture BD-25/BD-50 disc size, encoder, Smart Bitrate, menu
@@ -204,7 +205,7 @@ Disc features
   v0.5.5 VA-API and Forest discs, and both v0.6.1 diagnostic discs on the
   same HL-DT-ST BD-RE WH16NS40 burner; every K3b burn matched its ISO's full
   SHA-256 on readback).
-- Software-verified but pending hardware validation: the v0.7.0 multi-disc
+- Software-verified but pending hardware validation: the v0.7.0–0.7.1 multi-disc
   season splitter, presets, free-space preflight, and Open Output Folder
   workflows (automated tests/GUI wiring only); Samsung BD-J6300 run of the
   v0.5.4 policy disc; QSV playback (unavailable on the build machine); and

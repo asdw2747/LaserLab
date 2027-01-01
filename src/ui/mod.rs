@@ -1,4 +1,4 @@
-//! LaserLab v0.7.0 "Applejack" studio workstation UI.
+//! LaserLab v0.7.1 "Applejack" studio workstation UI.
 //!
 //! Presentation is split into focused modules while the backend modules remain
 //! untouched: toolbar, disc/title navigator, live preview monitor, scenes &

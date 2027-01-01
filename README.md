@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.7.0 "Applejack" — early preview.** LaserLab is published as an
+**LaserLab v0.7.1 "Applejack" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,12 +15,12 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.7.0 "Applejack" is an early-preview release. Releases follow a
+LaserLab v0.7.1 "Applejack" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
 `laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
 `"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`,
-0.7.0 is `"Applejack"`, and 0.3.0 was `"Twilight"`. Planned milestones are
+0.7.0–0.7.1 are `"Applejack"`, and 0.3.0 was `"Twilight"`. Planned milestones are
 0.8.0 `"Fluttershy"`, 0.9.0 `"Spike"`, 1.0.0 `"Trixie"`, 1.1.0
 `"Sunset Shimmer"`, and 2.0.0 `"Starlight"` (4K UHD Blu-ray, starting the 2.x
 villain codename arc). All past/current/planned codenames stay
@@ -30,11 +30,13 @@ double-click the version pill, or use the hover tooltip link). See
 [FEATURE_MAP.md](FEATURE_MAP.md) for the complete picture of implemented,
 hardware-validated, pending, and planned work.
 
-**v0.7.0 validation status:** the multi-disc season splitter, reusable presets,
+**v0.7.0–0.7.1 validation status:** the multi-disc season splitter, reusable presets,
 free-space preflight, and completion-aware **Open Output Folder** action are
-covered by automated tests and GUI wiring, but the new workflows have not been
-physically validated on players. Existing hardware-validated disc paths are
-unchanged; v0.7.0 does not add any new DTS, E-AC-3, or hardware-encoder claims.
+covered by automated tests and live GUI checks, but the new workflows have not
+been physically validated on players. v0.7.1 polishes the split summary into
+per-disc cards and fills earlier discs first on equal-quality tie-breaks.
+Existing hardware-validated disc paths are unchanged; v0.7.0–0.7.1 does not add
+any new DTS, E-AC-3, or hardware-encoder claims.
 
 **Validated on hardware**
 
@@ -164,7 +166,7 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
 | 0.5.0–0.5.5 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) with tsMuxeR core probing, expanded Setup/bitrate/cache support, and GUI policy controls, plus v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b on the same WH16NS40 burner) | Shipped |
 | 0.6.0–0.6.1 | "Pinkie Pie" | Pinkie Pie identity (codename/quotes, #F472B6 / #EC4899 accents), embedded chapter/subtitle import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and hardware-validated pop-up fixes | Shipped |
-| 0.7.0 | "Applejack" | Applejack identity (amber #F59E0B / gold #FBBF24 accents), multi-disc TV season splitter (`Disc_N` projects and outputs), reusable project presets, pre-burn free-space preflight, and post-build **Open Output Folder** action (automated tests only; no new hardware validation claimed) | Current |
+| 0.7.0–0.7.1 | "Applejack" | Applejack identity (amber #F59E0B / gold #FBBF24 accents), multi-disc TV season splitter (`Disc_N` projects and outputs), reusable project presets, pre-burn free-space preflight, and post-build **Open Output Folder** action; v0.7.1 per-disc split summary cards and earlier-disc-first tie-break (automated/live GUI checks only; no new hardware validation claimed) | Current |
 | 0.8.0 | "Fluttershy" | Planned release on the road to 1.0.0 — studio workflow polish | Planned |
 | 0.9.0 | "Spike" | Planned release on the road to 1.0.0 — finishing touches before stable | Planned |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
@@ -184,8 +186,10 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   floor, and writes `<series>_disc1.toml`, `<series>_disc2.toml`, … next to the
   source project. Each generated project sets `disc_number`/`total_discs`,
   enables Smart Bitrate, uses an isolated `<output>/Disc_N` folder, keeps
-  special features on the final disc, and gets a summary modal. The source
-  project is unchanged. Automated tests only; not hardware-validated.
+  special features on the final disc, and gets a per-disc-card summary modal.
+  v0.7.1 adds an earlier-disc-first tie-break for equal-quality plans and the
+  scrollable card layout. The source project is unchanged. Automated/live GUI
+  tests only; not hardware-validated.
 - **Reusable project presets** (v0.7.0): save/load project-wide presets from
   the toolbar **Presets** menu or **Encode & Output → Project Presets**.
   Presets capture BD-25/BD-50 disc size, encoder mode, Smart Bitrate, menu
@@ -365,11 +369,11 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   are written to `%LOCALAPPDATA%\LaserLab\startup.log` and shown in a native
   `MessageBoxW` dialog instead of exiting silently. `laserlab info` reports
   detected hardware encoders and the resolved encoder choice.
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.7.0
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.7.1
   "Applejack"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
   `DJ_PON3_CYAN` palette plus `APPLEJACK_AMBER` / `APPLEJACK_GOLD` release
   accents and historical Pinkie accents), top toolbar with clickable
-  `v0.7.0 "Applejack"` release badge, **Presets** menu, and **Open Output
+  `v0.7.1 "Applejack"` release badge, **Presets** menu, and **Open Output
   Folder** action,
   three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
@@ -519,7 +523,7 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.7.0 "Applejack"`
+- **Studio quotes and Release Codenames**: left-clicking the `v0.7.1 "Applejack"`
   pill cycles a short Applejack status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
@@ -965,7 +969,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   the `init --popup-diagnostic` BD-RE diagnostic preset (hardware-validated
   on all four players)
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.7.0 "Applejack", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.7.1 "Applejack", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
   `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents plus amber/gold
   `APPLEJACK_AMBER` / `APPLEJACK_GOLD` release accents (and historical Pinkie
@@ -981,7 +985,7 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   modal, plus hardware-encoder selection and background detected-GPU badges
 - Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
   `"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`,
-  0.7.0 is `"Applejack"`, and 0.3.0 was `"Twilight"`. Planned milestones are
+  0.7.0–0.7.1 are `"Applejack"`, and 0.3.0 was `"Twilight"`. Planned milestones are
   0.8.0 `"Fluttershy"`, 0.9.0 `"Spike"`, 1.0.0 `"Trixie"`, 1.1.0
   `"Sunset Shimmer"`, and 2.0.0 `"Starlight"` (4K UHD Blu-ray, starting the
   2.x villain codename arc); past codenames stay listed in

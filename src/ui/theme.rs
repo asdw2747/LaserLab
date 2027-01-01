@@ -7,7 +7,7 @@
 //! 1.0.0 ("Trixie"), `DJ_PON3_CYAN` is the cool secondary highlight, and
 //! `PINKIE_PIE_PINK` / `PINKIE_PIE_MAGENTA` are the party pink accents for
 //! 0.6.0 ("Pinkie Pie"), and `APPLEJACK_AMBER` / `APPLEJACK_GOLD` are the warm
-//! apple-orchard accents for 0.7.0 ("Applejack") version pill and timeline badge.
+//! apple-orchard accents for 0.7.0–0.7.1 ("Applejack") version pill and timeline badge.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, vec2,

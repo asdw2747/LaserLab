@@ -95,6 +95,10 @@ struct DpState {
     discs: usize,
     min_rate: u64,
     max_rate: u64,
+    /// Episode count on the most recently appended disc. Used only as a final
+    /// tie-break so equally good plans fill earlier discs first instead of
+    /// leaving the final disc with the larger share.
+    last_episodes: usize,
     prev: usize,
 }
 
@@ -106,10 +110,12 @@ fn better(candidate: &DpState, existing: Option<&DpState>) -> bool {
         candidate.discs,
         std::cmp::Reverse(candidate.min_rate),
         candidate.max_rate,
+        candidate.last_episodes,
     ) < (
         existing.discs,
         std::cmp::Reverse(existing.min_rate),
         existing.max_rate,
+        existing.last_episodes,
     )
 }
 
@@ -248,6 +254,7 @@ pub fn plan_series_split(project: &Project, infos: &[Option<MediaInfo>]) -> Resu
         discs: 0,
         min_rate: u64::MAX,
         max_rate: 0,
+        last_episodes: 0,
         prev: 0,
     });
 
@@ -264,6 +271,7 @@ pub fn plan_series_split(project: &Project, infos: &[Option<MediaInfo>]) -> Resu
                 discs: previous.discs + 1,
                 min_rate: previous.min_rate.min(smart.video_bitrate),
                 max_rate: previous.max_rate.max(smart.video_bitrate),
+                last_episodes: end - start,
                 prev: start,
             };
             if better(&candidate, dp[end].as_ref()) {
@@ -543,6 +551,22 @@ mod tests {
             .flat_map(|disc| disc.episode_indices.iter().copied())
             .collect();
         assert_eq!(flattened, (0..12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn equal_quality_tie_break_fills_the_earlier_disc_first() {
+        // Three equal 78-minute episodes on a BD-25 need two discs. Both
+        // [E1] / [E2, E3] and [E1, E2] / [E3] hit the same 35 Mbps cap and
+        // ~18.9 Mbps weakest-disc rate; the tie-break should keep Disc 1 full.
+        let (project, infos) = series_project(&[78.0, 78.0, 78.0], DiscSize::Bd25);
+        let plan = plan_series_split(&project, &infos).unwrap();
+        assert_eq!(plan.discs.len(), 2);
+        assert_eq!(plan.discs[0].episode_indices, vec![0, 1]);
+        assert_eq!(plan.discs[1].episode_indices, vec![2]);
+        for disc in &plan.discs {
+            assert!(disc.smart.fits);
+            assert!(disc.smart.video_bitrate >= SPLIT_1080P_FLOOR_BPS);
+        }
     }
 
     #[test]
