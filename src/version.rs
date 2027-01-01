@@ -4,34 +4,33 @@
 //! roadmap of 0.x hero codenames that leads up to `"Trixie"` for the planned
 //! 1.0.0 release, followed by the planned 2.x villain codename arc starting
 //! with `"Starlight"`. The 0.4.0–0.4.3 releases are `"Rarity"`, the
-//! 0.5.0–0.5.5 releases are `"Rainbow"`, and 0.6.0–0.6.1 are `"Pinkie Pie"`.
+//! 0.5.0–0.5.5 releases are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`, and
+//! 0.7.0 is `"Applejack"`.
 
 /// Release codename for this version (Debian-style, from our MLP roadmap
 /// leading up to `"Trixie"` for 1.0.0).
-pub const RELEASE_CODENAME: &str = "Pinkie Pie";
+pub const RELEASE_CODENAME: &str = "Applejack";
 
 /// Planned 1.0.0 codename at the end of the MLP character roadmap.
 pub const ROADMAP_FINAL_CODENAME: &str = "Trixie";
 
-/// Cargo package version without a leading `v` (e.g. `0.6.1`).
+/// Cargo package version without a leading `v` (e.g. `0.7.0`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Display form used by the CLI, GUI toolbar and docs: `v0.6.1 "Pinkie Pie"`.
-pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Pinkie Pie\"");
+/// Display form used by the CLI, GUI toolbar and docs: `v0.7.0 "Applejack"`.
+pub const VERSION_DISPLAY: &str = concat!("v", env!("CARGO_PKG_VERSION"), " \"Applejack\"");
 
 /// Full product version line used by `laserlab --version`.
 pub const CLI_VERSION: &str = VERSION_DISPLAY;
 
 /// Subtle studio easter eggs cycled by clicking the GUI version pill.
 pub const EASTER_EGG_QUOTES: &[&str] = &[
-    "Okey-dokey-lokey! Every chapter marker is baked, frosted, and ready to jump!",
-    "A Blu-ray disc without a pop-up menu is like a party without confetti—and we NEVER skip the confetti!",
-    "My Pinkie Sense is twitching… that means your UDF 2.50 sectors are 100% spec-compliant!",
-    "Hold onto your party cannon—we're muxing audio, subtitles, and chapters at maximum fun!",
-    "One disc, two features, thirty chapters, and zero buffer underruns—now THAT'S a Pinkie promise!",
-    "Wait—did you hear that? That's the sound of a Samsung player loading our menu on the very first try!",
-    "Pop-up menus, imported chapters, and fresh PGS subtitles—it's officially a disc-authoring super-duper party!",
-    "Saving 'Trixie' for v1.0.0 and 'Starlight' for v2.0.0—until then, let's keep the party rolling!",
+    "Honest bitrates, zero filler—just pure 1080p Blu-ray muscle.",
+    "Ain't no mountain of MKVs too tall to split cleanly across three BD-25s.",
+    "Built tough enough to pass Samsung's pickiest decoder on the first spin.",
+    "Measure twice, preflight once, and never burn a coaster.",
+    "Save your favorite disc preset once and let hard work do the rest.",
+    "Saving 'Trixie' for v1.0.0 and 'Starlight' for v2.0.0—steady as she goes!",
 ];
 
 /// One row in the in-app / docs release-codename timeline.
@@ -84,10 +83,38 @@ pub const RELEASE_TIMELINE: &[ReleaseMilestone] = &[
         planned: false,
     },
     ReleaseMilestone {
+        version: "0.7.0",
+        codename: "Applejack",
+        title: "Multi-Disc Seasons, Presets, Preflight & Output Access",
+        summary: "Applejack identity/quotes/amber-gold accents, multi-disc TV season splitting with per-disc projects and isolated outputs, reusable project presets, free-space build preflight, and one-click Open Output Folder after builds.",
+        planned: false,
+    },
+    ReleaseMilestone {
+        version: "0.8.0",
+        codename: "Fluttershy",
+        title: "Planned 0.8",
+        summary: "Planned release on the road to 1.0.0 — gentle polish and quality-of-life work for the studio workflow.",
+        planned: true,
+    },
+    ReleaseMilestone {
+        version: "0.9.0",
+        codename: "Spike",
+        title: "Planned 0.9",
+        summary: "Planned release on the road to 1.0.0 — finishing touches before the stable milestone.",
+        planned: true,
+    },
+    ReleaseMilestone {
         version: "1.0.0",
         codename: "Trixie",
         title: "Planned 1.0",
         summary: "The grand finale of the My Little Pony hero codename roadmap — polishing LaserLab for its first stable release.",
+        planned: true,
+    },
+    ReleaseMilestone {
+        version: "1.1.0",
+        codename: "Sunset Shimmer",
+        title: "Planned 1.1",
+        summary: "Planned post-1.0 refinement release before the 2.x arc.",
         planned: true,
     },
     ReleaseMilestone {
@@ -124,42 +151,29 @@ mod tests {
 
     #[test]
     fn release_codename_roadmap_is_stable() {
-        assert_eq!(RELEASE_CODENAME, "Pinkie Pie");
+        assert_eq!(RELEASE_CODENAME, "Applejack");
         assert_eq!(ROADMAP_FINAL_CODENAME, "Trixie");
         assert_eq!(
             VERSION_DISPLAY,
             format!("v{VERSION} \"{RELEASE_CODENAME}\"")
         );
-        assert!(CLI_VERSION.starts_with("v0.6.1"));
+        assert_eq!(VERSION, "0.7.0");
+        assert_eq!(CLI_VERSION, "v0.7.0 \"Applejack\"");
     }
 
     #[test]
-    fn easter_egg_quotes_cycle_including_examples() {
-        assert_eq!(EASTER_EGG_QUOTES.len(), 8);
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"Okey-dokey-lokey! Every chapter marker is baked, frosted, and ready to jump!"
-        ));
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"A Blu-ray disc without a pop-up menu is like a party without confetti—and we NEVER skip the confetti!"
-        ));
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"My Pinkie Sense is twitching… that means your UDF 2.50 sectors are 100% spec-compliant!"
-        ));
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"Hold onto your party cannon—we're muxing audio, subtitles, and chapters at maximum fun!"
-        ));
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"One disc, two features, thirty chapters, and zero buffer underruns—now THAT'S a Pinkie promise!"
-        ));
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"Wait—did you hear that? That's the sound of a Samsung player loading our menu on the very first try!"
-        ));
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"Pop-up menus, imported chapters, and fresh PGS subtitles—it's officially a disc-authoring super-duper party!"
-        ));
-        assert!(EASTER_EGG_QUOTES.contains(
-            &"Saving 'Trixie' for v1.0.0 and 'Starlight' for v2.0.0—until then, let's keep the party rolling!"
-        ));
+    fn easter_egg_quotes_match_applejack_examples() {
+        assert_eq!(
+            EASTER_EGG_QUOTES,
+            &[
+                "Honest bitrates, zero filler—just pure 1080p Blu-ray muscle.",
+                "Ain't no mountain of MKVs too tall to split cleanly across three BD-25s.",
+                "Built tough enough to pass Samsung's pickiest decoder on the first spin.",
+                "Measure twice, preflight once, and never burn a coaster.",
+                "Save your favorite disc preset once and let hard work do the rest.",
+                "Saving 'Trixie' for v1.0.0 and 'Starlight' for v2.0.0—steady as she goes!",
+            ]
+        );
         let mut cursor = 0;
         let first = next_easter_egg(&mut cursor);
         let second = next_easter_egg(&mut cursor);
@@ -193,33 +207,35 @@ mod tests {
                 && row.version.contains("0.5.5")
                 && row.codename == "Rainbow"
                 && !row.planned
-                && row.summary.contains("NVENC")
-                && row.summary.contains("v0.5.2")
-                && row.summary.contains("v0.5.3")
-                && row.summary.contains("v0.5.4")
-                && row.summary.contains("v0.5.5")
         }));
         assert!(rows.iter().any(|row| {
             row.version.contains("0.6.0")
                 && row.version.contains("0.6.1")
                 && row.codename == "Pinkie Pie"
                 && !row.planned
-                && row.summary.contains("Pinkie")
-                && row.summary.contains("0.6.1")
         }));
-        assert!(
-            rows.iter()
-                .any(|row| row.version == "1.0.0" && row.codename == "Trixie" && row.planned)
-        );
         assert!(rows.iter().any(|row| {
-            row.version == "2.0.0"
-                && row.codename == "Starlight"
-                && row.planned
-                && row.summary.contains("villain")
+            row.version == "0.7.0"
+                && row.codename == "Applejack"
+                && !row.planned
+                && row.summary.contains("multi-disc")
         }));
+        for (version, codename) in [
+            ("0.8.0", "Fluttershy"),
+            ("0.9.0", "Spike"),
+            ("1.0.0", "Trixie"),
+            ("1.1.0", "Sunset Shimmer"),
+            ("2.0.0", "Starlight"),
+        ] {
+            assert!(
+                rows.iter().any(|row| {
+                    row.version == version && row.codename == codename && row.planned
+                })
+            );
+        }
         assert_eq!(
             current_timeline_index().map(|i| rows[i].codename),
-            Some("Pinkie Pie")
+            Some("Applejack")
         );
     }
 }

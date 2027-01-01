@@ -12,6 +12,7 @@ use crate::bitrate::{self, BitrateStatus, SmartBitrateEstimate};
 use crate::build::{BuildOptions, build};
 use crate::features;
 use crate::media::{self, MediaInfo};
+use crate::presets::{self, ProjectPreset};
 use crate::progress::{BuildEvent, Reporter};
 use crate::project::{
     ClipKind, DiscMode, DiscSize, EncodingConfig, MAX_AUDIO_TRACKS, MAX_SERIES_EPISODES,
@@ -19,6 +20,8 @@ use crate::project::{
 };
 use crate::scenes;
 use crate::series;
+use crate::space;
+use crate::splitter::{self, SplitPlan, SplitProjectFile};
 use crate::ui;
 use crate::ui::inspector::InspectorTab;
 use crate::ui::preview::{
@@ -84,45 +87,12 @@ pub(crate) struct HistoryEntry {
     dirty: bool,
 }
 
-fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("LASERLAB_CONFIG_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            return Some(PathBuf::from(appdata).join("LaserLab"));
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = std::env::var_os("HOME") {
-            return Some(
-                PathBuf::from(home)
-                    .join("Library")
-                    .join("Application Support")
-                    .join("LaserLab"),
-            );
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
-            return Some(PathBuf::from(dir).join("laserlab"));
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return Some(PathBuf::from(home).join(".config").join("laserlab"));
-        }
-    }
-    None
-}
-
 fn recent_projects_path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join("recent.json"))
+    util::config_dir().map(|dir| dir.join("recent.json"))
 }
 
 fn autosave_file_path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join("autosave.toml"))
+    util::config_dir().map(|dir| dir.join("autosave.toml"))
 }
 
 fn load_recent_projects() -> Vec<PathBuf> {
@@ -351,6 +321,56 @@ struct ValidationReport {
     blockers: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompletedBuild {
+    pub output: PathBuf,
+    pub iso: Option<PathBuf>,
+}
+
+impl CompletedBuild {
+    pub fn from_output(output: PathBuf, iso_requested: bool) -> Self {
+        let iso = if iso_requested {
+            let candidate = crate::iso::iso_path(&output);
+            candidate.is_file().then_some(candidate)
+        } else {
+            None
+        };
+        Self { output, iso }
+    }
+
+    /// Folder containing the finished ISO (or the BDMV-only output folder).
+    pub fn open_target(&self) -> PathBuf {
+        if let Some(iso) = &self.iso {
+            iso.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.output.clone())
+        } else {
+            self.output.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PresetSaveModalState {
+    pub name: String,
+    pub allow_overwrite: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum SplitModalState {
+    Complete {
+        plan: SplitPlan,
+        files: Vec<SplitProjectFile>,
+    },
+    NoSplit {
+        plan: SplitPlan,
+    },
+    Error {
+        message: String,
+    },
+}
+
 pub(crate) struct GuiState {
     pub(crate) project: Project,
     pub(crate) project_path: Option<PathBuf>,
@@ -413,6 +433,12 @@ pub(crate) struct GuiState {
     pub(crate) easter_egg_cursor: usize,
     pub(crate) easter_egg_quote: Option<String>,
     pub(crate) easter_egg_until: Option<Instant>,
+    pub(crate) user_presets: Vec<ProjectPreset>,
+    pub(crate) preset_save_modal: Option<PresetSaveModalState>,
+    pub(crate) preset_selection: usize,
+    pub(crate) split_modal: Option<SplitModalState>,
+    pub(crate) last_build: Option<CompletedBuild>,
+    building_iso: bool,
 }
 
 impl GuiState {
@@ -511,7 +537,14 @@ impl GuiState {
             easter_egg_cursor: 0,
             easter_egg_quote: None,
             easter_egg_until: None,
+            user_presets: Vec::new(),
+            preset_save_modal: None,
+            preset_selection: 0,
+            split_modal: None,
+            last_build: None,
+            building_iso: false,
         };
+        state.reload_user_presets(true);
         state.refresh_sources_all();
         state
     }
@@ -1737,6 +1770,9 @@ impl GuiState {
         self.special_preview_page = 0;
         self.pan_background = false;
         self.codename_modal_open = false;
+        self.split_modal = None;
+        self.preset_save_modal = None;
+        self.last_build = None;
         self.inspector_tab = InspectorTab::TitleEpisode;
         self.log_open = false;
         self.preview_stale = true;
@@ -1800,6 +1836,9 @@ impl GuiState {
                 self.special_preview_page = 0;
                 self.pan_background = false;
                 self.codename_modal_open = false;
+                self.split_modal = None;
+                self.preset_save_modal = None;
+                self.last_build = None;
                 self.inspector_tab = InspectorTab::TitleEpisode;
                 self.log_open = false;
                 self.preview_stale = true;
@@ -1878,6 +1917,246 @@ impl GuiState {
             == rfd::MessageDialogResult::Yes
     }
 
+    pub(crate) fn reload_user_presets(&mut self, log_warnings: bool) {
+        self.user_presets.clear();
+        match presets::presets_dir() {
+            Some(dir) => {
+                let (loaded, warnings) = presets::load_user_presets(&dir);
+                self.user_presets = loaded;
+                if log_warnings {
+                    for warning in warnings {
+                        self.log.push(warning);
+                    }
+                }
+            }
+            None if log_warnings => {
+                self.log
+                    .push("No user configuration directory is available for presets.".to_string());
+            }
+            None => {}
+        }
+        let total = presets::builtin_presets().len() + self.user_presets.len();
+        if self.preset_selection >= total {
+            self.preset_selection = 0;
+        }
+    }
+
+    pub(crate) fn all_presets(&self) -> Vec<ProjectPreset> {
+        let mut presets = presets::builtin_presets();
+        presets.extend(self.user_presets.iter().cloned());
+        presets
+    }
+
+    pub(crate) fn apply_preset(&mut self, preset: &ProjectPreset, ctx: &egui::Context) {
+        if self.building {
+            return;
+        }
+        match preset.apply_to(&mut self.project) {
+            Ok(()) => {
+                self.dirty = true;
+                self.preview_stale = true;
+                self.preview_auto_pending = true;
+                self.preview_refresh_at = None;
+                self.refresh_bitrate_state();
+                self.revalidate_all();
+                self.status = format!("Applied preset \"{}\"", preset.name);
+                self.log.push(self.status.clone());
+                ctx.request_repaint();
+            }
+            Err(err) => {
+                self.status = format!("Could not apply preset: {err:#}");
+                self.log.push(self.status.clone());
+            }
+        }
+    }
+
+    pub(crate) fn open_preset_save_modal(&mut self) {
+        if self.building {
+            return;
+        }
+        self.preset_save_modal = Some(PresetSaveModalState {
+            name: String::new(),
+            allow_overwrite: false,
+            error: None,
+        });
+    }
+
+    pub(crate) fn confirm_preset_save_modal(&mut self) {
+        let Some(modal) = self.preset_save_modal.as_ref() else {
+            return;
+        };
+        let name = modal.name.trim().to_string();
+        let allow_overwrite = modal.allow_overwrite;
+        let set_error = |state: &mut Self, message: String| {
+            if let Some(modal) = state.preset_save_modal.as_mut() {
+                modal.error = Some(message);
+            }
+        };
+        if name.is_empty() {
+            set_error(self, "Enter a name for the preset.".to_string());
+            return;
+        }
+        if presets::is_builtin_name(&name) {
+            set_error(
+                self,
+                format!("\"{name}\" is a built-in preset name. Choose a different name."),
+            );
+            return;
+        }
+        if !allow_overwrite
+            && self
+                .user_presets
+                .iter()
+                .any(|preset| preset.name.eq_ignore_ascii_case(&name))
+        {
+            if let Some(modal) = self.preset_save_modal.as_mut() {
+                modal.allow_overwrite = true;
+                modal.error = Some(format!(
+                    "\"{name}\" already exists. Click Save again to overwrite it."
+                ));
+            }
+            return;
+        }
+        let Some(dir) = presets::presets_dir() else {
+            set_error(
+                self,
+                "No user configuration directory is available.".to_string(),
+            );
+            return;
+        };
+        let preset = ProjectPreset::capture(&name, &self.project);
+        match presets::save_user_preset(&dir, &preset) {
+            Ok(path) => {
+                self.preset_save_modal = None;
+                self.reload_user_presets(false);
+                self.status = format!("Saved preset \"{name}\" to {}", path.display());
+                self.log.push(self.status.clone());
+            }
+            Err(err) => set_error(self, format!("{err:#}")),
+        }
+    }
+
+    pub(crate) fn delete_user_preset(&mut self, name: &str) {
+        if self.building {
+            return;
+        }
+        let confirm = rfd::MessageDialog::new()
+            .set_title("Delete preset")
+            .set_description(format!("Delete the user preset \"{name}\"?"))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes;
+        if !confirm {
+            return;
+        }
+        let Some(dir) = presets::presets_dir() else {
+            self.status = "No user configuration directory is available.".to_string();
+            return;
+        };
+        match presets::delete_user_preset(&dir, name) {
+            Ok(true) => {
+                self.reload_user_presets(false);
+                self.status = format!("Deleted preset \"{name}\"");
+                self.log.push(self.status.clone());
+            }
+            Ok(false) => {
+                self.status = format!("Preset \"{name}\" was not found");
+            }
+            Err(err) => {
+                self.status = format!("Could not delete preset: {err:#}");
+                self.log.push(self.status.clone());
+            }
+        }
+    }
+
+    pub(crate) fn action_split_series(&mut self) {
+        if self.building {
+            return;
+        }
+        if self.project.disc_mode != DiscMode::Series {
+            self.split_modal = Some(SplitModalState::Error {
+                message: "Multi-disc splitting is available only in TV Series mode.".to_string(),
+            });
+            return;
+        }
+        if self.project_path.is_none() {
+            self.action_save(false);
+        }
+        let Some(path) = self.project_path.clone() else {
+            self.split_modal = Some(SplitModalState::Error {
+                message: "Save the series project before splitting it so the per-disc project files can be written next to it.".to_string(),
+            });
+            return;
+        };
+        let plan = match splitter::plan_series_split(&self.project, &self.media_infos) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.split_modal = Some(SplitModalState::Error {
+                    message: format!("{err:#}"),
+                });
+                return;
+            }
+        };
+        if !plan.needs_split() {
+            self.status = format!(
+                "Season fits on one {} at {:.1} Mbps — no split needed",
+                plan.disc_size.label(),
+                plan.floor_bps as f64 / 1_000_000.0
+            );
+            self.log.push(self.status.clone());
+            self.split_modal = Some(SplitModalState::NoSplit { plan });
+            return;
+        }
+        let dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let planned_files = match splitter::build_disc_projects(&self.project, &plan, dir) {
+            Ok(files) => files,
+            Err(err) => {
+                self.split_modal = Some(SplitModalState::Error {
+                    message: format!("{err:#}"),
+                });
+                return;
+            }
+        };
+        if planned_files.iter().any(|file| file.project_path.exists()) {
+            let confirm = rfd::MessageDialog::new()
+                .set_title("Replace split projects")
+                .set_description(format!(
+                    "{} disc project file(s) already exist next to {}.\n\nReplace them?",
+                    planned_files.len(),
+                    path.display()
+                ))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes;
+            if !confirm {
+                return;
+            }
+        }
+        match splitter::write_split_projects(&self.project, &plan, &path) {
+            Ok(files) => {
+                self.status = format!(
+                    "Split season into {} discs ({})",
+                    plan.disc_count(),
+                    files
+                        .iter()
+                        .map(|file| file.project_path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                self.log.push(self.status.clone());
+                self.split_modal = Some(SplitModalState::Complete { plan, files });
+            }
+            Err(err) => {
+                self.split_modal = Some(SplitModalState::Error {
+                    message: format!("Could not write split projects: {err:#}"),
+                });
+            }
+        }
+    }
+
     pub(crate) fn start_build(&mut self, iso: bool) {
         if self.building {
             return;
@@ -1902,6 +2181,49 @@ impl GuiState {
                     .unwrap_or("validation failed")
             );
             return;
+        }
+        if let Some(estimate) = self.bitrate_estimate.as_ref() {
+            let video_bitrate = self
+                .project
+                .encoding
+                .video_bitrate
+                .unwrap_or(estimate.video_bitrate);
+            let preflight = space::preflight_output(
+                &self.project.output,
+                estimate.total_duration,
+                estimate.total_audio_bits,
+                video_bitrate,
+                estimate.estimated_iso_bytes,
+                iso,
+            );
+            if preflight.is_blocked() {
+                self.log_open = true;
+                self.log.push(preflight.message.clone());
+                self.status = "Cannot build — not enough free space".to_string();
+                self.log.push(self.status.clone());
+                rfd::MessageDialog::new()
+                    .set_title("LaserLab — Free-space preflight")
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(&preflight.message)
+                    .show();
+                return;
+            }
+            if preflight.is_warning() {
+                let proceed = rfd::MessageDialog::new()
+                    .set_title("LaserLab — Tight disk space")
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_description(format!("{}\n\nContinue with the build?", preflight.message))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    == rfd::MessageDialogResult::Yes;
+                self.log.push(preflight.message.clone());
+                if !proceed {
+                    self.status =
+                        "Build cancelled before starting (free-space warning)".to_string();
+                    self.log.push(self.status.clone());
+                    return;
+                }
+            }
         }
         let path = if let Some(path) = self.project_path.clone() {
             path
@@ -1943,6 +2265,8 @@ impl GuiState {
         self.event_rx = Some(event_rx);
         self.result_rx = Some(result_rx);
         self.building = true;
+        self.building_iso = iso;
+        self.last_build = None;
         self.log_open = true;
         self.progress = 0.0;
         self.progress_label = "Starting build".to_string();
@@ -2019,8 +2343,14 @@ impl GuiState {
                 Ok(path) => {
                     self.progress = 1.0;
                     self.progress_label = "Done".to_string();
-                    self.status = format!("Done: {}", path.display());
-                    self.log.push(self.status.clone());
+                    let completed = CompletedBuild::from_output(path.clone(), self.building_iso);
+                    if let Some(iso) = &completed.iso {
+                        self.status = format!("Done: {}", iso.display());
+                    } else {
+                        self.status = format!("Done: {}", path.display());
+                    }
+                    self.log.push(format!("Done: {}", path.display()));
+                    self.last_build = Some(completed);
                 }
                 Err(err) => {
                     let msg = format!("{err:#}");
@@ -2034,6 +2364,7 @@ impl GuiState {
                     self.log.push(self.status.clone());
                 }
             }
+            self.building_iso = false;
             if let Some(handle) = self.build_thread.take() {
                 let _ = handle.join();
             }
@@ -2166,6 +2497,12 @@ mod tests {
             easter_egg_cursor: 0,
             easter_egg_quote: None,
             easter_egg_until: None,
+            user_presets: Vec::new(),
+            preset_save_modal: None,
+            preset_selection: 0,
+            split_modal: None,
+            last_build: None,
+            building_iso: false,
         }
     }
 

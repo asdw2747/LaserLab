@@ -19,7 +19,8 @@ pub fn write_iso(output: &Path, label: &str, reporter: &Reporter) -> Result<Path
     finish_iso(&tmp, &iso)
 }
 
-fn iso_path(output: &Path) -> PathBuf {
+/// Sibling ISO path written next to an output BDMV folder.
+pub fn iso_path(output: &Path) -> PathBuf {
     let name = output
         .file_name()
         .and_then(|s| s.to_str())

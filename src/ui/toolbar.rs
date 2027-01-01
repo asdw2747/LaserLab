@@ -40,7 +40,7 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
         // right-click or double-click opens the Release Codenames timeline.
         // Hovering shows the quote and a clickable timeline link.
         let quote = state.easter_egg_hover_quote();
-        let pill = widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Pinkie);
+        let pill = widgets::pill_button(ui, version::VERSION_DISPLAY, widgets::Tone::Applejack);
         let pill = if state.codename_modal_open {
             pill
         } else {
@@ -144,6 +144,73 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
                 },
             );
         });
+
+        let all_presets = state.all_presets();
+        let builtin_count = crate::presets::builtin_presets().len();
+        let mut chosen_preset: Option<crate::presets::ProjectPreset> = None;
+        let mut save_preset = false;
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = vec2(7.0, 3.0);
+            ui.add_enabled_ui(!state.building, |ui| {
+                ui.menu_button(
+                    RichText::new("Presets").size(11.5).color(theme::TEXT),
+                    |ui| {
+                        ui.label(
+                            RichText::new("BUILT-IN")
+                                .size(10.0)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        for preset in all_presets.iter().take(builtin_count) {
+                            if ui
+                                .button(&preset.name)
+                                .on_hover_text(preset.summary())
+                                .clicked()
+                            {
+                                chosen_preset = Some(preset.clone());
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        ui.label(
+                            RichText::new("USER")
+                                .size(10.0)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        if all_presets.len() <= builtin_count {
+                            ui.weak("No user presets yet");
+                        }
+                        for preset in all_presets.iter().skip(builtin_count) {
+                            if ui
+                                .button(&preset.name)
+                                .on_hover_text(preset.summary())
+                                .clicked()
+                            {
+                                chosen_preset = Some(preset.clone());
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .button("Save Current as Preset…")
+                            .on_hover_text(
+                                "Capture disc size, encoder, Smart Bitrate, menu template/theme and pop-up menu default",
+                            )
+                            .clicked()
+                        {
+                            save_preset = true;
+                            ui.close();
+                        }
+                    },
+                );
+            });
+        });
+        if let Some(preset) = chosen_preset {
+            state.apply_preset(&preset, ui.ctx());
+        } else if save_preset {
+            state.open_preset_save_modal();
+        }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;

@@ -424,6 +424,43 @@ fn title_episode_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     if changed || video_changed {
         state.notify_title_edited(ui.ctx(), video_changed);
     }
+
+    if series_mode {
+        ui.add_space(6.0);
+        let can_split = matches!(
+            state.project.encoding.disc_size,
+            DiscSize::Bd25 | DiscSize::Bd50
+        );
+        let mut split_clicked = false;
+        widgets::section(ui, "Multi-Disc Season", |ui| {
+            widgets::hint(
+                ui,
+                "If the season exceeds one disc at the quality floor, partition naturally ordered episodes across Disc 1, Disc 2, … with separate project files and Disc_N output folders.",
+            );
+            if !can_split {
+                widgets::hint(
+                    ui,
+                    "Set the disc size to BD-25 or BD-50 to split a season across multiple discs.",
+                );
+            }
+            if widgets::compact_button(
+                ui,
+                "Split Season Across Discs…",
+                widgets::ButtonKind::Secondary,
+                can_split && !state.building,
+            )
+            .on_hover_text(
+                "Sort episodes, balance discs, and write <series>_disc1.toml, <series>_disc2.toml, … next to the saved project",
+            )
+            .clicked()
+            {
+                split_clicked = true;
+            }
+        });
+        if split_clicked {
+            state.action_split_series();
+        }
+    }
 }
 
 fn audio_subtitles_tab(ui: &mut egui::Ui, state: &mut GuiState) {
@@ -1120,6 +1157,8 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     let mut season = series.season_number.unwrap_or(1);
                     let mut has_disc = series.disc_number.is_some();
                     let mut disc = series.disc_number.unwrap_or(1);
+                    let mut has_total = series.total_discs.is_some();
+                    let mut total = series.total_discs.unwrap_or(1);
                     ui.horizontal_wrapped(|ui| {
                         if ui.checkbox(&mut has_season, "Season").changed() {
                             series.season_number = has_season.then_some(season);
@@ -1150,6 +1189,27 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         {
                             if has_disc {
                                 series.disc_number = Some(disc);
+                            }
+                            changed = true;
+                        }
+                        ui.add_space(4.0);
+                        if ui
+                            .checkbox(&mut has_total, "of discs")
+                            .on_hover_text(
+                                "Total discs in this multi-disc set, shown as \"Disc Y of Z\"",
+                            )
+                            .changed()
+                        {
+                            series.total_discs = has_total.then_some(total.max(1));
+                            changed = true;
+                        }
+                        if ui
+                            .add_enabled(has_total, egui::DragValue::new(&mut total).range(1..=999))
+                            .on_hover_text("Total number of discs in the set")
+                            .changed()
+                        {
+                            if has_total {
+                                series.total_discs = Some(total);
                             }
                             changed = true;
                         }
@@ -1196,7 +1256,7 @@ fn menu_branding_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     }
                     widgets::hint(
                         ui,
-                        "Season and Disc are optional; missing parts are omitted from the Series Main subtitle.",
+                        "Season, Disc and total discs are optional; the subtitle shows e.g. \"Season 1 · Disc 2 of 3\" when set.",
                     );
                 } else {
                     widgets::hint(
@@ -1733,6 +1793,91 @@ fn encoder_status_ui(
     );
 }
 
+fn preset_picker(ui: &mut egui::Ui, state: &mut GuiState) {
+    let all = state.all_presets();
+    if all.is_empty() {
+        return;
+    }
+    let builtin_count = crate::presets::builtin_presets().len();
+    let mut selected = state.preset_selection.min(all.len() - 1);
+    let mut apply_clicked = false;
+    let mut save_clicked = false;
+    let mut delete_name: Option<String> = None;
+    widgets::section(ui, "Project Presets", |ui| {
+        widgets::hint(
+            ui,
+            "Presets set disc size, encoder, Smart Bitrate, menu template/theme, and the pop-up menu default. Titles and media stay untouched.",
+        );
+        let current = all
+            .get(selected)
+            .map(|preset| preset.name.clone())
+            .unwrap_or_default();
+        egui::ComboBox::from_id_salt("inspector-preset")
+            .width((ui.available_width() - 8.0).max(120.0))
+            .selected_text(widgets::truncate_chars(&current, 38))
+            .show_ui(ui, |ui| {
+                for (index, preset) in all.iter().enumerate() {
+                    let label = if index < builtin_count {
+                        format!("{}  · built-in", preset.name)
+                    } else {
+                        format!("{}  · user", preset.name)
+                    };
+                    ui.selectable_value(&mut selected, index, label);
+                }
+            });
+        if let Some(preset) = all.get(selected) {
+            widgets::hint(ui, preset.summary());
+        }
+        ui.horizontal_wrapped(|ui| {
+            if widgets::compact_button(
+                ui,
+                "Apply Preset",
+                widgets::ButtonKind::Primary,
+                !state.building,
+            )
+            .clicked()
+            {
+                apply_clicked = true;
+            }
+            if widgets::compact_button(
+                ui,
+                "Save Current…",
+                widgets::ButtonKind::Secondary,
+                !state.building,
+            )
+            .on_hover_text("Save the current project settings as a reusable user preset")
+            .clicked()
+            {
+                save_clicked = true;
+            }
+            if selected >= builtin_count {
+                if let Some(preset) = all.get(selected) {
+                    if widgets::compact_button(
+                        ui,
+                        "Delete",
+                        widgets::ButtonKind::Ghost,
+                        !state.building,
+                    )
+                    .clicked()
+                    {
+                        delete_name = Some(preset.name.clone());
+                    }
+                }
+            }
+        });
+    });
+    state.preset_selection = selected;
+    if save_clicked {
+        state.open_preset_save_modal();
+    } else if let Some(name) = delete_name {
+        state.delete_user_preset(&name);
+    } else if apply_clicked {
+        if let Some(preset) = all.get(selected).cloned() {
+            state.apply_preset(&preset, ui.ctx());
+        }
+    }
+}
+
 fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let mut changed = false;
     let mut disc_or_smart_changed = false;
@@ -1740,6 +1885,9 @@ fn encode_output_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let output_warning = state.project.output_guardrail_error();
     let suggested_output = state.project.suggested_output_subfolder();
     let encoder_support = state.encoder_support.clone();
+
+    preset_picker(ui, state);
+    ui.add_space(6.0);
 
     widgets::section(ui, "Output", |ui| {
         widgets::field_label(ui, "Output folder");

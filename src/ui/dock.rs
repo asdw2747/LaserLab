@@ -71,21 +71,30 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
                 state.log.push(state.status.clone());
             }
         }
-        let can_open = state.project.output.is_dir();
-        if widgets::button(
+        let completed = state.last_build.clone();
+        let can_open = completed.is_some();
+        let open_button = widgets::button(
             ui,
             "Open Output Folder",
             widgets::ButtonKind::Secondary,
             can_open,
         )
-        .on_hover_text(if can_open {
-            state.project.output.display().to_string()
+        .on_hover_text(if let Some(completed) = &completed {
+            if let Some(iso) = &completed.iso {
+                format!("Open the folder containing {}", iso.display())
+            } else {
+                format!("Open build output folder {}", completed.output.display())
+            }
         } else {
-            "Output folder does not exist yet".to_string()
-        })
-        .clicked()
-        {
-            open_folder(&state.project.output);
+            "Available after a build finishes".to_string()
+        });
+        if open_button.clicked() {
+            if let Some(completed) = &completed {
+                if let Err(err) = open_build_folder(completed) {
+                    state.status = format!("Could not open output folder: {err}");
+                    state.log.push(state.status.clone());
+                }
+            }
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -209,9 +218,49 @@ fn show(ui: &mut egui::Ui, state: &mut GuiState) {
     }
 }
 
-fn open_folder(path: &std::path::Path) {
+fn open_build_folder(completed: &crate::gui::CompletedBuild) -> std::io::Result<()> {
+    if let Some(iso) = &completed.iso {
+        #[cfg(target_os = "windows")]
+        {
+            return std::process::Command::new("explorer")
+                .arg(format!("/select,{}", iso.display()))
+                .spawn()
+                .map(|_| ());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            return std::process::Command::new("open")
+                .arg("-R")
+                .arg(iso)
+                .spawn()
+                .map(|_| ());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = iso;
+            return std::process::Command::new("xdg-open")
+                .arg(completed.open_target())
+                .spawn()
+                .map(|_| ());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            let _ = iso;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "opening folders is not supported on this platform",
+            ));
+        }
+    }
+    open_folder(&completed.output)
+}
+
+fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
     if !path.is_dir() {
-        return;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("folder does not exist: {}", path.display()),
+        ));
     }
     #[cfg(target_os = "linux")]
     let command = "xdg-open";
@@ -219,7 +268,18 @@ fn open_folder(path: &std::path::Path) {
     let command = "open";
     #[cfg(target_os = "windows")]
     let command = "explorer";
-    let _ = std::process::Command::new(command).arg(path).spawn();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    return Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "opening folders is not supported on this platform",
+    ));
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        std::process::Command::new(command)
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+    }
 }
 
 fn format_quote(quote: &str) -> String {
@@ -229,6 +289,26 @@ fn format_quote(quote: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_build_open_target_prefers_the_iso_folder() {
+        let completed = crate::gui::CompletedBuild {
+            output: std::path::PathBuf::from("/builds/Show/Disc_1"),
+            iso: Some(std::path::PathBuf::from("/builds/Show/Disc_1.iso")),
+        };
+        assert_eq!(
+            completed.open_target(),
+            std::path::PathBuf::from("/builds/Show")
+        );
+        let bdmv_only = crate::gui::CompletedBuild {
+            output: std::path::PathBuf::from("/builds/Show/Disc_1"),
+            iso: None,
+        };
+        assert_eq!(
+            bdmv_only.open_target(),
+            std::path::PathBuf::from("/builds/Show/Disc_1")
+        );
+    }
 
     #[test]
     fn easter_egg_quote_text_preserves_full_quote() {

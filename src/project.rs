@@ -361,6 +361,8 @@ pub struct SeriesConfig {
     pub season_number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_discs: Option<u32>,
     #[serde(default = "default_episodes_per_page")]
     pub episodes_per_page: usize,
     #[serde(default)]
@@ -373,6 +375,7 @@ impl SeriesConfig {
             series_title: series_title.into(),
             season_number: None,
             disc_number: None,
+            total_discs: None,
             episodes_per_page: 4,
             episode_submenus: false,
         }
@@ -384,7 +387,11 @@ impl SeriesConfig {
             parts.push(format!("Season {season}"));
         }
         if let Some(disc) = self.disc_number {
-            parts.push(format!("Disc {disc}"));
+            if let Some(total) = self.total_discs {
+                parts.push(format!("Disc {disc} of {total}"));
+            } else {
+                parts.push(format!("Disc {disc}"));
+            }
         }
         parts.join(" · ")
     }
@@ -1327,6 +1334,17 @@ impl Project {
                         series.episodes_per_page
                     );
                 }
+                if series.total_discs == Some(0) {
+                    bail!("[series] total_discs must be at least 1");
+                }
+                if let (Some(disc), Some(total)) = (series.disc_number, series.total_discs) {
+                    if disc == 0 {
+                        bail!("[series] disc_number must be at least 1");
+                    }
+                    if disc > total {
+                        bail!("[series] disc_number {disc} cannot exceed total_discs {total}");
+                    }
+                }
             }
         }
         if specials > MAX_SPECIAL_FEATURES {
@@ -1886,6 +1904,7 @@ disc_mode = "series"
 series_title = "My Show"
 season_number = 2
 disc_number = 1
+total_discs = 3
 episodes_per_page = 6
 episode_submenus = true
 
@@ -1913,9 +1932,10 @@ episode_number = 7
         assert_eq!(series.series_title, "My Show");
         assert_eq!(series.season_number, Some(2));
         assert_eq!(series.disc_number, Some(1));
+        assert_eq!(series.total_discs, Some(3));
         assert_eq!(series.episodes_per_page, 6);
         assert!(series.episode_submenus);
-        assert_eq!(series.season_disc_subtitle(), "Season 2 · Disc 1");
+        assert_eq!(series.season_disc_subtitle(), "Season 2 · Disc 1 of 3");
         assert_eq!(p.titles[0].episode_number, Some(1));
         assert_eq!(p.titles[0].episode_title.as_deref(), Some("Pilot"));
         assert_eq!(p.titles[0].synopsis.as_deref(), Some("It begins."));
@@ -1965,6 +1985,20 @@ episode_number = 7
         p.series.as_mut().unwrap().episodes_per_page = 5;
         assert!(p.validate_disc_mode().is_err());
         p.series.as_mut().unwrap().episodes_per_page = 4;
+        p.series.as_mut().unwrap().disc_number = Some(2);
+        p.series.as_mut().unwrap().total_discs = Some(3);
+        p.validate_disc_mode().unwrap();
+        assert_eq!(
+            p.series.as_ref().unwrap().season_disc_subtitle(),
+            "Disc 2 of 3"
+        );
+        p.series.as_mut().unwrap().disc_number = Some(4);
+        assert!(p.validate_disc_mode().is_err());
+        p.series.as_mut().unwrap().disc_number = Some(1);
+        p.series.as_mut().unwrap().total_discs = Some(0);
+        assert!(p.validate_disc_mode().is_err());
+        p.series.as_mut().unwrap().total_discs = None;
+        p.series.as_mut().unwrap().disc_number = None;
         p.series.as_mut().unwrap().series_title = "   ".to_string();
         assert!(p.validate_disc_mode().is_err());
         p.series = None;

@@ -1,4 +1,4 @@
-LaserLab 0.6.1 "Pinkie Pie" (Linux x86_64 AppImage, early preview)
+LaserLab 0.7.0 "Applejack" (Linux x86_64 AppImage, early preview)
 ============================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -7,19 +7,19 @@ Test discs on your own players and keep backups before relying on it.
 
 Run the GUI
 -----------
-  chmod +x LaserLab-0.6.1-x86_64.AppImage
-  ./LaserLab-0.6.1-x86_64.AppImage
+  chmod +x LaserLab-0.7.0-x86_64.AppImage
+  ./LaserLab-0.7.0-x86_64.AppImage
 
 A project file can be passed directly:
-  ./LaserLab-0.6.1-x86_64.AppImage /path/to/project.toml
+  ./LaserLab-0.7.0-x86_64.AppImage /path/to/project.toml
 
 Run the CLI through the same AppImage by using a command as the first
 argument:
-  ./LaserLab-0.6.1-x86_64.AppImage --version
-  ./LaserLab-0.6.1-x86_64.AppImage init mydisc
-  ./LaserLab-0.6.1-x86_64.AppImage build mydisc/project.toml --iso
-  ./LaserLab-0.6.1-x86_64.AppImage check mydisc/project.toml
-  ./LaserLab-0.6.1-x86_64.AppImage --help
+  ./LaserLab-0.7.0-x86_64.AppImage --version
+  ./LaserLab-0.7.0-x86_64.AppImage init mydisc
+  ./LaserLab-0.7.0-x86_64.AppImage build mydisc/project.toml --iso
+  ./LaserLab-0.7.0-x86_64.AppImage check mydisc/project.toml
+  ./LaserLab-0.7.0-x86_64.AppImage --help
 
 Bundled tools
 -------------
@@ -29,21 +29,37 @@ rendering use the bundled DejaVu Sans fonts. A Linux desktop/OpenGL session is
 still required for the GUI.
 
 If FUSE is unavailable on your system, run with:
-  ./LaserLab-0.6.1-x86_64.AppImage --appimage-extract-and-run
+  ./LaserLab-0.7.0-x86_64.AppImage --appimage-extract-and-run
 
 Disc features
 -------------
 - 1080p or 720p HDMV Blu-ray output (no Java/BD-J)
-- v0.6.1 "Pinkie Pie" studio workstation GUI: cobalt-and-slate theme with
-  party-pink accents (PINKIE_PIE_PINK / PINKIE_PIE_MAGENTA), top toolbar with
-  clickable codename pill (Pinkie Pie studio quotes; right-click/double-click
-  or tooltip link opens the Release Codenames modal with Pinkie Pie marked
-  Current), ~250px Disc Summary +
-  Titles/Episodes + Special Features sidebar, live 16:9 monitor preview with
-  Special Features/Setup tabs + Scenes & Timeline deck, ~350px four-tab
-  inspector (Title / Episode, Audio & Subtitles, Menu & Branding, Encode &
-  Output) with background framing controls, and bottom build action bar with
-  collapsible log drawer; responsive down to 1280x720
+- v0.7.0 "Applejack" studio workstation GUI: cobalt-and-slate theme with
+  amber/gold Applejack accents (APPLEJACK_AMBER / APPLEJACK_GOLD, plus
+  historical Pinkie accents), top toolbar with clickable codename pill
+  (Applejack studio quotes; right-click/double-click or tooltip link opens the
+  Release Codenames modal with Applejack marked Current) and Presets menu,
+  ~250px Disc Summary + Titles/Episodes + Special Features sidebar, live 16:9
+  monitor preview with Special Features/Setup tabs + Scenes & Timeline deck,
+  ~350px four-tab inspector (Title / Episode, Audio & Subtitles, Menu &
+  Branding, Encode & Output) with background framing controls and Project
+  Presets card, and bottom build action bar with completion-aware Open Output
+  Folder button and collapsible log drawer; responsive down to 1280x720
+- Multi-disc TV season splitter: Series mode + BD-25/BD-50, Split Season
+  Across Discs writes <series>_disc1.toml, <series>_disc2.toml, ... with
+  disc_number/total_discs, smart_bitrate enabled, isolated <output>/Disc_N
+  folders, a 14 Mbps 1080p / 8 Mbps 720p quality floor, special features on
+  the final disc, and a summary modal (prepares projects; does not auto-encode)
+- Project presets: toolbar Presets menu and Encode & Output -> Project Presets
+  capture BD-25/BD-50 disc size, encoder, Smart Bitrate, menu template/theme
+  overrides, and pop-up menu default; built-ins Single Movie BD-25, Double
+  Feature BD-25, TV Season Box Set; user TOML presets in
+  ~/.config/laserlab/presets/
+- Pre-burn free-space preflight estimates cache + .work + output + optional
+  ISO against the output volume, blocks when too large, and warns below 1 GiB
+  headroom
+- Open Output Folder after a build opens the folder containing the finished
+  .iso (or the BDMV-only output folder)
 - Toggleable Special Features menu: mark bonus clips `kind = "special_feature"`
   (up to 12), paginated 2x2 pages (4 clips/page) with thumbnails, titles,
   runtimes, Prev/Next/Main, return-to-page playback, excluded from main title
@@ -149,11 +165,17 @@ IG sub-path pop-up menu; Scenes pagination, custom scene titles, embedded
 subtitle labels/playback. The GUI-only embedded chapter/subtitle import check
 passed locally.
 
-Pending hardware validation: Samsung BD-J6300 run of the v0.5.4 policy disc,
-QSV playback (unavailable on the build machine), and core+extension Blu-ray
-DD+ passthrough from a compliant source. Minimal/Ocean templates and
-non-classic Series layouts are deferred until after 0.6.0 features, before
-v1.0.0.
+v0.7.0 validation status: the multi-disc season splitter, project presets,
+free-space preflight, and completion-aware Open Output Folder action are
+covered by automated tests and GUI wiring only; they have not been physically
+validated on players or burners. Existing validated disc/audio paths are
+unchanged.
+
+Pending hardware validation: the v0.7.0 workflows above; Samsung BD-J6300 run
+of the v0.5.4 policy disc; QSV playback (unavailable on the build machine);
+and core+extension Blu-ray DD+ passthrough from a compliant source.
+Minimal/Ocean templates and non-classic Series layouts are deferred until
+after 0.6.0 features, before v1.0.0.
 
 License
 -------

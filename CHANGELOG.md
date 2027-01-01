@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to LaserLab are documented here. The project is in an early
-preview stage (0.6.1) and is published on GitHub as an early preview.
+preview stage (0.7.0) and is published on GitHub as an early preview.
 
 ## Release codenames
 
@@ -11,9 +11,105 @@ preview stage (0.6.1) and is published on GitHub as an early preview.
 | 0.3.0 | "Twilight" | Studio workstation UI with live previews, scene timeline, tabbed inspector, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
 | 0.5.0–0.5.5 | "Rainbow" | GPU hardware H.264 Blu-ray encoding (NVENC/VA-API/QSV) with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, DPB/ref validation, TV-range BT.709 normalization, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup/tool resolution/startup error dialogs + polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode), and v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b) | Shipped |
-| 0.6.0–0.6.1 | "Pinkie Pie" | Version 0.6.0 release identity (Pinkie Pie quotes and #F472B6/#EC4899 accents), embedded chapter import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and Pop-Up Menu diagnostic preset; v0.6.1 Scenes & Timeline scene-card title layout, dock-height, and header-spacing polish, embedded subtitle import, and spec-compliant preloaded-pop-up command/model fixes | Current |
+| 0.6.0–0.6.1 | "Pinkie Pie" | Version 0.6.0 release identity, embedded chapter import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and Pop-Up Menu diagnostic preset; v0.6.1 scene-card polish, embedded subtitle import, and preloaded-pop-up fixes (hardware-validated on all four players) | Shipped |
+| 0.7.0 | "Applejack" | Applejack identity/quotes and amber/gold accents; multi-disc TV season splitter with `Disc_N` projects/outputs and summary modal; reusable project presets (built-ins + user TOML presets); pre-burn free-space preflight; completion-aware Open Output Folder action (automated tests only; no new hardware validation claimed) | Current |
+| 0.8.0 | "Fluttershy" | Planned release on the road to 1.0.0 | Planned |
+| 0.9.0 | "Spike" | Planned release on the road to 1.0.0 | Planned |
 | 1.0.0 | "Trixie" | Planned first stable release — finale of the My Little Pony hero codename roadmap | Planned |
+| 1.1.0 | "Sunset Shimmer" | Planned post-1.0 refinement release | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC/HDR/next-generation audio); starts the 2.x villain codename arc | Planned |
+
+## 0.7.0 - 2026-12-31 — LaserLab v0.7.0 "Applejack" (multi-disc seasons, presets, preflight & output access)
+
+### Release identity and theme
+
+- Bumped the crate to `0.7.0`, set `RELEASE_CODENAME = "Applejack"`, and
+  replaced the easter eggs with the six Applejack quotes.
+- Updated `RELEASE_TIMELINE` with `0.6.0–0.6.1 "Pinkie Pie"` as shipped,
+  `0.7.0 "Applejack"` as current, and planned `0.8.0 "Fluttershy"`,
+  `0.9.0 "Spike"`, `1.0.0 "Trixie"`, `1.1.0 "Sunset Shimmer"`, and
+  `2.0.0 "Starlight"`.
+- Added `APPLEJACK_AMBER` (#F59E0B) / `APPLEJACK_GOLD` (#FBBF24) accents and a
+  `Tone::Applejack` pill/badge style for the toolbar version pill, Release
+  Codenames modal, and Current timeline row.
+
+### Multi-disc TV season splitter
+
+- Added `total_discs` to `[series]` (optional, validated against `disc_number`)
+  and "Disc X of Y" series subtitles, with inspector controls for disc/total.
+- Added `src/splitter.rs`: naturally orders episodes, checks every disc at a
+  **14 Mbps 1080p / 8 Mbps 720p** Smart Bitrate floor against BD-25/BD-50
+  capacity and the 40 Mbps mux limit, and partitions contiguous episodes with
+  dynamic programming (fewest discs, then highest weakest-disc bitrate).
+- Special features stay on the final disc and are included in its feasibility
+  check. Oversized single episodes and infeasible special-feature loads report
+  specific errors; a season that fits on one disc shows a no-split summary.
+- **Split Season Across Discs…** in the Series inspector writes
+  `<series>_disc1.toml`, `<series>_disc2.toml`, … next to the saved project.
+  Each disc project sets `disc_number`/`total_discs`, enables Smart Bitrate,
+  uses `<output>/Disc_1`, `<output>/Disc_2`, … and preserves season-wide
+  episode numbers; the source project is unchanged.
+- Added a summary modal with episodes, runtime, projected Smart Bitrate,
+  estimated ISO/budget, project file, and output/ISO paths for each disc.
+  Splitting prepares projects only; it does not auto-encode them.
+
+### Reusable project presets
+
+- Added `src/presets.rs` and a shared `util::config_dir()`. User presets are
+  atomic TOML files under `<config>/presets/` (`~/.config/laserlab/presets/`
+  on Linux, `%APPDATA%\LaserLab\presets\` on Windows, Application Support on
+  macOS). Malformed files are skipped with a warning; built-in names are
+  reserved.
+- Presets capture BD-25/BD-50 disc size, encoder mode, Smart Bitrate, menu
+  template plus theme overrides (accent/heading colors, background dim,
+  heading scale, button radius), and the project-wide pop-up menu default.
+  Media paths, titles, branding, menu media/layout, output path, disc mode,
+  and per-title pop-up overrides are preserved when applying a preset.
+- Built-ins: **Single Movie BD-25**, **Double Feature BD-25**, and
+  **TV Season Box Set**.
+- Toolbar **Presets** menu and **Encode & Output → Project Presets** card
+  expose apply/save, with a naming modal and overwrite confirmation; user
+  presets can be deleted from the inspector card.
+
+### Free-space preflight
+
+- Added `src/space.rs`, estimating encoded-title cache + `.work` allowance
+  (256 MiB) + BDMV output + optional ISO against available bytes on the output
+  volume (using `libc::statvfs` on Unix and `GetDiskFreeSpaceExW` on Windows,
+  resolving the nearest existing ancestor when the output folder does not
+  exist yet).
+- Builds are **blocked** when the requirement exceeds free space and **warn**
+  when less than 1 GiB would remain; unavailable probes warn rather than
+  block. Messages show the cache/work/output/ISO breakdown and recovery
+  options.
+- The authoritative check runs in `build()` after probing/bitrate selection
+  and before `prepare_output` clears or creates any folder; the GUI also runs
+  a quick preflight before spawning the worker (block dialog or Yes/No
+  warning confirmation).
+
+### Open Output Folder after builds
+
+- The dock button is now completion-aware: it is disabled with "Available
+  after a build finishes" until a build succeeds, then opens the folder
+  containing the finished `.iso` (selecting the ISO on Windows/macOS where
+  supported, or opening the parent folder on Linux) or the BDMV output folder
+  for BDMV-only builds. Launch failures are surfaced in status/log.
+
+### Tests, docs, and validation status
+
+- Added unit tests for Applejack metadata/quotes/timeline/theme, episode
+  ordering and multi-disc partitioning/quality floors/special features/no-split/
+  oversized-episode errors, generated project metadata/output paths and
+  round-trips, preset capture/apply isolation/built-ins/save-load/delete/
+  malformed files, free-space arithmetic and OK/warn/block boundaries, and
+  dock output-target selection.
+- Updated README, FEATURE_MAP, CHANGELOG, and packaging READMEs for v0.7.0.
+- **Validation status:** v0.7.0 features are covered by automated tests and
+  GUI wiring only; no physical player or disc-burning validation is claimed
+  for the new multi-disc, preset, preflight, or dock workflows. Existing
+  hardware-validated disc/audio paths and audio invariants (no DTS encoding,
+  DTS/DTS-HD/MA passthrough only, E-AC-3 encoding rejected, coreless E-AC-3
+  policy schema unchanged) remain intact.
 
 ## 0.6.1 - 2026-12-31 — LaserLab v0.6.1 "Pinkie Pie" (Scenes UI polish, embedded subtitle import & pop-up fixes)
 

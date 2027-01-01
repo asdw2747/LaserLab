@@ -99,21 +99,6 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
     }
     let output = project.output.clone();
     project.validate_output_folder()?;
-    prepare_output(&output)?;
-    let staging = tempfile::Builder::new()
-        .prefix(".building-")
-        .tempdir_in(&output)
-        .with_context(|| {
-            format!(
-                "could not create a build staging folder in {}",
-                output.display()
-            )
-        })?;
-    let work = output.join(".work");
-    if work.exists() {
-        std::fs::remove_dir_all(&work)?;
-    }
-    ensure_dir(&work)?;
 
     reporter.log(format!("LaserLab: {}", project.name));
     reporter.log(format!("  output: {}", output.display()));
@@ -229,6 +214,44 @@ pub fn build(project: &Project, options: &BuildOptions) -> Result<PathBuf> {
             Err(err) => reporter.warn(format!("could not estimate disc size: {err:#}")),
         }
     }
+
+    // Free-space preflight runs before the output folder, staging directory,
+    // or `.work` directory is created or cleared.
+    if let Some(video_bitrate) = effective.encoding.video_bitrate {
+        match crate::bitrate::estimate_project_size(&effective, &probed_infos, video_bitrate) {
+            Ok(estimate) => {
+                let preflight = crate::space::preflight_output(
+                    &output,
+                    estimate.total_duration,
+                    estimate.total_audio_bits,
+                    video_bitrate,
+                    estimate.estimated_iso_bytes,
+                    options.iso,
+                );
+                crate::space::enforce(&preflight, reporter)?;
+            }
+            Err(err) => reporter.warn(format!(
+                "could not estimate free-space requirement: {err:#}"
+            )),
+        }
+    }
+
+    prepare_output(&output)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".building-")
+        .tempdir_in(&output)
+        .with_context(|| {
+            format!(
+                "could not create a build staging folder in {}",
+                output.display()
+            )
+        })?;
+    let work = output.join(".work");
+    if work.exists() {
+        std::fs::remove_dir_all(&work)?;
+    }
+    ensure_dir(&work)?;
+
     let project = &effective;
     let encoder = crate::encode::preflight_encoder_with_support(
         project.encoding.encoder,

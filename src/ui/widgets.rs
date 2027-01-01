@@ -23,6 +23,7 @@ pub enum Tone {
     Danger,
     Violet,
     Pinkie,
+    Applejack,
 }
 
 impl Tone {
@@ -65,6 +66,11 @@ impl Tone {
                 Color32::from_rgb(0x4A, 0x14, 0x30),
                 theme::PINKIE_PIE_MAGENTA,
             ),
+            Tone::Applejack => (
+                theme::APPLEJACK_GOLD,
+                Color32::from_rgb(0x3D, 0x2A, 0x0A),
+                theme::APPLEJACK_AMBER,
+            ),
         }
     }
 
@@ -76,6 +82,7 @@ impl Tone {
     pub fn hover_accent(self) -> Color32 {
         match self {
             Tone::Pinkie => theme::PINKIE_PIE_PINK,
+            Tone::Applejack => theme::APPLEJACK_GOLD,
             _ => theme::DJ_PON3_CYAN,
         }
     }

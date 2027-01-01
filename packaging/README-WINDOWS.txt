@@ -1,4 +1,4 @@
-LaserLab 0.6.1 "Pinkie Pie" (Windows portable, early preview)
+LaserLab 0.7.0 "Applejack" (Windows portable, early preview)
 ====================================================
 
 EARLY PREVIEW: LaserLab is published as an early preview and is still under
@@ -90,15 +90,21 @@ Quick start
    list, and the Special Features section. Undo/Redo (Ctrl+Z / Ctrl+Y), Ctrl+S
    save, autosave recovery, and the Recent menu are in the top toolbar;
    Alt+Left/Right nudges the selected scene by 1s (Shift = 0.1s). Left-click
-   the v0.6.1 "Pinkie Pie" pill in the toolbar to cycle Pinkie Pie studio quotes in
+   the v0.7.0 "Applejack" pill in the toolbar to cycle Applejack studio quotes in
    the dock status bar (hover shows the quote too); right-click or double-click
    the pill (or click Codename Timeline in the hover tooltip) to open the
    Release Codenames modal with past, current, and planned codenames. These
-   touches are purely cosmetic and do not dirty the project.
-9. Click "Build BDMV + ISO" (or "Build BDMV") in the bottom dock. Build
-   progress and status appear inline; the Build Log drawer opens during a
-   build and can be collapsed/expanded. Cancel Build stops an encode in
-   progress while preserving the previous output.
+   touches are purely cosmetic and do not dirty the project. Use the Presets
+   menu to apply/save reusable project presets. In TV Series mode, use
+   "Split Season Across Discs..." in Title / Episode to create per-disc
+   projects and Disc_N output folders.
+9. Click "Build BDMV + ISO" (or "Build BDMV") in the bottom dock. A free-space
+   preflight blocks when cache + .work + output + ISO exceed available space
+   and asks for confirmation when less than 1 GiB would remain. Build progress
+   and status appear inline; the Build Log drawer opens during a build and can
+   be collapsed/expanded. Cancel Build stops an encode in progress while
+   preserving the previous output. After completion, "Open Output Folder"
+   opens the folder containing the finished .iso (or the BDMV output folder).
 10. Burn the completed .iso with ImgBurn (tested Windows burning option; UDF
     2.50 is built into the image). K3b on Linux is also tested; the same
     HL-DT-ST BD-RE WH16NS40 burner was used for both tools. You can also use
@@ -141,12 +147,26 @@ Disc features
   (PGS → subtitles/*.sup; text formats → subtitles/*.srt with automatic
   language and source-title label wiring)
 - Six built-in menu templates: Classic, Minimal, Cinema, Noir, Ocean, Forest
-- v0.6.1 "Pinkie Pie" studio workstation UI with named cobalt accents
-  (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN) plus party-pink accents
-  (PINKIE_PIE_PINK / PINKIE_PIE_MAGENTA), track/readiness badges
-  (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3, SRT → PGS, Ready/Blocked),
-  a clickable release-codename version pill with Pinkie Pie studio quotes, and
-  the Release Codenames timeline modal (Pinkie Pie marked Current)
+- v0.7.0 "Applejack" studio workstation UI with named cobalt accents
+  (TWILIGHT_COBALT / TRIXIE_COBALT / DJ_PON3_CYAN) plus amber/gold Applejack
+  accents (APPLEJACK_AMBER / APPLEJACK_GOLD, with historical Pinkie accents),
+  track/readiness badges (COPY · DTS-HD MA, COPY · AC-3 5.1, ENCODE · AC-3,
+  SRT → PGS, Ready/Blocked), a clickable release-codename version pill with
+  Applejack studio quotes, and the Release Codenames timeline modal (Applejack
+  marked Current)
+- Multi-disc TV season splitter (Series mode + BD-25/BD-50): writes
+  <series>_disc1.toml, <series>_disc2.toml, ... with disc_number/total_discs,
+  Smart Bitrate, isolated <output>/Disc_N folders, 14 Mbps 1080p / 8 Mbps
+  720p quality floor, special features on the final disc, and a summary modal
+  (prepares projects; does not auto-encode)
+- Project presets in the toolbar Presets menu and Encode & Output -> Project
+  Presets card: capture BD-25/BD-50 disc size, encoder, Smart Bitrate, menu
+  template/theme overrides, and pop-up menu default; built-ins Single Movie
+  BD-25, Double Feature BD-25, TV Season Box Set; user TOML presets under
+  %APPDATA%\LaserLab\presets\
+- Pre-burn free-space preflight (cache + .work + output + optional ISO) with
+  clear block/warn messaging, and a completion-aware Open Output Folder button
+  that opens/selects the finished .iso (or the BDMV-only output folder)
 - Toggleable Special Features menu (paginated 2x2 bonus-clip pages with
   thumbnails/titles/runtimes, Prev/Next/Main, return-to-page playback) and an
   interactive Audio & Subtitles Setup menu driven by HDMV SetStream (PSR1
@@ -184,8 +204,10 @@ Disc features
   v0.5.5 VA-API and Forest discs, and both v0.6.1 diagnostic discs on the
   same HL-DT-ST BD-RE WH16NS40 burner; every K3b burn matched its ISO's full
   SHA-256 on readback).
-- Software-verified but pending hardware validation: Samsung BD-J6300 run of
-  the v0.5.4 policy disc, QSV playback (unavailable on the build machine), and
+- Software-verified but pending hardware validation: the v0.7.0 multi-disc
+  season splitter, presets, free-space preflight, and Open Output Folder
+  workflows (automated tests/GUI wiring only); Samsung BD-J6300 run of the
+  v0.5.4 policy disc; QSV playback (unavailable on the build machine); and
   core+extension Blu-ray DD+ passthrough from a compliant source.
   Minimal/Ocean templates and non-classic Series layouts are deferred until
   after 0.6.0 features, before v1.0.0.

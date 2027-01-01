@@ -575,6 +575,41 @@ pub fn parse_fps(s: &str) -> Result<(u32, u32)> {
     Ok((num, den))
 }
 
+/// Per-user LaserLab configuration directory. `LASERLAB_CONFIG_DIR` overrides
+/// the platform default (useful for tests and portable runs).
+pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LASERLAB_CONFIG_DIR").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return Some(PathBuf::from(appdata).join("LaserLab"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Some(
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("LaserLab"),
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+            return Some(PathBuf::from(dir).join("laserlab"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return Some(PathBuf::from(home).join(".config").join("laserlab"));
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 fn startup_log_file() -> Option<PathBuf> {
     if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {

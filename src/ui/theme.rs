@@ -6,7 +6,8 @@
 //! ("Twilight"), `TRIXIE_COBALT` is its hover/highlight partner on the road to
 //! 1.0.0 ("Trixie"), `DJ_PON3_CYAN` is the cool secondary highlight, and
 //! `PINKIE_PIE_PINK` / `PINKIE_PIE_MAGENTA` are the party pink accents for
-//! 0.6.0 ("Pinkie Pie") version pill and timeline badge.
+//! 0.6.0 ("Pinkie Pie"), and `APPLEJACK_AMBER` / `APPLEJACK_GOLD` are the warm
+//! apple-orchard accents for 0.7.0 ("Applejack") version pill and timeline badge.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, vec2,
@@ -22,6 +23,10 @@ pub const DJ_PON3_CYAN: Color32 = Color32::from_rgb(0x22, 0xD3, 0xEE);
 pub const PINKIE_PIE_PINK: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
 /// Deeper pink highlight for Pinkie Pie borders, hover states and the timeline badge.
 pub const PINKIE_PIE_MAGENTA: Color32 = Color32::from_rgb(0xEC, 0x48, 0x99);
+/// Warm apple-orchard amber for the 0.7.0 "Applejack" version pill and timeline.
+pub const APPLEJACK_AMBER: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
+/// Golden highlight for Applejack borders, hover states and the timeline badge.
+pub const APPLEJACK_GOLD: Color32 = Color32::from_rgb(0xFB, 0xBF, 0x24);
 
 /// Application canvas behind the center stage.
 pub const CANVAS: Color32 = Color32::from_rgb(0x10, 0x13, 0x1A);
@@ -213,6 +218,8 @@ mod tests {
         assert_eq!(DJ_PON3_CYAN, Color32::from_rgb(0x22, 0xD3, 0xEE));
         assert_eq!(PINKIE_PIE_PINK, Color32::from_rgb(0xF4, 0x72, 0xB6));
         assert_eq!(PINKIE_PIE_MAGENTA, Color32::from_rgb(0xEC, 0x48, 0x99));
+        assert_eq!(APPLEJACK_AMBER, Color32::from_rgb(0xF5, 0x9E, 0x0B));
+        assert_eq!(APPLEJACK_GOLD, Color32::from_rgb(0xFB, 0xBF, 0x24));
         assert_eq!(CANVAS, Color32::from_rgb(0x10, 0x13, 0x1A));
         assert_eq!(PANEL, Color32::from_rgb(0x17, 0x1C, 0x26));
         assert_eq!(WIDGET, Color32::from_rgb(0x1E, 0x25, 0x33));

@@ -1,6 +1,6 @@
 # LaserLab
 
-**LaserLab v0.6.1 "Pinkie Pie" — early preview.** LaserLab is published as an
+**LaserLab v0.7.0 "Applejack" — early preview.** LaserLab is published as an
 early preview and is still under active development. Features, project-file
 options, generated disc layouts, and packaging may still change. Test discs on
 your own players and keep backups before relying on a build.
@@ -15,19 +15,26 @@ It does not use Java or BD-J.
 
 ## Status
 
-LaserLab v0.6.1 "Pinkie Pie" is an early-preview release. Releases follow a
+LaserLab v0.7.0 "Applejack" is an early-preview release. Releases follow a
 Debian-style My Little Pony codename roadmap leading up to `"Trixie"` for
 1.0.0; `RELEASE_CODENAME` lives in `src/version.rs` and is shown by
 `laserlab --version` and the GUI toolbar. The 0.4.0–0.4.3 releases are
-`"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`, 0.3.0 was
-`"Twilight"`, and planned 1.0.0 is `"Trixie"` followed by the planned 2.x
-villain codename arc led by `"Starlight"` for 4K UHD Blu-ray. All
-past/current/planned codenames stay
+`"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`,
+0.7.0 is `"Applejack"`, and 0.3.0 was `"Twilight"`. Planned milestones are
+0.8.0 `"Fluttershy"`, 0.9.0 `"Spike"`, 1.0.0 `"Trixie"`, 1.1.0
+`"Sunset Shimmer"`, and 2.0.0 `"Starlight"` (4K UHD Blu-ray, starting the 2.x
+villain codename arc). All past/current/planned codenames stay
 visible in the in-app **Release Codenames** timeline (right-click or
 double-click the version pill, or use the hover tooltip link). See
 [CHANGELOG.md](CHANGELOG.md) for what is included and
 [FEATURE_MAP.md](FEATURE_MAP.md) for the complete picture of implemented,
 hardware-validated, pending, and planned work.
+
+**v0.7.0 validation status:** the multi-disc season splitter, reusable presets,
+free-space preflight, and completion-aware **Open Output Folder** action are
+covered by automated tests and GUI wiring, but the new workflows have not been
+physically validated on players. Existing hardware-validated disc paths are
+unchanged; v0.7.0 does not add any new DTS, E-AC-3, or hardware-encoder claims.
 
 **Validated on hardware**
 
@@ -156,8 +163,12 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
 | 0.3.0 | "Twilight" | Studio workstation UI: cobalt-and-slate three-pane editor, live previews, scene timeline, inspector tabs, and clickable codename pill | Shipped |
 | 0.4.0–0.4.3 | "Rarity" | Interactive Audio & Subtitles Setup menu (`SetStream`), background pan/zoom framing, Special Features menu, Release Codenames modal, hardware-validated Setup/DTS/PGS fixes, v0.4.2 reliability hardening, and v0.4.3 inspector/build/ISO/output safety fixes | Shipped |
 | 0.5.0–0.5.5 | "Rainbow" | NVENC/VA-API/QSV hardware H.264 Blu-ray encoding with strict compliance flags, x264 fallback, background hardware detection, smart 1080p filter bypass, TV-range/BT.709 normalization, DPB validation, deterministic cancellation/clean shutdown, v0.5.2 Windows zero-argument GUI startup, bundled-tool resolution, startup error dialogs, and polish, v0.5.3 E-AC-3 compatibility guard, v0.5.4 coreless E-AC-3 policy (dual AC-3 fallback + untouched E-AC-3, keep-only, or AC-3 transcode) with tsMuxeR core probing, expanded Setup/bitrate/cache support, and GUI policy controls, plus v0.5.5 hardware/burning validation docs (Samsung/Panasonic policy pass; ImgBurn + K3b on the same WH16NS40 burner) | Shipped |
-| 0.6.0–0.6.1 | "Pinkie Pie" | Version 0.6.0 release identity (Pinkie Pie codename/quotes, #F472B6 / #EC4899 version-pill and timeline accents), embedded MKV/MP4 chapter import with editable scene titles, paginated 9-button Scenes menus, optional in-movie HDMV IG pop-up menu, and Pop-Up Menu BD-RE diagnostic preset; v0.6.1 Scenes & Timeline UI polish (stacked full-width scene-title inputs, wider cards, taller dock, tighter header button spacing) | Current |
+| 0.6.0–0.6.1 | "Pinkie Pie" | Pinkie Pie identity (codename/quotes, #F472B6 / #EC4899 accents), embedded chapter/subtitle import, editable scene titles, paginated Scenes menus, optional in-movie IG pop-up menu, and hardware-validated pop-up fixes | Shipped |
+| 0.7.0 | "Applejack" | Applejack identity (amber #F59E0B / gold #FBBF24 accents), multi-disc TV season splitter (`Disc_N` projects and outputs), reusable project presets, pre-burn free-space preflight, and post-build **Open Output Folder** action (automated tests only; no new hardware validation claimed) | Current |
+| 0.8.0 | "Fluttershy" | Planned release on the road to 1.0.0 — studio workflow polish | Planned |
+| 0.9.0 | "Spike" | Planned release on the road to 1.0.0 — finishing touches before stable | Planned |
 | 1.0.0 | "Trixie" | Planned first stable release — the finale of the My Little Pony codename roadmap | Planned |
+| 1.1.0 | "Sunset Shimmer" | Planned post-1.0 refinement release | Planned |
 | 2.0.0 | "Starlight" | Planned 4K UHD Blu-ray support (HEVC, HDR, next-generation audio) | Planned |
 
 ## Features
@@ -167,6 +178,31 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   Custom; Smart Bitrate calculates a safe 4–35 Mbps video bitrate from total
   title duration, audio tracks, and a 150 MB menu/UDF reserve, keeping the
   40 Mbps mux ceiling and estimating ISO size before building
+- **Multi-disc TV season splitter** (v0.7.0): in Series mode with a BD-25 or
+  BD-50 target, **Split Season Across Discs…** naturally sorts episodes,
+  partitions contiguous groups with a 14 Mbps 1080p / 8 Mbps 720p Smart Bitrate
+  floor, and writes `<series>_disc1.toml`, `<series>_disc2.toml`, … next to the
+  source project. Each generated project sets `disc_number`/`total_discs`,
+  enables Smart Bitrate, uses an isolated `<output>/Disc_N` folder, keeps
+  special features on the final disc, and gets a summary modal. The source
+  project is unchanged. Automated tests only; not hardware-validated.
+- **Reusable project presets** (v0.7.0): save/load project-wide presets from
+  the toolbar **Presets** menu or **Encode & Output → Project Presets**.
+  Presets capture BD-25/BD-50 disc size, encoder mode, Smart Bitrate, menu
+  template and theme overrides, and the pop-up menu default; media, titles,
+  layout, and disc mode stay untouched. User presets are TOML files under the
+  platform LaserLab config directory (`~/.config/laserlab/presets/` on Linux),
+  alongside built-ins *Single Movie BD-25*, *Double Feature BD-25*, and
+  *TV Season Box Set*.
+- **Free-space preflight** (v0.7.0): before clearing or creating build
+  folders, the builder estimates cache + `.work` + BDMV output + optional ISO
+  on the output volume, blocks when the requirement exceeds available space,
+  and warns when less than 1 GiB would remain. The GUI surfaces the same check
+  with clear breakdown and recovery suggestions.
+- **Open Output Folder after builds** (v0.7.0): after a build completes, the
+  dock button opens the folder containing the finished `.iso` (selecting it
+  where the platform supports it) or the BDMV output folder; tooltip names the
+  exact artifact.
 - Blu-ray-compatible PMT descriptors, dedicated PCR PID with valid timestamps,
   and `fake-interlaced` 25/29.97 1080p output
 - **Multiple titles**, each with its own video, chapters/scenes, audio tracks,
@@ -329,10 +365,12 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   are written to `%LOCALAPPDATA%\LaserLab\startup.log` and shown in a native
   `MessageBoxW` dialog instead of exiting silently. `laserlab info` reports
   detected hardware encoders and the resolved encoder choice.
-- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.6.1
-  "Pinkie Pie"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
-  `DJ_PON3_CYAN` palette plus `PINKIE_PIE_PINK` / `PINKIE_PIE_MAGENTA` release
-  accents), top toolbar with clickable `v0.6.1 "Pinkie Pie"` release badge,
+- **Studio workstation editor** (`laserlab-gui` / `LaserLab.exe`, v0.7.0
+  "Applejack"): cobalt-and-slate theme (`TWILIGHT_COBALT` / `TRIXIE_COBALT` /
+  `DJ_PON3_CYAN` palette plus `APPLEJACK_AMBER` / `APPLEJACK_GOLD` release
+  accents and historical Pinkie accents), top toolbar with clickable
+  `v0.7.0 "Applejack"` release badge, **Presets** menu, and **Open Output
+  Folder** action,
   three-pane layout (Disc Summary + Titles/Episodes navigator with a
   Special Features section and `+ Add Special Feature`, center live 16:9 menu
   monitor with preview tabs and a horizontal Scenes & Timeline deck, right
@@ -347,8 +385,9 @@ encoding remains rejected because FFmpeg only produces coreless DD+.
   parsing/sidecar matching, Apply Track & Chapter Rules, Series Main/Episode
   Grid/Scenes previews), Special Features and Setup preview tabs, bonus-clip
   type selection, SRT subtitle styling, colored track/readiness badges, live
-  build log, progress and cancellation, plus the Encoder selector with
-  detected-GPU badges and fallback warnings. The version pill cycles Pinkie Pie
+  build log, progress and cancellation, project presets, multi-disc season
+  splitting, free-space preflight dialogs, plus the Encoder selector with
+  detected-GPU badges and fallback warnings. The version pill cycles Applejack
   studio quotes on click; right-click or double-click (or the hover-tooltip
   Codename Timeline link) opens the Release Codenames modal without touching
   project state.
@@ -480,11 +519,20 @@ cargo run --release -- diagnostic samples/demo/project.toml --iso
   feature/episode** and **Special feature** in **Title / Episode**. Selecting a
   bonus clip shows a compact clip placeholder in the timeline deck (scenes are
   authored only for main features/episodes).
-- **Studio quotes and Release Codenames**: left-clicking the `v0.6.1 "Pinkie Pie"`
-  pill cycles a short Pinkie Pie status-bar quote (also previewed on hover) without
+- **Studio quotes and Release Codenames**: left-clicking the `v0.7.0 "Applejack"`
+  pill cycles a short Applejack status-bar quote (also previewed on hover) without
   creating undo history or dirtying the project. Right-click or double-click
   the pill — or click **Codename Timeline** in the hover tooltip — to open the
   **Release Codenames** modal, showing past, current, and planned codenames.
+- **Multi-disc TV seasons**: in Series mode, open **Title / Episode → Multi-Disc
+  Season** and click **Split Season Across Discs…**. The splitter shows a clear
+  no-split summary if the season fits on one disc, or writes per-disc project
+  files and shows a summary modal with episodes, runtime, Smart Bitrate,
+  estimated ISO/budget, project file, and output folder for each disc.
+- **Project presets**: use the toolbar **Presets** menu or **Encode & Output →
+  Project Presets** to apply built-in/user presets, save the current settings,
+  or delete user presets. **Save Current…** opens a naming modal with overwrite
+  confirmation.
 
 ## Tests
 
@@ -834,6 +882,7 @@ disc_mode = "series"        # movie (default) | series
 series_title = "My Show"
 season_number = 1            # optional; shown as "Season 1"
 disc_number = 1              # optional; shown as "Disc 1"
+total_discs = 3              # optional; shown as "Disc 1 of 3"
 episodes_per_page = 4        # 4 (2x2) or 6 (3x2); default 4
 episode_submenus = true      # optional episode detail pages + scene grids
 
@@ -846,7 +895,7 @@ episode_title = "Pilot"      # optional; defaults to the title name
 synopsis = "The crew wakes up."  # optional; shown on detail pages
 ```
 
-- The **Series Main** menu shows `series_title`, a `Season X · Disc Y`
+- The **Series Main** menu shows `series_title`, a `Season X · Disc Y [of Z]`
   subtitle (missing parts are omitted), the project background/music, the
   selected template and styling, and **Play All** + **Episodes** buttons.
 - **Episodes** opens paginated grids of 4 cards (2x2) or 6 cards (3x2). Each
@@ -916,23 +965,27 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   the `init --popup-diagnostic` BD-RE diagnostic preset (hardware-validated
   on all four players)
 - multiple titles with per-title main/scenes menus and a title-selection menu
-- Studio workstation GUI (v0.6.1 "Pinkie Pie", building on the v0.3.0 three-pane
+- Studio workstation GUI (v0.7.0 "Applejack", building on the v0.3.0 three-pane
   redesign): cobalt-and-slate theme with named `TWILIGHT_COBALT` /
-  `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents plus party-pink
-  `PINKIE_PIE_PINK` / `PINKIE_PIE_MAGENTA` release accents, top toolbar, 250px Disc Summary +
+  `TRIXIE_COBALT` / `DJ_PON3_CYAN` accents plus amber/gold
+  `APPLEJACK_AMBER` / `APPLEJACK_GOLD` release accents (and historical Pinkie
+  accents), top toolbar with Presets menu, 250px Disc Summary +
   Titles/Episodes + Special Features navigator, live 16:9 monitor preview with
   Special Features/Setup tabs and background panning, horizontal Scenes &
   Timeline deck (with bonus-clip placeholder), 350px four-tab inspector with
   clip-type, Special Features/Setup policy, and background framing controls,
   bottom build action bar with collapsible log drawer, track/readiness pills,
-  clickable release-codename version badge with Pinkie Pie studio quotes, and the
-  Release Codenames timeline modal, plus hardware-encoder selection and
-  background detected-GPU badges
+  clickable release-codename version badge with Applejack studio quotes,
+  multi-disc season splitting, project presets, free-space preflight,
+  completion-aware Open Output Folder, and the Release Codenames timeline
+  modal, plus hardware-encoder selection and background detected-GPU badges
 - Debian-style release-codename system (`src/version.rs`): 0.4.0–0.4.3 are
-  `"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`, 0.3.0 was
-  `"Twilight"`, planned 1.0.0 is `"Trixie"`, and planned 2.0.0 is `"Starlight"`
-  (4K UHD Blu-ray), which starts the 2.x villain codename arc; past
-  codenames stay listed in `RELEASE_TIMELINE` and the in-app modal/docs tables
+  `"Rarity"`, 0.5.0–0.5.5 are `"Rainbow"`, 0.6.0–0.6.1 are `"Pinkie Pie"`,
+  0.7.0 is `"Applejack"`, and 0.3.0 was `"Twilight"`. Planned milestones are
+  0.8.0 `"Fluttershy"`, 0.9.0 `"Spike"`, 1.0.0 `"Trixie"`, 1.1.0
+  `"Sunset Shimmer"`, and 2.0.0 `"Starlight"` (4K UHD Blu-ray, starting the
+  2.x villain codename arc); past codenames stay listed in
+  `RELEASE_TIMELINE` and the in-app modal/docs tables
 - Toggleable Special Features menu with paginated 2×2 bonus-clip cards,
   Prev/Next/Main navigation, return-to-page playback routing, exclusion from
   main title lists/episode grids/Play All, and Smart Bitrate inclusion
@@ -944,7 +997,9 @@ synopsis = "The crew wakes up."  # optional; shown on detail pages
   Pan Background toggle/Shift-drag
 - TV Series mode with up to 24 episodes: Series Main, paginated episode grids
   (4 or 6 per page), optional episode detail submenus and per-episode scene
-  grids, and `GPR0`-driven Play All / single-episode navigation
+  grids, and `GPR0`-driven Play All / single-episode navigation; v0.7.0 adds
+  multi-disc season splitting into `Disc_N` projects/outputs with
+  `total_discs` and "Disc X of Y" series subtitles
 - GUI TV-series workflow: Batch Add Episodes (natural sort, filename parsing,
   sidecar matching) and Apply Track & Chapter Rules (audio configs, subtitle
   styling/languages, proportional chapters)
